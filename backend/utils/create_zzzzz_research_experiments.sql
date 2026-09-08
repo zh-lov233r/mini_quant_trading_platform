@@ -10,11 +10,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_strategies_idempotency_key
 
 CREATE TABLE IF NOT EXISTS research_experiments (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    workflow_run_id VARCHAR(64) NOT NULL,
+    research_topic_id VARCHAR(64) NOT NULL,
     idempotency_key VARCHAR(128) NOT NULL,
     status VARCHAR(24) NOT NULL DEFAULT 'queued'
         CHECK (status IN (
-            'queued', 'running', 'waiting_agent', 'completed', 'partially_failed', 'failed',
+            'queued', 'running', 'waiting_ai', 'completed', 'partially_failed', 'failed',
             'cancel_requested', 'cancelled'
         )),
     spec JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -44,7 +44,7 @@ CREATE INDEX IF NOT EXISTS idx_research_experiments_study_kind
     ON research_experiments (study_kind, status, created_at);
 
 CREATE INDEX IF NOT EXISTS idx_research_experiments_workflow_run
-    ON research_experiments (workflow_run_id, created_at DESC);
+    ON research_experiments (research_topic_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_research_experiments_status
     ON research_experiments (status, created_at);
 
@@ -54,7 +54,7 @@ ALTER TABLE research_experiments DROP CONSTRAINT IF EXISTS ck_research_experimen
 ALTER TABLE research_experiments DROP CONSTRAINT IF EXISTS research_experiments_status_check;
 ALTER TABLE research_experiments ADD CONSTRAINT ck_research_experiments_status CHECK (
     status IN (
-        'queued', 'running', 'waiting_agent', 'completed', 'partially_failed', 'failed',
+        'queued', 'running', 'waiting_ai', 'completed', 'partially_failed', 'failed',
         'cancel_requested', 'cancelled'
     )
 );

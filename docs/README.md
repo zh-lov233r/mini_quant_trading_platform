@@ -17,7 +17,9 @@ This index contains the maintained documentation for developers and local operat
 - [Bottom-reversal strategies](bottom-reversal-strategies.md): five pattern categories, cumulative staged targets, audit fields, and safety boundaries.
 - [Support and resistance strategy](support-resistance-strategy.md): native causal Pivot/ATR zones and regimes, entry/exit rules, typed sparse persistence, cache invalidation, and database rollout.
 - [Support/resistance effectiveness study](support-resistance-effectiveness.md): pre-registered dynamic-universe validation, parent/child orchestration, acceptance gates, and bilingual report delivery.
-- [Quant and AgentOps local integration](agent-research-integration.md): safe joint startup, native new-algorithm Draft PR contract, service authentication, schema setup, and failure handling.
+
+- [MCP setup and contracts](quant-mcp.md)
+- [Schema rollout and retirement](research-operations.md)
 
 ## Sources of Truth
 

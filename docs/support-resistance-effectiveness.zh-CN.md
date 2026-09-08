@@ -50,7 +50,7 @@ output/pdf/support-resistance-validation-<study-id>-zh-CN.pdf
 output/pdf/support-resistance-validation-<study-id>-en-US.pdf
 ```
 
-PDF 使用 ReportLab，并嵌入固定 `scifont` 运行依赖随包提供的 Noto Sans SC TrueType 字体；`REPORT_FONT_PATH` 仅作为显式的合规字体覆盖。生成后由 `pypdf` 重开并校验页数与元数据，`pdfplumber` 抽取可见标题和最终判定并与 `report.json` 对照。发布验收还必须使用 Poppler 渲染全部页面，逐页检查字符、表格、图例、页眉页脚、页码、裁切和重叠。文档失败会记录 `report_generation_failed`，保留 JSON 和研究结论，并可通过 `POST /api/agent/research/experiments/{experimentId}/report/retry` 幂等重试。
+PDF 使用 ReportLab，并嵌入固定 `scifont` 运行依赖随包提供的 Noto Sans SC TrueType 字体；`REPORT_FONT_PATH` 仅作为显式的合规字体覆盖。生成后由 `pypdf` 重开并校验页数与元数据，`pdfplumber` 抽取可见标题和最终判定并与 `report.json` 对照。发布验收还必须使用 Poppler 渲染全部页面，逐页检查字符、表格、图例、页眉页脚、页码、裁切和重叠。文档失败会记录 `report_generation_failed`，保留 JSON 和研究结论，可由内部报告服务重试。旧 service API 已退役；此专用协议保留为确定性服务库，新 MCP profile 当前提供有界大类实验。
 
 只读 UI/API 提供父级进度、门槛、子实验和下载：
 

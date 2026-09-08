@@ -8,7 +8,7 @@
 
 ## 系统边界
 
-系统由 FastAPI 后端、Next.js Pages Router 前端和 PostgreSQL 持久化组成。Massive 提供市场数据，Alpaca 只用于 paper trading 账户和 paper 订单。可选的 AgentOps 集成负责组织策略草案、有界研究实验以及只交付 Draft PR 的策略代码开发。
+系统由 FastAPI、Next.js Pages Router 和 PostgreSQL 构成。Quant 保存研究状态，外部 Codex 使用 STDIO MCP。信号中心保持独立。
 
 ```text
 Massive -> 日线行情 -> 复权价格 -> daily features
@@ -16,8 +16,8 @@ Massive -> 日线行情 -> 复权价格 -> daily features
                                  -> 回测运行与报告
                                  -> paper 组合 -> Alpaca paper 订单
 
-AgentOps -> 认证后的 /api/agent 工具 -> 策略草案 / 研究实验
-        <- 只读研究结果和有界执行证据
+Codex -> STDIO MCP -> Topic / 已批准 Plan / Step -> 实验
+      <- 有界 native 证据 -> 引用证据的结论
 ```
 
 后端负责领域行为和持久化，FastAPI route 保持精简。前端 HTTP 访问集中在 `frontend/src/api/`，共享请求和响应结构位于 `frontend/src/types/`。
@@ -64,17 +64,18 @@ scheduler 的执行步骤是：
 4. 选择 active portfolio 和 `auto_run_enabled=true` 的 allocation。
 5. 保持 `portfolio + trade_date + trigger` 以及券商 client-order ID 的幂等性。
 
-Alpaca paper 订单仍会修改远端订单、持仓和 buying power。除非明确需要该外部操作，本地开发和 Agent 联调必须把 scheduler 启用和订单提交都设为 `false`。
+Alpaca paper 订单仍会修改远端订单、持仓和 buying power。除非明确需要该外部操作，本地开发和研究调试必须把 scheduler 启用和订单提交都设为 `false`。
 
-## 研究与 AgentOps 集成
+## 研究与 MCP
 
-Quant 是策略、行情、trial 和回测结果的事实来源。AgentOps 负责工作流定义、审批、结构化 agent、token 计量、外部工具持久化和交付证据。
 
-认证后的 `/api/agent/*` 接口被刻意限制：只校验或创建策略草案和研究实验，接收取消与 token 用量更新，不开放券商订单或组合激活。公开的 `/api/research/*` 接口供 Quant UI 和结果查询使用。
 
-引擎大类研究持久化 `ResearchExperiment -> ExperimentRound -> ExperimentCandidate -> ExperimentTrial -> StrategyRun`。候选参数先归一化并在全实验内去重，再确定性展开；Pareto 排序使用锁定的目标方向和参数哈希并列规则。轮次之间 Quant 进入 `waiting_agent`，AgentOps 重启后只基于有界聚合证据继续规划。行情可复现性由 `ready / draining / updating / failed` 维护门禁及 PostgreSQL 共享/排他 advisory lock 保证；模型不再保存逐行指纹或 `data_changed`。旧有限网格数据继续只读。详见[研究实验](research-experiments.zh-CN.md)。
+`ResearchTopic -> ResearchPlan(revision) -> ResearchStep -> ResearchExperiment -> ExperimentRound -> ExperimentCandidate -> ExperimentTrial -> StrategyRun`。每个规划或分析请求对应版本化 `AITask`；结论、证据引用、操作幂等和审计记录均保存在 PostgreSQL。
 
-预注册支撑/压力区有效性研究在该链路之上增加自引用父实验。父级保存协议哈希、子阶段 ID、冻结冠军、留出门禁、最终判定和产物清单；子实验继续复用 PostgreSQL trial 队列。只读接口开放子实验和生成文档，报告重试仍要求 service 认证，且不授予 portfolio 或券商权限。详见[支撑/压力区策略有效性研究](support-resistance-effectiveness.zh-CN.md)。
+批准时冻结规范化策略参数、策略与 native 算法版本、篮子成员（或明确的历史选择规则）、日期和预算。已批准方案不可修改，数据库触发器也会阻止改写。参数、范围或预算变化需在活动计算结束或取消后创建新方案版本并重新批准。native 算法变化会阻止执行，直至重新审批。
+
+写操作需要幂等键，并在结果相同的事务中保存规范化请求哈希。同键不同内容会失败。Topic 锁串行化审批、AI 回写、取消和预算扩展。过期版本或已取消任务不能回写。作业在计算前立即返回持久 ID，客户端断开不会取消计算。
+
 
 ## 契约与 Schema 变更
 

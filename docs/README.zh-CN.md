@@ -17,7 +17,9 @@
 - [底部反转策略](bottom-reversal-strategies.zh-CN.md)：五类形态、三阶段累计目标、审计字段与安全边界。
 - [支撑线与压力线策略](support-resistance-strategy.zh-CN.md)：原生因果 Pivot/ATR 区域与状态、入场退出、typed 稀疏持久化、缓存失效和数据库上线。
 - [支撑/压力区策略有效性研究](support-resistance-effectiveness.zh-CN.md)：预注册动态股票池验证、父子编排、判定门槛和双语报告交付。
-- [Quant 与 AgentOps 本地联调](agent-research-integration.zh-CN.md)：安全联合启动、新算法原生 Draft PR 契约、服务认证、schema 准备和故障处理。
+
+- [MCP 接入与契约](quant-mcp.zh-CN.md)
+- [Schema 上线与退役](research-operations.zh-CN.md)
 
 ## 事实来源
 

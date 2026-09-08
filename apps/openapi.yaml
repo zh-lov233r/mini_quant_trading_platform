@@ -27,8 +27,6 @@ tags:
     description: Backtest creation and backtest-run inspection.
   - name: Research
     description: Deterministic research experiment status, trials, and reports.
-  - name: Agent Integration
-    description: Service-token protected strategy and experiment mutation endpoints.
   - name: Runs
     description: Generic strategy-run queries across backtest / paper / live modes.
   - name: Market
@@ -1199,7 +1197,7 @@ paths:
   /api/strategies/proposals/validate:
     post:
       tags: [Strategies]
-      summary: Resolve a bounded Agent proposal against registered catalog defaults
+      summary: Resolve a bounded strategy proposal against registered catalog defaults
       operationId: validateStrategyProposal
       x-implementation-status: implemented
       requestBody:
@@ -1221,386 +1219,6 @@ paths:
                   strategy: {$ref: "#/components/schemas/StrategyCreate"}
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
-
-  /api/agent/strategies:
-    post:
-      tags: [Agent Integration]
-      summary: Create an immutable draft strategy from an approved Agent proposal
-      operationId: createAgentDraftStrategy
-      x-implementation-status: implemented
-      security:
-        - AgentServiceToken: []
-      parameters:
-        - $ref: "#/components/parameters/RequiredIdempotencyKeyHeader"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/StrategyCreate"
-      responses:
-        "201":
-          description: Draft strategy created or replayed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/StrategyOut"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "422":
-          $ref: "#/components/responses/UnprocessableEntity"
-
-  /api/agent/strategies/{strategy_id}/archive-unused-research-draft:
-    post:
-      tags: [Agent Integration]
-      summary: Archive an unreferenced auto-created research draft owned by the workflow
-      operationId: archiveUnusedAgentResearchDraft
-      security: [{AgentServiceToken: []}]
-      parameters:
-        - name: strategy_id
-          in: path
-          required: true
-          schema: {type: string, format: uuid}
-        - $ref: "#/components/parameters/RequiredIdempotencyKeyHeader"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [workflowRunId]
-              properties: {workflowRunId: {type: string}}
-      responses:
-        "200": {description: Archived or already archived draft, content: {application/json: {schema: {$ref: "#/components/schemas/StrategyOut"}}}}
-        "409": {$ref: "#/components/responses/Conflict"}
-
-  /api/agent/research/category-studies/validate:
-    post:
-      tags: [Agent Integration]
-      summary: Validate a generated engine-category draft and first adaptive round
-      operationId: validateAgentCategoryStudy
-      x-implementation-status: implemented
-      security:
-        - AgentServiceToken: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CategoryStudyValidationRequest"
-      responses:
-        "200":
-          description: Normalized specification and bounded trial count
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CategoryStudyValidation"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "422":
-          $ref: "#/components/responses/UnprocessableEntity"
-
-  /api/agent/research/category-studies:
-    post:
-      tags: [Agent Integration]
-      summary: Create a persistent adaptive category study after experiment approval
-      operationId: createAgentCategoryStudy
-      x-implementation-status: implemented
-      security:
-        - AgentServiceToken: []
-      parameters:
-        - $ref: "#/components/parameters/RequiredIdempotencyKeyHeader"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CategoryStudyCreate"
-      responses:
-        "201":
-          description: Experiment created or replayed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResearchExperiment"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "422":
-          $ref: "#/components/responses/UnprocessableEntity"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
-  /api/agent/research/experiments/{experiment_id}/rounds:
-    post:
-      tags: [Agent Integration]
-      summary: Submit the next bounded adaptive candidate round
-      operationId: submitAgentExperimentRound
-      security: [{AgentServiceToken: []}]
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-        - $ref: "#/components/parameters/RequiredIdempotencyKeyHeader"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExperimentRoundSubmit"}
-      responses:
-        "200": {description: Updated experiment, content: {application/json: {schema: {$ref: "#/components/schemas/ResearchExperiment"}}}}
-        "409": {$ref: "#/components/responses/Conflict"}
-        "422": {$ref: "#/components/responses/UnprocessableEntity"}
-
-  /api/agent/research/experiments/{experiment_id}/controller-failure:
-    post:
-      tags: [Agent Integration]
-      summary: Terminate an adaptive experiment when its Agent controller cannot continue
-      operationId: failAgentExperimentController
-      security: [{AgentServiceToken: []}]
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-        - $ref: "#/components/parameters/RequiredIdempotencyKeyHeader"
-      requestBody:
-        required: true
-        content: {application/json: {schema: {$ref: "#/components/schemas/ControllerFailure"}}}
-      responses:
-        "200": {description: Terminal experiment, content: {application/json: {schema: {$ref: "#/components/schemas/ResearchExperiment"}}}}
-        "409": {$ref: "#/components/responses/Conflict"}
-
-  /api/agent/research/experiments/{experiment_id}/candidates/promote:
-    post:
-      tags: [Agent Integration]
-      summary: Save up to five Pareto rank 1-2 candidates as visible drafts
-      operationId: promoteAgentExperimentCandidates
-      security: [{AgentServiceToken: []}]
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-        - $ref: "#/components/parameters/RequiredIdempotencyKeyHeader"
-      requestBody:
-        required: true
-        content: {application/json: {schema: {$ref: "#/components/schemas/CandidatePromotion"}}}
-      responses:
-        "200": {description: Promoted draft strategy IDs}
-        "409": {$ref: "#/components/responses/Conflict"}
-        "422": {$ref: "#/components/responses/UnprocessableEntity"}
-
-  /api/agent/research/experiments/{experiment_id}/cancel:
-    post:
-      tags: [Agent Integration]
-      summary: Request cancellation of an experiment
-      operationId: cancelAgentExperiment
-      x-implementation-status: implemented
-      security:
-        - AgentServiceToken: []
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-      responses:
-        "200":
-          description: Current experiment state
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResearchExperiment"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /api/agent/research/experiments/{experiment_id}/usage:
-    post:
-      tags: [Agent Integration]
-      summary: Synchronize absolute AgentOps token usage and enforce the experiment stop policy
-      operationId: updateAgentExperimentTokenUsage
-      x-implementation-status: implemented
-      security:
-        - AgentServiceToken: []
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ExperimentTokenUsageUpdate"
-      responses:
-        "200":
-          description: Current experiment state after idempotent absolute usage synchronization
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResearchExperiment"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-
-  /api/agent/research/experiments/{experiment_id}/report/retry:
-    post:
-      tags: [Agent Integration]
-      summary: Idempotently retry effectiveness-study report generation
-      operationId: retryAgentEffectivenessReport
-      security: [{AgentServiceToken: []}]
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-      responses:
-        "200": {description: Updated parent experiment, content: {application/json: {schema: {$ref: "#/components/schemas/ResearchExperiment"}}}}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "422": {$ref: "#/components/responses/UnprocessableEntity"}
-
-  /api/research/experiments:
-    get:
-      tags: [Research]
-      summary: List research experiments
-      operationId: listResearchExperiments
-      x-implementation-status: implemented
-      responses:
-        "200":
-          description: Research experiments
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/ResearchExperiment"
-
-  /api/research/worker-status:
-    get:
-      tags: [Research]
-      summary: Get research trial scheduler status
-      operationId: getResearchWorkerStatus
-      x-implementation-status: implemented
-      responses:
-        "200":
-          description: Research scheduler state, capacity, active trials, and queued trials
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResearchWorkerStatus"
-
-  /api/research/experiments/{experiment_id}:
-    get:
-      tags: [Research]
-      summary: Get a research experiment
-      operationId: getResearchExperiment
-      x-implementation-status: implemented
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-      responses:
-        "200":
-          description: Research experiment
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResearchExperiment"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /api/research/experiments/{experiment_id}/trials:
-    get:
-      tags: [Research]
-      summary: List stable ordered experiment trials
-      operationId: listResearchExperimentTrials
-      x-implementation-status: implemented
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-      responses:
-        "200":
-          description: Experiment trials
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/ExperimentTrial"
-
-  /api/research/experiments/{experiment_id}/trials/{trial_id}/cancel:
-    post:
-      tags: [Research]
-      summary: Idempotently cancel one research trial
-      description: >
-        Queued trials are cancelled immediately. Trials already submitted to the backtest queue
-        use cooperative backtest cancellation. A trial between claim and queue submission records
-        a cancellation request that is checked again before enqueueing.
-      operationId: cancelResearchExperimentTrial
-      x-implementation-status: implemented
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-        - {in: path, name: trial_id, required: true, schema: {type: string, format: uuid}}
-      responses:
-        "202":
-          description: Trial cancellation accepted, or the trial was already terminal
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ExperimentTrial"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /api/research/experiments/{experiment_id}/backtests/{run_id}:
-    delete:
-      tags: [Research]
-      summary: Delete one terminal research backtest while retaining experiment evidence
-      operationId: deleteResearchBacktest
-      x-implementation-status: implemented
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-        - $ref: "#/components/parameters/RunIdPath"
-      responses:
-        "200":
-          description: Run artifacts deleted; the owning trial or candidate keeps a deletion tombstone
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/BacktestDeleteResult"}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "409": {$ref: "#/components/responses/Conflict"}
-
-  /api/research/experiments/{experiment_id}/report:
-    get:
-      tags: [Research]
-      summary: Get the deterministic robustness report
-      operationId: getResearchExperimentReport
-      x-implementation-status: implemented
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-      responses:
-        "200":
-          description: Robustness report linked to underlying trials and backtests
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FreeFormObject"
-        "409":
-          $ref: "#/components/responses/Conflict"
-
-  /api/research/experiments/{experiment_id}/children:
-    get:
-      tags: [Research]
-      summary: List child experiments of a parent effectiveness study
-      operationId: listResearchExperimentChildren
-      parameters: [{$ref: "#/components/parameters/ExperimentIdPath"}]
-      responses:
-        "200": {description: Ordered child experiments, content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/ResearchExperiment"}}}}}
-        "404": {$ref: "#/components/responses/NotFound"}
-
-  /api/research/experiments/{experiment_id}/report-artifacts/{artifact_kind}:
-    get:
-      tags: [Research]
-      summary: Download a generated JSON, Markdown, or PDF report artifact
-      operationId: downloadResearchReportArtifact
-      parameters:
-        - $ref: "#/components/parameters/ExperimentIdPath"
-        - in: path
-          name: artifact_kind
-          required: true
-          schema: {type: string, enum: [json, markdownZh, markdownEn, pdfZh, pdfEn]}
-      responses:
-        "200": {description: Generated report artifact}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "409": {$ref: "#/components/responses/Conflict"}
 
   /api/strategies/{strategy_id}:
     get:
@@ -1644,26 +1262,6 @@ paths:
           $ref: "#/components/responses/Conflict"
         "502":
           description: Broker position inspection or explicit close failed
-
-  /api/research/experiments/{experiment_id}/rounds:
-    get:
-      tags: [Research]
-      summary: List adaptive rounds; legacy experiments return an empty list
-      operationId: listResearchExperimentRounds
-      parameters: [{$ref: "#/components/parameters/ExperimentIdPath"}]
-      responses:
-        "200": {description: Adaptive rounds, content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/ExperimentRound"}}}}}
-        "404": {$ref: "#/components/responses/NotFound"}
-
-  /api/research/experiments/{experiment_id}/candidates:
-    get:
-      tags: [Research]
-      summary: List adaptive candidates and Pareto ranks; legacy experiments return an empty list
-      operationId: listResearchExperimentCandidates
-      parameters: [{$ref: "#/components/parameters/ExperimentIdPath"}]
-      responses:
-        "200": {description: Adaptive candidates, content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/ExperimentCandidate"}}}}}
-        "404": {$ref: "#/components/responses/NotFound"}
 
   /api/strategies/{strategy_id}/runtime:
     get:
@@ -2224,7 +1822,7 @@ paths:
       description: >
         Creates a new queued StrategyRun and durable job from the failed job payload while retaining
         the original failed run for audit. A failed run can create at most one direct retry. Research
-        trials remain owned by their experiment workflow and cannot be retried through this endpoint.
+        trials remain owned by their research experiment and cannot be retried through this endpoint.
       operationId: retryBacktest
       x-implementation-status: implemented
       parameters:
@@ -2238,12 +1836,715 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
 
+  "/api/research/experiments":
+    get:
+      tags:
+      - research
+      summary: Get Research Experiments
+      operationId: get_research_experiments_api_research_experiments_get
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 500
+          minimum: 1
+          default: 100
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/ExperimentOut"
+                title: Response Get Research Experiments Api Research Experiments Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/worker-status":
+    get:
+      tags:
+      - research
+      summary: Get Research Worker Status
+      operationId: get_research_worker_status_api_research_worker_status_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ResearchWorkerStatusOut"
+  "/api/research/experiments/{experiment_id}":
+    get:
+      tags:
+      - research
+      summary: Get Research Experiment
+      operationId: get_research_experiment_api_research_experiments__experiment_id__get
+      parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ExperimentOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/experiments/{experiment_id}/trials":
+    get:
+      tags:
+      - research
+      summary: Get Research Trials
+      operationId: get_research_trials_api_research_experiments__experiment_id__trials_get
+      parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/TrialOut"
+                title: Response Get Research Trials Api Research Experiments  Experiment
+                  Id  Trials Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/experiments/{experiment_id}/trials/{trial_id}/cancel":
+    post:
+      tags:
+      - research
+      summary: Cancel Research Trial
+      operationId: cancel_research_trial_api_research_experiments__experiment_id__trials__trial_id__cancel_post
+      parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      - name: trial_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Trial Id
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TrialOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/experiments/{experiment_id}/children":
+    get:
+      tags:
+      - research
+      summary: Get Research Children
+      operationId: get_research_children_api_research_experiments__experiment_id__children_get
+      parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/ExperimentOut"
+                title: Response Get Research Children Api Research Experiments  Experiment
+                  Id  Children Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/experiments/{experiment_id}/rounds":
+    get:
+      tags:
+      - research
+      summary: Get Research Rounds
+      operationId: get_research_rounds_api_research_experiments__experiment_id__rounds_get
+      parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/ExperimentRoundOut"
+                title: Response Get Research Rounds Api Research Experiments  Experiment
+                  Id  Rounds Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/experiments/{experiment_id}/candidates":
+    get:
+      tags:
+      - research
+      summary: Get Research Candidates
+      operationId: get_research_candidates_api_research_experiments__experiment_id__candidates_get
+      parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/ExperimentCandidateOut"
+                title: Response Get Research Candidates Api Research Experiments  Experiment
+                  Id  Candidates Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/experiments/{experiment_id}/backtests/{run_id}":
+    delete:
+      tags:
+      - research
+      summary: Delete Research Backtest
+      operationId: delete_research_backtest_api_research_experiments__experiment_id__backtests__run_id__delete
+      parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/BacktestDeleteOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/experiments/{experiment_id}/report":
+    get:
+      tags:
+      - research
+      summary: Get Research Report
+      operationId: get_research_report_api_research_experiments__experiment_id__report_get
+      parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Research Report Api Research Experiments  Experiment
+                  Id  Report Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/experiments/{experiment_id}/report-artifacts/{artifact_kind}":
+    get:
+      tags:
+      - research
+      summary: Download Research Report Artifact
+      operationId: download_research_report_artifact_api_research_experiments__experiment_id__report_artifacts__artifact_kind__get
+      parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      - name: artifact_kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - json
+          - markdownZh
+          - markdownEn
+          - pdfZh
+          - pdfEn
+          type: string
+          title: Artifact Kind
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/topics":
+    get:
+      tags:
+      - research-topics
+      summary: Topics
+      operationId: topics_api_research_topics_get
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TopicPageOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+    post:
+      tags:
+      - research-topics
+      summary: Create
+      operationId: create_api_research_topics_post
+      parameters:
+      - name: idempotency-key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/TopicCreate"
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TopicOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/topics/{topic_id}":
+    get:
+      tags:
+      - research-topics
+      summary: Detail
+      operationId: detail_api_research_topics__topic_id__get
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TopicDetailOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/topics/{topic_id}/context":
+    get:
+      tags:
+      - research-topics
+      summary: Context
+      operationId: context_api_research_topics__topic_id__context_get
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/topics/{topic_id}/plans/validate":
+    post:
+      tags:
+      - research-topics
+      summary: Validate
+      operationId: validate_api_research_topics__topic_id__plans_validate_post
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PlanDraft-Input"
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PlanValidationOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/topics/{topic_id}/plans":
+    post:
+      tags:
+      - research-topics
+      summary: Save
+      operationId: save_api_research_topics__topic_id__plans_post
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      - name: idempotency-key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PlanDraft-Input"
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PlanSavedOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/topics/{topic_id}/plans/{plan_id}/approve":
+    post:
+      tags:
+      - research-topics
+      summary: Approve
+      operationId: approve_api_research_topics__topic_id__plans__plan_id__approve_post
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: idempotency-key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          title: Idempotency-Key
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PlanApprovedOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/topics/{topic_id}/cancel":
+    post:
+      tags:
+      - research-topics
+      summary: Cancel
+      operationId: cancel_api_research_topics__topic_id__cancel_post
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      - name: idempotency-key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CancelRequest"
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/topics/{topic_id}/ai-tasks/{task_id}/result":
+    post:
+      tags:
+      - research-topics
+      summary: Result
+      operationId: result_api_research_topics__topic_id__ai_tasks__task_id__result_post
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Task Id
+      - name: idempotency-key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AIResult"
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/research/topics/{topic_id}/ai-tasks/{task_id}/approve-engineering":
+    post:
+      tags:
+      - research-topics
+      summary: Approve Engineering
+      operationId: approve_engineering_api_research_topics__topic_id__ai_tasks__task_id__approve_engineering_post
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Task Id
+      - name: idempotency-key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          title: Idempotency-Key
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+
 components:
-  securitySchemes:
-    AgentServiceToken:
-      type: http
-      scheme: bearer
-      bearerFormat: opaque service token
   parameters:
     IdempotencyKeyHeader:
       in: header
@@ -2426,12 +2727,6 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
-    Unauthorized:
-      description: Missing or invalid Agent service token
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorResponse"
     ServiceUnavailable:
       description: Required worker or data dependency is unavailable
       content:
@@ -2440,6 +2735,1148 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
 
   schemas:
+    ExperimentOut:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        parentExperimentId:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parentexperimentid
+        studyKind:
+          type: string
+          title: Studykind
+          default: adaptive_category
+        researchTopicId:
+          type: string
+          title: Researchtopicid
+        status:
+          type: string
+          title: Status
+        spec:
+          additionalProperties: true
+          type: object
+          title: Spec
+        runManifest:
+          additionalProperties: true
+          type: object
+          title: Runmanifest
+        progress:
+          additionalProperties: true
+          type: object
+          title: Progress
+        report:
+          additionalProperties: true
+          type: object
+          title: Report
+        errorCode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Errorcode
+        errorMessage:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Errormessage
+        startedAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Startedat
+        finishedAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Finishedat
+        createdAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Createdat
+        updatedAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Updatedat
+      type: object
+      required:
+      - id
+      - researchTopicId
+      - status
+      - spec
+      - runManifest
+      - progress
+      - report
+      title: ExperimentOut
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            "$ref": "#/components/schemas/ValidationError"
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    ResearchWorkerStatusOut:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+        state:
+          type: string
+          enum:
+          - disabled
+          - idle
+          - running
+          - stopping
+          - failed
+          title: State
+        configured_concurrency:
+          type: integer
+          minimum: 1.0
+          title: Configured Concurrency
+        active_trials:
+          type: integer
+          minimum: 0.0
+          title: Active Trials
+        available_slots:
+          type: integer
+          minimum: 0.0
+          title: Available Slots
+        queued_trials:
+          type: integer
+          minimum: 0.0
+          title: Queued Trials
+        checked_at:
+          type: string
+          format: date-time
+          title: Checked At
+      type: object
+      required:
+      - enabled
+      - state
+      - configured_concurrency
+      - active_trials
+      - available_slots
+      - queued_trials
+      - checked_at
+      title: ResearchWorkerStatusOut
+    TrialOut:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        trialKey:
+          type: string
+          title: Trialkey
+        ordinal:
+          type: integer
+          title: Ordinal
+        status:
+          type: string
+          title: Status
+        sampleKind:
+          type: string
+          title: Samplekind
+        costScenario:
+          type: string
+          title: Costscenario
+        params:
+          additionalProperties: true
+          type: object
+          title: Params
+        paramsHash:
+          type: string
+          title: Paramshash
+        windowStart:
+          type: string
+          format: date
+          title: Windowstart
+        windowEnd:
+          type: string
+          format: date
+          title: Windowend
+        costConfig:
+          additionalProperties: true
+          type: object
+          title: Costconfig
+        backtestRunId:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Backtestrunid
+        backtestDeletedAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Backtestdeletedat
+        candidateId:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Candidateid
+        metrics:
+          additionalProperties: true
+          type: object
+          title: Metrics
+        attempt:
+          type: integer
+          title: Attempt
+        errorCode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Errorcode
+        errorMessage:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Errormessage
+        cancelRequestedAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Cancelrequestedat
+      type: object
+      required:
+      - id
+      - trialKey
+      - ordinal
+      - status
+      - sampleKind
+      - costScenario
+      - params
+      - paramsHash
+      - windowStart
+      - windowEnd
+      - costConfig
+      - metrics
+      - attempt
+      title: TrialOut
+    ExperimentRoundOut:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        experimentId:
+          type: string
+          format: uuid
+          title: Experimentid
+        ordinal:
+          type: integer
+          title: Ordinal
+        status:
+          type: string
+          title: Status
+        proposal:
+          additionalProperties: true
+          type: object
+          title: Proposal
+        validationIssues:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Validationissues
+        resultSummary:
+          additionalProperties: true
+          type: object
+          title: Resultsummary
+        startedAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Startedat
+        finishedAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Finishedat
+      type: object
+      required:
+      - id
+      - experimentId
+      - ordinal
+      - status
+      - proposal
+      - validationIssues
+      - resultSummary
+      title: ExperimentRoundOut
+    ExperimentCandidateOut:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        experimentId:
+          type: string
+          format: uuid
+          title: Experimentid
+        roundId:
+          type: string
+          format: uuid
+          title: Roundid
+        ordinal:
+          type: integer
+          title: Ordinal
+        overrides:
+          additionalProperties: true
+          type: object
+          title: Overrides
+        params:
+          additionalProperties: true
+          type: object
+          title: Params
+        paramsHash:
+          type: string
+          title: Paramshash
+        rationale:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rationale
+        aggregateMetrics:
+          additionalProperties: true
+          type: object
+          title: Aggregatemetrics
+        paretoRank:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Paretorank
+        promotedStrategyId:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Promotedstrategyid
+      type: object
+      required:
+      - id
+      - experimentId
+      - roundId
+      - ordinal
+      - overrides
+      - params
+      - paramsHash
+      - aggregateMetrics
+      title: ExperimentCandidateOut
+    BacktestDeleteOut:
+      properties:
+        run_id:
+          type: string
+          format: uuid
+          title: Run Id
+        deleted:
+          type: boolean
+          title: Deleted
+          default: true
+      type: object
+      required:
+      - run_id
+      title: BacktestDeleteOut
+    TopicPageOut:
+      properties:
+        items:
+          items:
+            "$ref": "#/components/schemas/TopicOut"
+          type: array
+          title: Items
+        limit:
+          type: integer
+          title: Limit
+        offset:
+          type: integer
+          title: Offset
+      additionalProperties: false
+      type: object
+      required:
+      - items
+      - limit
+      - offset
+      title: TopicPageOut
+    TopicCreate:
+      properties:
+        question:
+          type: string
+          maxLength: 4000
+          minLength: 1
+          title: Question
+        title:
+          anyOf:
+          - type: string
+            maxLength: 160
+            minLength: 1
+          - type: 'null'
+          title: Title
+        source_type:
+          anyOf:
+          - type: string
+            enum:
+            - strategy
+            - backtest
+          - type: 'null'
+          title: Source Type
+        source_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Source Id
+      additionalProperties: false
+      type: object
+      required:
+      - question
+      title: TopicCreate
+    TopicOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+        question:
+          type: string
+          title: Question
+        hypothesis:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hypothesis
+        status:
+          type: string
+          title: Status
+        current_plan_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Current Plan Id
+        source:
+          additionalProperties: true
+          type: object
+          title: Source
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+        closed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Closed At
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - title
+      - question
+      - hypothesis
+      - status
+      - current_plan_id
+      - source
+      - created_at
+      - updated_at
+      - closed_at
+      title: TopicOut
+    TopicDetailOut:
+      properties:
+        topic:
+          "$ref": "#/components/schemas/TopicOut"
+        source:
+          additionalProperties: true
+          type: object
+          title: Source
+        plan:
+          anyOf:
+          - "$ref": "#/components/schemas/src__research__schemas__PlanOut"
+          - type: 'null'
+        steps:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Steps
+        ai_tasks:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Ai Tasks
+        activity:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Activity
+        experiments:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Experiments
+        evidence:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Evidence
+        conclusion:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Conclusion
+      additionalProperties: false
+      type: object
+      required:
+      - topic
+      - source
+      - plan
+      - steps
+      - ai_tasks
+      - activity
+      - experiments
+      - evidence
+      - conclusion
+      title: TopicDetailOut
+    PlanDraft-Input:
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Name
+        hypothesis:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Hypothesis
+        strategy_type:
+          type: string
+          enum:
+          - trend
+          - mean_reversion
+          - momentum_breakout
+          - island_reversal
+          - double_bottom
+          - head_shoulders_bottom
+          - rounded_bottom
+          - v_reversal
+          - support_resistance
+          title: Strategy Type
+        strategy_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Strategy Id
+        strategy_overrides:
+          additionalProperties: true
+          type: object
+          maxProperties: 30
+          title: Strategy Overrides
+        basket_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Basket Id
+        universe_policy:
+          anyOf:
+          - "$ref": "#/components/schemas/PointInTimeUniversePolicy"
+          - type: 'null'
+        in_sample:
+          "$ref": "#/components/schemas/DateWindow"
+        out_of_sample:
+          "$ref": "#/components/schemas/DateWindow"
+        cost_scenarios:
+          items:
+            "$ref": "#/components/schemas/CostScenario"
+          type: array
+          maxItems: 5
+          minItems: 2
+          title: Cost Scenarios
+        initial_cash:
+          type: number
+          exclusiveMinimum: 0.0
+          title: Initial Cash
+          default: 100000
+        benchmark_symbol:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Benchmark Symbol
+        search_policy:
+          "$ref": "#/components/schemas/AdaptiveSearchPolicy"
+        stop_policy:
+          "$ref": "#/components/schemas/ExperimentStopPolicy"
+        initial_candidates:
+          items:
+            "$ref": "#/components/schemas/AdaptiveCandidateProposal"
+          type: array
+          maxItems: 5
+          minItems: 1
+          title: Initial Candidates
+        parameter_space:
+          additionalProperties:
+            items:
+              anyOf:
+              - type: number
+              - type: boolean
+              - type: string
+            type: array
+          type: object
+          maxProperties: 30
+          minProperties: 1
+          title: Parameter Space
+        sealed_holdout:
+          anyOf:
+          - "$ref": "#/components/schemas/DateWindow"
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - hypothesis
+      - strategy_type
+      - in_sample
+      - out_of_sample
+      - cost_scenarios
+      - search_policy
+      - initial_candidates
+      - parameter_space
+      title: PlanDraft
+    PlanValidationOut:
+      properties:
+        valid:
+          type: boolean
+          title: Valid
+        initial_trial_count:
+          type: integer
+          title: Initial Trial Count
+        discovery_budget:
+          type: integer
+          title: Discovery Budget
+        holdout_reserved:
+          type: integer
+          title: Holdout Reserved
+      additionalProperties: false
+      type: object
+      required:
+      - valid
+      - initial_trial_count
+      - discovery_budget
+      - holdout_reserved
+      title: PlanValidationOut
+    PlanSavedOut:
+      properties:
+        plan_id:
+          type: string
+          title: Plan Id
+        revision:
+          type: integer
+          title: Revision
+        status:
+          type: string
+          title: Status
+      additionalProperties: false
+      type: object
+      required:
+      - plan_id
+      - revision
+      - status
+      title: PlanSavedOut
+    PlanApprovedOut:
+      properties:
+        plan_id:
+          type: string
+          title: Plan Id
+        status:
+          type: string
+          title: Status
+      additionalProperties: false
+      type: object
+      required:
+      - plan_id
+      - status
+      title: PlanApprovedOut
+    CancelRequest:
+      properties:
+        target_type:
+          type: string
+          enum:
+          - topic
+          - step
+          - experiment
+          - backtest
+          title: Target Type
+          default: topic
+        target_id:
+          type: string
+          format: uuid
+          title: Target Id
+      additionalProperties: false
+      type: object
+      required:
+      - target_id
+      title: CancelRequest
+    AIResult:
+      properties:
+        version:
+          type: integer
+          minimum: 1.0
+          title: Version
+        outcome:
+          type: string
+          enum:
+          - continue
+          - conclude
+          - blocked
+          - engineering
+          title: Outcome
+        analysis:
+          type: string
+          maxLength: 12000
+          minLength: 1
+          title: Analysis
+        candidates:
+          items:
+            "$ref": "#/components/schemas/AdaptiveCandidateProposal"
+          type: array
+          maxItems: 5
+          title: Candidates
+        evidence_refs:
+          items:
+            type: string
+          type: array
+          maxItems: 30
+          title: Evidence Refs
+        error_code:
+          anyOf:
+          - type: string
+            enum:
+            - codex_unavailable
+            - codex_auth_required
+          - type: 'null'
+          title: Error Code
+      additionalProperties: false
+      type: object
+      required:
+      - version
+      - outcome
+      - analysis
+      title: AIResult
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+    src__research__schemas__PlanOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        topic_id:
+          type: string
+          title: Topic Id
+        revision:
+          type: integer
+          title: Revision
+        spec:
+          "$ref": "#/components/schemas/PlanDraft-Output"
+        snapshot:
+          additionalProperties: true
+          type: object
+          title: Snapshot
+        approved_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Approved At
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - topic_id
+      - revision
+      - spec
+      - snapshot
+      - approved_at
+      - created_at
+      title: PlanOut
+    PointInTimeUniversePolicy:
+      properties:
+        type:
+          type: string
+          const: point_in_time_liquid
+          title: Type
+          default: point_in_time_liquid
+        assetTypes:
+          items:
+            type: string
+          type: array
+          title: Assettypes
+        exchanges:
+          items:
+            type: string
+          type: array
+          title: Exchanges
+        minUnadjustedClose:
+          type: number
+          exclusiveMinimum: 0.0
+          title: Minunadjustedclose
+          default: 5.0
+        minDollarVolume20:
+          type: number
+          exclusiveMinimum: 0.0
+          title: Mindollarvolume20
+          default: 10000000.0
+        minHistorySessions:
+          type: integer
+          maximum: 252.0
+          minimum: 20.0
+          title: Minhistorysessions
+          default: 200
+        membershipAsOf:
+          type: string
+          const: signal_close
+          title: Membershipasof
+          default: signal_close
+        existingPositionPolicy:
+          type: string
+          const: exit_only
+          title: Existingpositionpolicy
+          default: exit_only
+        delistingValuePolicy:
+          type: string
+          const: zero_with_last_close_sensitivity
+          title: Delistingvaluepolicy
+          default: zero_with_last_close_sensitivity
+      additionalProperties: false
+      type: object
+      title: PointInTimeUniversePolicy
+      description: Causal daily universe membership evaluated at the signal close.
+    DateWindow:
+      properties:
+        startDate:
+          type: string
+          format: date
+          title: Startdate
+        endDate:
+          type: string
+          format: date
+          title: Enddate
+      additionalProperties: false
+      type: object
+      required:
+      - startDate
+      - endDate
+      title: DateWindow
+    CostScenario:
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Name
+        commissionBps:
+          type: number
+          minimum: 0.0
+          title: Commissionbps
+          default: 0
+        commissionMin:
+          type: number
+          minimum: 0.0
+          title: Commissionmin
+          default: 0
+        slippageBps:
+          type: number
+          minimum: 0.0
+          title: Slippagebps
+          default: 0
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      title: CostScenario
+    AdaptiveSearchPolicy:
+      properties:
+        maxRounds:
+          type: integer
+          maximum: 5.0
+          minimum: 1.0
+          title: Maxrounds
+          default: 3
+        maxTrials:
+          type: integer
+          maximum: 100.0
+          minimum: 4.0
+          title: Maxtrials
+          default: 48
+        objectives:
+          items:
+            "$ref": "#/components/schemas/ParetoObjective"
+          type: array
+          maxItems: 4
+          minItems: 2
+          title: Objectives
+      additionalProperties: false
+      type: object
+      required:
+      - objectives
+      title: AdaptiveSearchPolicy
+    ExperimentStopPolicy:
+      properties:
+        maxDurationSeconds:
+          anyOf:
+          - type: integer
+            maximum: 604800.0
+            minimum: 60.0
+          - type: 'null'
+          title: Maxdurationseconds
+        targetMetric:
+          anyOf:
+          - "$ref": "#/components/schemas/TargetMetricCondition"
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: ExperimentStopPolicy
+    AdaptiveCandidateProposal:
+      properties:
+        overrides:
+          additionalProperties: true
+          type: object
+          maxProperties: 30
+          minProperties: 1
+          title: Overrides
+        rationale:
+          type: string
+          maxLength: 1000
+          title: Rationale
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - overrides
+      title: AdaptiveCandidateProposal
+    PlanDraft-Output:
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Name
+        hypothesis:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Hypothesis
+        strategy_type:
+          type: string
+          enum:
+          - trend
+          - mean_reversion
+          - momentum_breakout
+          - island_reversal
+          - double_bottom
+          - head_shoulders_bottom
+          - rounded_bottom
+          - v_reversal
+          - support_resistance
+          title: Strategy Type
+        strategy_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Strategy Id
+        strategy_overrides:
+          additionalProperties: true
+          type: object
+          maxProperties: 30
+          title: Strategy Overrides
+        basket_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Basket Id
+        universe_policy:
+          anyOf:
+          - "$ref": "#/components/schemas/PointInTimeUniversePolicy"
+          - type: 'null'
+        in_sample:
+          "$ref": "#/components/schemas/DateWindow"
+        out_of_sample:
+          "$ref": "#/components/schemas/DateWindow"
+        cost_scenarios:
+          items:
+            "$ref": "#/components/schemas/CostScenario"
+          type: array
+          maxItems: 5
+          minItems: 2
+          title: Cost Scenarios
+        initial_cash:
+          type: number
+          exclusiveMinimum: 0.0
+          title: Initial Cash
+          default: 100000
+        benchmark_symbol:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Benchmark Symbol
+        search_policy:
+          "$ref": "#/components/schemas/AdaptiveSearchPolicy"
+        stop_policy:
+          "$ref": "#/components/schemas/ExperimentStopPolicy"
+        initial_candidates:
+          items:
+            "$ref": "#/components/schemas/AdaptiveCandidateProposal"
+          type: array
+          maxItems: 5
+          minItems: 1
+          title: Initial Candidates
+        parameter_space:
+          additionalProperties:
+            items:
+              anyOf:
+              - type: number
+              - type: boolean
+              - type: string
+            type: array
+          type: object
+          maxProperties: 30
+          minProperties: 1
+          title: Parameter Space
+        sealed_holdout:
+          anyOf:
+          - "$ref": "#/components/schemas/DateWindow"
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - hypothesis
+      - strategy_type
+      - in_sample
+      - out_of_sample
+      - cost_scenarios
+      - search_policy
+      - initial_candidates
+      - parameter_space
+      title: PlanDraft
+    ParetoObjective:
+      properties:
+        metric:
+          type: string
+          enum:
+          - oos_total_return
+          - oos_annualized_return
+          - oos_sharpe
+          - oos_sortino
+          - oos_excess_return
+          - oos_max_drawdown
+          - oos_turnover
+          - pnl_concentration
+          - cost_decay
+          - is_oos_abs_gap
+          title: Metric
+        direction:
+          type: string
+          enum:
+          - maximize
+          - minimize
+          title: Direction
+      additionalProperties: false
+      type: object
+      required:
+      - metric
+      - direction
+      title: ParetoObjective
+    TargetMetricCondition:
+      properties:
+        metric:
+          type: string
+          enum:
+          - total_return
+          - sharpe
+          - max_drawdown
+          - excess_return
+          title: Metric
+        operator:
+          type: string
+          enum:
+          - gte
+          - lte
+          title: Operator
+          default: gte
+        value:
+          type: number
+          title: Value
+        sampleKind:
+          type: string
+          enum:
+          - in_sample
+          - out_of_sample
+          title: Samplekind
+          default: out_of_sample
+        costScenario:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Costscenario
+          default: base
+      additionalProperties: false
+      type: object
+      required:
+      - metric
+      - value
+      title: TargetMetricCondition
     ChartBarOut:
       properties:
         trade_date:
@@ -2646,15 +4083,6 @@ components:
       - created_at
       - finished_at
       title: DeliveryOut
-    HTTPValidationError:
-      properties:
-        detail:
-          items:
-            "$ref": "#/components/schemas/ValidationError"
-          type: array
-          title: Detail
-      type: object
-      title: HTTPValidationError
     IndicatorOut:
       properties:
         key:
@@ -3490,27 +4918,6 @@ components:
       - observation
       - next_cursor
       title: SignalChartOut
-    ValidationError:
-      properties:
-        loc:
-          items:
-            anyOf:
-            - type: string
-            - type: integer
-          type: array
-          title: Location
-        msg:
-          type: string
-          title: Message
-        type:
-          type: string
-          title: Error Type
-      type: object
-      required:
-      - loc
-      - msg
-      - type
-      title: ValidationError
     JsonValue: {}
     StockFilters:
       type: object
@@ -4833,63 +6240,6 @@ components:
           maxItems: 500
           items: {type: string}
 
-    DateWindow:
-      type: object
-      required: [startDate, endDate]
-      properties:
-        startDate: {type: string, format: date}
-        endDate: {type: string, format: date}
-
-    CostScenario:
-      type: object
-      required: [name, commissionBps, commissionMin, slippageBps]
-      properties:
-        name: {type: string}
-        commissionBps: {type: number, minimum: 0}
-        commissionMin: {type: number, minimum: 0}
-        slippageBps: {type: number, minimum: 0}
-
-    TargetMetricCondition:
-      type: object
-      required: [metric, operator, value, sampleKind, costScenario]
-      properties:
-        metric:
-          type: string
-          enum: [total_return, sharpe, max_drawdown, excess_return]
-        operator: {type: string, enum: [gte, lte]}
-        value: {type: number}
-        sampleKind: {type: string, enum: [in_sample, out_of_sample]}
-        costScenario: {type: string, minLength: 1, maxLength: 64}
-
-    ExperimentStopPolicy:
-      type: object
-      description: Any configured condition stops new trial claims; already-running trials finish safely.
-      properties:
-        maxDurationSeconds: {type: [integer, "null"], minimum: 60, maximum: 604800}
-        tokenBudget: {type: [integer, "null"], minimum: 1000, maximum: 10000000}
-        targetMetric:
-          oneOf:
-            - {$ref: "#/components/schemas/TargetMetricCondition"}
-            - {type: "null"}
-      anyOf:
-        - required: [maxDurationSeconds]
-        - required: [tokenBudget]
-        - required: [targetMetric]
-
-    PointInTimeUniversePolicy:
-      type: object
-      required: [type, assetTypes, exchanges, minUnadjustedClose, minDollarVolume20, minHistorySessions, membershipAsOf, existingPositionPolicy, delistingValuePolicy]
-      properties:
-        type: {type: string, enum: [point_in_time_liquid]}
-        assetTypes: {type: array, minItems: 1, items: {type: string}, default: [CS]}
-        exchanges: {type: array, minItems: 1, items: {type: string}, default: [XNAS, XNYS, XASE]}
-        minUnadjustedClose: {type: number, exclusiveMinimum: 0, default: 5}
-        minDollarVolume20: {type: number, exclusiveMinimum: 0, default: 10000000}
-        minHistorySessions: {type: integer, minimum: 20, maximum: 252, default: 200}
-        membershipAsOf: {type: string, enum: [signal_close], default: signal_close}
-        existingPositionPolicy: {type: string, enum: [exit_only], default: exit_only}
-        delistingValuePolicy: {type: string, enum: [zero_with_last_close_sensitivity], default: zero_with_last_close_sensitivity}
-
     SupportResistanceValidationProtocol:
       type: object
       required: [kind, maxBacktests, bootstrapSeed, bootstrapReplicates, eventHorizons, dedupeSessions, reportFormats]
@@ -4901,73 +6251,6 @@ components:
         eventHorizons: {type: array, prefixItems: [{const: 1}, {const: 5}, {const: 10}, {const: 20}, {const: 40}], minItems: 5, maxItems: 5}
         dedupeSessions: {type: integer, enum: [40]}
         reportFormats: {type: array, items: {type: string, enum: [json, markdown_zh, markdown_en, pdf_zh, pdf_en]}}
-
-    CategoryStudyValidationRequest:
-      type: object
-      required: [workflowRunId, goal, strategyType, strategy, name, hypothesis]
-      properties:
-        workflowRunId: {type: string}
-        goal: {type: string}
-        strategyType: {type: string, enum: [trend, mean_reversion, momentum_breakout, island_reversal, double_bottom, head_shoulders_bottom, rounded_bottom, v_reversal, support_resistance]}
-        strategy: {$ref: "#/components/schemas/FreeFormObject"}
-        name: {type: string}
-        hypothesis: {type: string}
-        basketId: {type: [string, "null"], format: uuid}
-        symbols: {type: array, items: {type: string}}
-        universePolicy: {oneOf: [{$ref: "#/components/schemas/PointInTimeUniversePolicy"}, {type: "null"}]}
-        validationProtocol: {oneOf: [{$ref: "#/components/schemas/SupportResistanceValidationProtocol"}, {type: "null"}]}
-        inSample: {$ref: "#/components/schemas/DateWindow"}
-        outOfSample: {$ref: "#/components/schemas/DateWindow"}
-        costScenarios: {type: array, minItems: 2, maxItems: 5, items: {$ref: "#/components/schemas/CostScenario"}}
-        initialCash: {type: number, exclusiveMinimum: 0}
-        benchmarkSymbol: {type: [string, "null"]}
-        stopPolicy: {oneOf: [{$ref: "#/components/schemas/ExperimentStopPolicy"}, {type: "null"}]}
-        searchPolicy: {$ref: "#/components/schemas/FreeFormObject"}
-        initialCandidates: {type: array, minItems: 1, maxItems: 5, items: {$ref: "#/components/schemas/FreeFormObject"}}
-
-    CategoryStudyValidation:
-      type: object
-      required: [valid, normalizedStrategy, normalizedSpec, firstRoundTrialCount, maximumTrialCount, universeSymbols, universeSummary, proposalHash]
-      properties:
-        valid: {type: boolean}
-        normalizedStrategy: {$ref: "#/components/schemas/StrategyCreate"}
-        normalizedSpec: {$ref: "#/components/schemas/FreeFormObject"}
-        firstRoundTrialCount: {type: integer, maximum: 200}
-        maximumTrialCount: {type: integer, maximum: 200}
-        universeSymbols: {type: array, items: {type: string}}
-        universeSummary: {$ref: "#/components/schemas/FreeFormObject"}
-        proposalHash: {type: string}
-        warnings: {type: array, items: {type: string}}
-
-    CategoryStudyCreate:
-      type: object
-      required: [workflowRunId, spec]
-      properties:
-        workflowRunId: {type: string}
-        spec: {$ref: "#/components/schemas/FreeFormObject"}
-
-    ExperimentRoundSubmit:
-      type: object
-      required: [workflowRunId, roundOrdinal, candidates]
-      properties:
-        workflowRunId: {type: string}
-        roundOrdinal: {type: integer, minimum: 2, maximum: 5}
-        candidates: {type: array, minItems: 1, maxItems: 5, items: {$ref: "#/components/schemas/FreeFormObject"}}
-
-    ControllerFailure:
-      type: object
-      required: [workflowRunId, code, message]
-      properties:
-        workflowRunId: {type: string}
-        code: {type: string, enum: [model_output_invalid, provider_unavailable, controller_callback_failed]}
-        message: {type: string}
-
-    CandidatePromotion:
-      type: object
-      required: [workflowRunId, candidateIds]
-      properties:
-        workflowRunId: {type: string}
-        candidateIds: {type: array, maxItems: 5, items: {type: string, format: uuid}}
 
     ExperimentRound:
       type: object
@@ -4996,28 +6279,17 @@ components:
         paretoRank: {type: [integer, "null"]}
         promotedStrategyId: {type: [string, "null"], format: uuid}
 
-    ExperimentTokenUsageUpdate:
-      type: object
-      required: [workflowRunId]
-      properties:
-        workflowRunId: {type: string, minLength: 1, maxLength: 64}
-        inputTokens: {type: integer, minimum: 0, default: 0}
-        cachedInputTokens: {type: integer, minimum: 0, default: 0}
-        outputTokens: {type: integer, minimum: 0, default: 0}
-        reasoningOutputTokens: {type: integer, minimum: 0, default: 0}
-        totalTokens: {type: integer, minimum: 0, default: 0}
-
     ResearchExperiment:
       type: object
-      required: [id, parentExperimentId, studyKind, workflowRunId, status, spec, runManifest, progress, report]
+      required: [id, parentExperimentId, studyKind, researchTopicId, status, spec, runManifest, progress, report]
       properties:
         id: {type: string, format: uuid}
         parentExperimentId: {type: [string, "null"], format: uuid}
         studyKind: {type: string}
-        workflowRunId: {type: string}
+        researchTopicId: {type: string}
         status:
           type: string
-          enum: [queued, running, waiting_agent, completed, partially_failed, failed, cancel_requested, cancelled]
+          enum: [queued, running, waiting_ai, completed, partially_failed, failed, cancel_requested, cancelled]
         spec: {$ref: "#/components/schemas/FreeFormObject"}
         runManifest: {$ref: "#/components/schemas/FreeFormObject"}
         progress: {$ref: "#/components/schemas/FreeFormObject"}

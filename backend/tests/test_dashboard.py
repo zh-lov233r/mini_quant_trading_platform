@@ -85,7 +85,7 @@ class DashboardTests(unittest.TestCase):
         for _ in range(65): self.make_run(s)
         queued = self.make_run(s, status='queued', finished_at=None)
         self.db.add(BacktestJob(run_id=queued.id, status='queued', source='research'))
-        e = ResearchExperiment(workflow_run_id='wf', idempotency_key='experiment', status='running')
+        e = ResearchExperiment(research_topic_id='wf', idempotency_key='experiment', status='running')
         self.db.add(e); self.db.flush()
         for ordinal, run_id in enumerate([None, queued.id]):
             self.db.add(ExperimentTrial(experiment_id=e.id, ordinal=ordinal, trial_key=str(ordinal), status='queued',
@@ -131,7 +131,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_research_lineage_and_counts_are_separate_from_current_backtest(self):
         s = self.strategy()
-        e = ResearchExperiment(workflow_run_id='wf', idempotency_key='lineage', status='completed', finished_at=NOW)
+        e = ResearchExperiment(research_topic_id='wf', idempotency_key='lineage', status='completed', finished_at=NOW)
         self.db.add(e); self.db.flush()
         round_row = ExperimentRound(experiment_id=e.id, ordinal=1, status='completed')
         self.db.add(round_row); self.db.flush()

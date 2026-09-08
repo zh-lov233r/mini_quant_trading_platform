@@ -1,46 +1,27 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
-import itertools
 import json
 import logging
 import math
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.core.db import SessionLocal
-from src.models.tables import (
-    BacktestJob,
-    ExperimentCandidate,
-    ExperimentRound,
-    ExperimentTrial,
-    PortfolioSnapshot,
-    ResearchExperiment,
-    Signal,
-    StockBasket,
-    Strategy,
-    StrategyRun,
-    Transaction,
-)
-from src.schemas.research import ExperimentSpec, ExperimentTokenUsageUpdate
-from src.services.backtest_job_service import enqueue_backtest_job, request_backtest_cancel
+from src.models.tables import BacktestJob, ExperimentCandidate, ExperimentRound, ExperimentTrial, ResearchExperiment, StockBasket, StrategyRun
+from src.services.backtest_job_service import request_backtest_cancel
 from src.services.backtest_universe_service import resolve_point_in_time_universe
-from src.services.strategy_registry import extract_description, normalize_strategy_params
-from src.services.strategy_service import validate_strategy_params
 
 
 log = logging.getLogger(__name__)
-MAX_EXPERIMENT_TRIALS = min(50, max(1, int(os.getenv("RESEARCH_MAX_TRIALS", "50"))))
 RESEARCH_JOB_QUEUE_LIMIT = max(1, int(os.getenv("RESEARCH_WORKER_CONCURRENCY", "2")))
 TERMINAL_STATUSES = {"completed", "partially_failed", "failed", "cancelled"}
-_ALLOWED_GRID_PREFIXES = ("signal.", "risk.")
 
 
 class ExperimentConflictError(RuntimeError):
@@ -64,24 +45,11 @@ def normalize_symbols(symbols: list[str]) -> list[str]:
     return sorted({str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()})
 
 
-def _path_exists(value: dict[str, Any], path: str) -> bool:
-    current: Any = value
-    for part in path.split("."):
-        if not isinstance(current, dict) or part not in current:
-            return False
-        current = current[part]
-    return True
 
 
-def _set_path(value: dict[str, Any], path: str, replacement: Any) -> None:
-    parts = path.split(".")
-    current = value
-    for part in parts[:-1]:
-        current = current[part]
-    current[parts[-1]] = copy.deepcopy(replacement)
 
 
-def _load_universe(db: Session, spec: ExperimentSpec) -> tuple[list[str], dict[str, Any]]:
+def _load_universe(db: Session, spec: Any) -> tuple[list[str], dict[str, Any]]:
     if spec.universe_policy is not None:
         if spec.in_sample is None or spec.out_of_sample is None:
             raise ValueError("dynamic universe resolution requires inSample and outOfSample")
@@ -126,74 +94,6 @@ def _load_universe(db: Session, spec: ExperimentSpec) -> tuple[list[str], dict[s
     return symbols, metadata
 
 
-def expand_experiment(
-    db: Session,
-    spec: ExperimentSpec,
-) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
-    strategy = db.get(Strategy, spec.strategy_id)
-    if strategy is None:
-        raise ValueError("strategy not found")
-    base_params = normalize_strategy_params(
-        strategy.strategy_type,
-        strategy.params,
-        extract_description(strategy.params),
-    )
-
-    symbols, universe = _load_universe(db, spec)
-    grid_keys = sorted(spec.parameter_grid)
-    for path in grid_keys:
-        if not path.startswith(_ALLOWED_GRID_PREFIXES):
-            raise ValueError(f"parameter grid path is not allowed: {path}")
-        if not _path_exists(base_params, path):
-            raise ValueError(f"parameter grid path does not exist: {path}")
-
-    grid_values = [spec.parameter_grid[key] for key in grid_keys]
-    combinations = itertools.product(*grid_values) if grid_keys else [()]
-    definitions: list[dict[str, Any]] = []
-    ordinal = 0
-    windows = (
-        ("in_sample", spec.in_sample.start_date, spec.in_sample.end_date),
-        ("out_of_sample", spec.out_of_sample.start_date, spec.out_of_sample.end_date),
-    )
-    for combination in combinations:
-        params = copy.deepcopy(base_params)
-        parameter_values = dict(zip(grid_keys, combination, strict=True))
-        for path, value in parameter_values.items():
-            _set_path(params, path, value)
-        params = validate_strategy_params(
-            db,
-            strategy_type=strategy.strategy_type,
-            params=params,
-            description=extract_description(params),
-        )
-        params["universe"]["symbols"] = symbols
-        params["universe"]["selection_mode"] = "stock_basket" if spec.basket_id else "manual"
-        params_hash = canonical_hash(params)
-        for sample_kind, start_date, end_date in windows:
-            for scenario in spec.cost_scenarios:
-                key_payload = {
-                    "paramsHash": params_hash,
-                    "sampleKind": sample_kind,
-                    "window": [start_date.isoformat(), end_date.isoformat()],
-                    "costScenario": scenario.model_dump(mode="json", by_alias=True),
-                }
-                definitions.append(
-                    {
-                        "trialKey": canonical_hash(key_payload),
-                        "ordinal": ordinal,
-                        "sampleKind": sample_kind,
-                        "costScenario": scenario.name,
-                        "params": params,
-                        "paramsHash": params_hash,
-                        "windowStart": start_date,
-                        "windowEnd": end_date,
-                        "costConfig": scenario.model_dump(mode="json", by_alias=True),
-                    }
-                )
-                ordinal += 1
-                if len(definitions) > MAX_EXPERIMENT_TRIALS:
-                    raise ValueError(f"experiment expands to more than {MAX_EXPERIMENT_TRIALS} trials")
-    return definitions, symbols, universe
 
 
 def get_experiment(db: Session, experiment_id: UUID | str) -> ResearchExperiment:
@@ -203,7 +103,7 @@ def get_experiment(db: Session, experiment_id: UUID | str) -> ResearchExperiment
     return experiment
 
 
-def cancel_experiment(db: Session, experiment_id: UUID | str) -> ResearchExperiment:
+def cancel_experiment(db: Session, experiment_id: UUID | str, *, commit: bool = True) -> ResearchExperiment:
     experiment = get_experiment(db, experiment_id)
     if experiment.status in TERMINAL_STATUSES:
         return experiment
@@ -216,7 +116,7 @@ def cancel_experiment(db: Session, experiment_id: UUID | str) -> ResearchExperim
             ).scalars()
         )
         for child_id in child_ids:
-            cancel_experiment(db, child_id)
+            cancel_experiment(db, child_id, commit=commit)
         experiment = get_experiment(db, experiment_id)
     experiment.status = "cancel_requested"
     db.execute(
@@ -251,34 +151,12 @@ def cancel_experiment(db: Session, experiment_id: UUID | str) -> ResearchExperim
                 run.error_message = "research experiment cancelled before execution"
     _refresh_progress(db, experiment)
     _finalize_if_ready(db, experiment)
-    db.commit()
-    db.refresh(experiment)
+    if commit:
+        db.commit()
+        db.refresh(experiment)
     return experiment
 
 
-def update_experiment_token_usage(
-    db: Session,
-    experiment_id: UUID | str,
-    payload: ExperimentTokenUsageUpdate,
-) -> ResearchExperiment:
-    experiment = get_experiment(db, experiment_id)
-    if experiment.workflow_run_id != payload.workflow_run_id:
-        raise ExperimentConflictError("workflow run does not own this experiment")
-    manifest = dict(experiment.run_manifest or {})
-    previous = manifest.get("tokenUsage") if isinstance(manifest.get("tokenUsage"), dict) else {}
-    usage = payload.model_dump(mode="json", by_alias=True, exclude={"workflow_run_id"})
-    manifest["tokenUsage"] = {
-        key: max(int(previous.get(key) or 0), int(value or 0))
-        for key, value in usage.items()
-    }
-    manifest["tokenUsageUpdatedAt"] = datetime.now(UTC).isoformat()
-    experiment.run_manifest = manifest
-    enforce_experiment_stop_policy(db, experiment)
-    if experiment.status in TERMINAL_STATUSES:
-        experiment.report = build_experiment_report(db, experiment)
-    db.commit()
-    db.refresh(experiment)
-    return experiment
 
 
 def list_experiments(db: Session, *, limit: int = 100) -> list[ResearchExperiment]:
@@ -393,7 +271,6 @@ def build_experiment_report(db: Session, experiment: ResearchExperiment) -> dict
             "earlyStopped": False,
             "triggeredConditions": [],
         },
-        "tokenUsage": manifest.get("tokenUsage") or {},
         "counts": dict(experiment.progress or {}),
         "bestOutOfSampleTrial": (
             {
@@ -561,18 +438,6 @@ def enforce_experiment_stop_policy(
     if target_match:
         triggered.append({"reason": "target_reached", **target_match})
 
-    token_budget = policy.get("tokenBudget")
-    token_usage = manifest.get("tokenUsage") if isinstance(manifest.get("tokenUsage"), dict) else {}
-    total_tokens = int(token_usage.get("totalTokens") or 0)
-    if isinstance(token_budget, int) and total_tokens >= token_budget:
-        triggered.append(
-            {
-                "reason": "token_budget_reached",
-                "tokenBudget": token_budget,
-                "totalTokens": total_tokens,
-            }
-        )
-
     max_duration = policy.get("maxDurationSeconds")
     started_raw = manifest.get("policyStartedAt") or manifest.get("createdAt")
     try:
@@ -618,8 +483,8 @@ def enforce_experiment_stop_policy(
     _refresh_progress(db, experiment)
     _finalize_if_ready(db, experiment)
     log.info(
-        "Research stop policy triggered workflow_run_id=%s experiment_id=%s reason=%s",
-        experiment.workflow_run_id,
+        "Research stop policy triggered research_topic_id=%s experiment_id=%s reason=%s",
+        experiment.research_topic_id,
         experiment.id,
         reason,
     )
@@ -630,7 +495,7 @@ def enforce_active_experiment_stop_policies(db: Session) -> int:
     experiments = list(
         db.execute(
             select(ResearchExperiment).where(
-                ResearchExperiment.status.in_({"queued", "running", "waiting_agent"})
+                ResearchExperiment.status.in_({"queued", "running", "waiting_ai"})
             )
         ).scalars()
     )
@@ -837,45 +702,6 @@ def _claim_trial(db: Session) -> ExperimentTrial | None:
     return trial
 
 
-def _prepare_backtest_run(db: Session, trial: ExperimentTrial, experiment: ResearchExperiment) -> StrategyRun:
-    strategy_id = UUID(str(experiment.spec["strategyId"]))
-    strategy = db.get(Strategy, strategy_id)
-    if strategy is None:
-        raise ValueError("strategy not found")
-    if trial.backtest_run_id:
-        run = db.get(StrategyRun, trial.backtest_run_id)
-        if run is None:
-            trial.backtest_run_id = None
-        else:
-            db.execute(delete(Signal).where(Signal.run_id == run.id))
-            db.execute(delete(Transaction).where(Transaction.run_id == run.id))
-            db.execute(delete(PortfolioSnapshot).where(PortfolioSnapshot.run_id == run.id))
-            run.status = "queued"
-            run.started_at = None
-            run.finished_at = None
-            run.summary_metrics = {}
-            run.error_message = None
-            db.commit()
-            return run
-    run = StrategyRun(
-        strategy_id=strategy.id,
-        strategy_version=strategy.version,
-        mode="backtest",
-        status="queued",
-        window_start=trial.window_start,
-        window_end=trial.window_end,
-        initial_cash=float(experiment.spec["initialCash"]),
-        benchmark_symbol=experiment.spec.get("benchmarkSymbol"),
-        config_snapshot=trial.params,
-    )
-    db.add(run)
-    db.flush()
-    trial.backtest_run_id = run.id
-    db.commit()
-    db.refresh(run)
-    return run
-
-
 def _finish_cancelled_claim(
     db: Session,
     trial: ExperimentTrial,
@@ -910,58 +736,8 @@ def process_next_trial() -> bool:
             db.refresh(trial)
             if _finish_cancelled_claim(db, trial, experiment):
                 return True
-            manifest = experiment.run_manifest or {}
-            universe = manifest.get("universe") or {}
-            symbols = list(universe.get("symbols") or [])
-            spec = experiment.spec or {}
-            run = _prepare_backtest_run(db, trial, experiment)
-            trial = db.execute(
-                select(ExperimentTrial)
-                .where(ExperimentTrial.id == trial.id)
-                .with_for_update()
-            ).scalar_one()
-            if _finish_cancelled_claim(db, trial, experiment):
-                return True
-            log.info(
-                "Research backtest queued workflow_run_id=%s experiment_id=%s trial_id=%s backtest_id=%s",
-                experiment.workflow_run_id,
-                experiment.id,
-                trial.id,
-                run.id,
-            )
-            costs = trial.cost_config or {}
-            persist_level = "full" if experiment.parent_experiment_id is not None else "summary"
-            enqueue_backtest_job(
-                db,
-                run=run,
-                source="research",
-                experiment_trial_id=trial.id,
-                priority=10,
-                payload={
-                    "strategy_id": str(spec["strategyId"]),
-                    "start_date": trial.window_start.isoformat(),
-                    "end_date": trial.window_end.isoformat(),
-                    "initial_cash": float(spec["initialCash"]),
-                    "benchmark_symbol": spec.get("benchmarkSymbol"),
-                    "commission_bps": float(costs.get("commissionBps", 0)),
-                    "commission_min": float(costs.get("commissionMin", 0)),
-                    "slippage_bps": float(costs.get("slippageBps", 0)),
-                    "universe_symbols": None if spec.get("universePolicy") else symbols,
-                    "universe_metadata": universe,
-                    "universe_policy": spec.get("universePolicy"),
-                    "runtime_params_override": trial.params,
-                    "persist_level": persist_level,
-                    "prepared_dataset": manifest.get("preparedDataset"),
-                    "parameter_hash": canonical_hash(trial.params),
-                },
-            )
-            run.config_snapshot = {
-                **dict(trial.params or {}),
-                "run_options": {
-                    "persist_level": persist_level,
-                    "source": "research",
-                },
-            }
+            from src.research.backtests import enqueue_trial
+            enqueue_trial(db, trial, experiment)
             db.commit()
             return True
         except Exception as exc:
@@ -987,18 +763,24 @@ def process_next_trial() -> bool:
         db.close()
 
 
-def research_worker_snapshot(worker: ResearchExperimentWorker | None) -> dict[str, Any]:
+def research_worker_snapshot(worker: ResearchExperimentWorker | None, db: Session | None = None) -> dict[str, Any]:
     """Shared read-only runtime observation for task center and dashboard."""
-    enabled = os.getenv("RESEARCH_WORKER_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
     if worker is not None:
-        return worker.status_snapshot(enabled=enabled)
-    return {
-        "enabled": enabled,
-        "state": "failed" if enabled else "disabled",
-        "configured_concurrency": max(1, int(os.getenv("RESEARCH_WORKER_CONCURRENCY", "2"))),
-        "active_trials": 0,
-        "available_slots": 0,
-    }
+        return worker.status_snapshot(enabled=True)
+    from sqlalchemy import inspect
+    from src.models.tables import ResearchWorkerHeartbeat
+    if db is None:
+        with SessionLocal() as session:
+            return research_worker_snapshot(None, db=session)
+    if inspect(db.bind).has_table("research_worker_heartbeat"):
+        heartbeat = db.get(ResearchWorkerHeartbeat, 1)
+        if heartbeat is not None:
+            stamp = heartbeat.updated_at
+            if stamp.tzinfo is None: stamp = stamp.replace(tzinfo=UTC)
+            if (datetime.now(UTC)-stamp).total_seconds() < 15:
+                return heartbeat.snapshot
+    return {"enabled": False, "state": "disabled", "configured_concurrency": 2,
+        "active_trials": 0, "available_slots": 0}
 
 
 class ResearchExperimentWorker:

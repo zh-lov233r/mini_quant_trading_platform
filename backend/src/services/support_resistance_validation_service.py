@@ -197,7 +197,7 @@ def validate_effectiveness_study_request(
     }
     proposal_hash = canonical_hash(payload.model_dump(mode="json", by_alias=True))
     params.setdefault("metadata", {})["research_origin"] = {
-        "workflowRunId": payload.workflow_run_id,
+        "researchTopicId": payload.research_topic_id,
         "strategyType": "support_resistance",
         "purpose": "support_resistance_effectiveness",
         "proposalHash": proposal_hash,
@@ -280,7 +280,7 @@ def _child_spec(
 def create_effectiveness_study(
     db: Session,
     *,
-    workflow_run_id: str,
+    research_topic_id: str,
     spec: SupportResistanceEffectivenessSpec,
     idempotency_key: str,
 ) -> ResearchExperiment:
@@ -289,7 +289,7 @@ def create_effectiveness_study(
     ).scalar_one_or_none()
     request_hash = canonical_hash(spec.model_dump(mode="json", by_alias=True))
     if existing is not None:
-        if existing.workflow_run_id == workflow_run_id and (existing.run_manifest or {}).get("requestHash") == request_hash:
+        if existing.research_topic_id == research_topic_id and (existing.run_manifest or {}).get("requestHash") == request_hash:
             return existing
         raise ExperimentConflictError("idempotency key was used with a different effectiveness study")
     assert_market_data_submission_allowed(db)
@@ -299,7 +299,7 @@ def create_effectiveness_study(
     now = datetime.now(UTC)
     parent = ResearchExperiment(
         study_kind=STUDY_KIND,
-        workflow_run_id=workflow_run_id,
+        research_topic_id=research_topic_id,
         idempotency_key=idempotency_key,
         status="queued",
         spec=spec.model_dump(mode="json", by_alias=True),
@@ -342,7 +342,7 @@ def create_effectiveness_study(
         )
         child = create_category_study(
             db,
-            workflow_run_id=workflow_run_id,
+            research_topic_id=research_topic_id,
             spec=child_spec,
             idempotency_key=f"{idempotency_key}:discovery:{setup}",
             parent_experiment_id=parent.id,
@@ -478,7 +478,7 @@ def _create_fold_children(db: Session, parent: ResearchExperiment) -> None:
     for phase, in_start, in_end, out_start, out_end in ANNUAL_FOLDS:
         child = create_category_study(
             db,
-            workflow_run_id=parent.workflow_run_id,
+            research_topic_id=parent.research_topic_id,
             spec=_child_spec(
                 spec,
                 name=f"{spec.name} - {phase}",
@@ -578,7 +578,7 @@ def _create_final_child(db: Session, parent: ResearchExperiment) -> None:
 
     child = create_category_study(
         db,
-        workflow_run_id=parent.workflow_run_id,
+        research_topic_id=parent.research_topic_id,
         spec=_child_spec(
             spec,
             name=f"{spec.name} - final holdout",
@@ -623,7 +623,7 @@ def _create_final_child(db: Session, parent: ResearchExperiment) -> None:
 
 
 def _submit_scheduled_round(db: Session, child: ResearchExperiment) -> bool:
-    if child.status != "waiting_agent":
+    if child.status != "waiting_ai":
         return False
     scheduled = dict((child.spec or {}).get("scheduledRounds") or {})
     next_ordinal = len(child.rounds) + 1

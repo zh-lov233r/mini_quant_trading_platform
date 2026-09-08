@@ -57,12 +57,10 @@ The formal catalog contains only implemented, tested, deployed, and natively reg
   - Can run in dry-run mode or submit real Alpaca paper orders
 
 - Agent-assisted strategy research
-  - Uses AgentOps workflows to propose draft strategies, run bounded research experiments, and prepare Draft PRs for native C++ strategy modules, descriptors, golden differentials, and wheel validation
   - Includes `support_resistance` research with frozen support-bounce zones, channel/risk filters, and qualifying repeated entries after exit in the same zone
   - Separates immutable stock phases from four-regime classification; close breaks or structural conflicts reset the whole phase, and independent effectiveness studies use detector revision 14
-  - Persists experiment specifications, deterministic trial expansions, progress, token usage, termination evidence, and robustness reports
-  - Supports automatic stop policies based on elapsed time, workflow token usage, or a target metric
-  - Keeps broker, portfolio activation, and order-submission tools outside the Agent service API
+
+Research now uses Quant-owned Topics, approved immutable Plans, an independent research worker and external Codex analysis over STDIO MCP. Signal Center remains independent. See [Research](docs/research-experiments.md), [MCP](docs/quant-mcp.md), and [rollout](docs/research-operations.md).
 
 ## Tech Stack
 
@@ -129,8 +127,8 @@ The frontend currently includes:
 - `/paper-trading`
 - `/paper-trading/portfolios/[portfolioId]`
 - `/research`
-- `/research/[experimentId]`
-- `/agent-runs/[runId]`
+- `/research/[topicId]`
+- `/research/experiments/[experimentId]`
 
 The 14 active workbench pages use a wide-screen, compact-density shell. Primary navigation lives in a collapsible left sidebar; on manually collapsible wide screens, the content viewport stays the same width so cards and tables do not gain or lose visible content when the sidebar moves. There is no fixed right context rail. Page-specific configuration, creation, identity, and risk details open through clearly labeled, keyboard-accessible dialogs, which become full-screen below 768px. Important progress, validation, broker warnings remain visible in the main page. All short enum and pagination selectors use one dark, cyan-accented Radix option panel instead of an operating-system menu, with consistent keyboard, hover, focus, invalid, disabled, and mobile states. Strategy, basket, and portfolio entity selectors in Backtests and Paper Trading remain searchable and keyboard navigable while retaining the existing request values. The dashboard omits the duplicated risk/action and daily TODO cards; new backtests start from the upper-right workbench action, while strategy-library and strategy-detail backtest links open the same dialog with the current registered strategy preselected. The result list supports strategy or basket search plus strategy-category and run-status filters. It shows 10 runs per page by default with selectable page sizes and centered previous/next controls, and each result card reuses its strategy-library category color and label. Terminal manual runs can be deleted individually after confirmation; the dialog closes immediately, deletion continues in the background, and a viewport-fixed upper-center notification appears only after success or failure before fading out automatically. Queued and running runs remain protected, while research and verification runs are managed only from their owning experiment. Strategy creation uses those same colors for category cards and selected states. Backtest detail loads market-appropriate comparison curves independently from the compact summary and equity payloads: A-share runs use Shanghai Composite and Shenzhen Component, while other runs use SPY and QQQ. It removes the raw summary-metric list and limits latest positions to quantity, average cost, closing price, and market value. Dense tables support sorting, filtering, column visibility, resizing, and explicit client/server pagination; they preserve semantic tables for smaller results and virtualize only result sets of 200 rows or more. Detail-page columns collapse to a single column on narrow screens, and compact metric cards stack when their container becomes too narrow so labels, monetary values, and technical fields remain fully readable. Development and production builds use separate Next.js output directories so a verification build cannot invalidate the active development server.
 
@@ -167,9 +165,7 @@ The main route groups currently include:
 - `/api/strategy-portfolios`
 - `/api/paper-trading`
 - `/api/research`
-- `/api/agent`
 
-The `/api/agent/*` routes require a Bearer service token and expose only controlled draft-strategy and research-experiment operations. They do not expose broker orders or portfolio activation.
 
 Backtests are not executed by the Web process. Full-platform commands supervise a lightweight manager and restart it two seconds after an unexpected exit; the manager starts a spawn-based process worker only while durable queued jobs exist. `BACKTEST_WORKER_CONCURRENCY` defaults to `2` (`1|2`), while `BACKTEST_INTRA_RUN_THREADS` defaults to `4` (`1..16`) and is CPU-capped; trading days remain serial, with same-day instruments evaluated by a reusable native thread pool only above the documented threshold. Both settings require a backend/manager restart after changes. `GET /api/backtests/worker-status` reports automation health, process capacity, and configured/effective per-run threads, while the task center displays “processes × threads/run.” The list page and task center show structured phase, percentage, and finalization item progress; backtest details omit the top execution-progress panel, and Latest Snapshot within Backtest Overview starts collapsed and can be expanded by clicking its heading or using the keyboard. The `/backtest-tasks` workbench combines manual runs, research trials, and verification jobs without replacing either queue; its paired research/backtest health cards distinguish work that has not entered the durable queue from work paused after enqueue. Failed manual and verification runs can be retried there as new queued runs while retaining the failed record. Terminal manual runs can also be deleted individually; research and verification evidence remains experiment-owned and can only be deleted from the experiment page. See [Backtest performance and worker operations](docs/backtest-performance.md).
 
@@ -568,6 +564,5 @@ Start with the [documentation index](docs/README.md). The maintained guides cove
 - [Research experiments](docs/research-experiments.md)
 - [Support/resistance effectiveness study](docs/support-resistance-effectiveness.md)
 - [Support and resistance strategy](docs/support-resistance-strategy.md)
-- [Quant and AgentOps local integration](docs/agent-research-integration.md)
 
 The dated delivery and validation reports under `docs/` are historical evidence. They are intentionally not part of the maintained documentation navigation and must not be used as substitutes for the guides above.

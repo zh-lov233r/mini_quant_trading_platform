@@ -1,3 +1,4 @@
+import ResearchLaunchButton from "@/components/research/ResearchLaunchButton";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/router";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -3999,6 +4000,7 @@ export default function BacktestDetailPage() {
       }
       actions={
         <>
+          {run ? <ResearchLaunchButton sourceType="backtest" sourceId={run.id} /> : null}
           <PageActionLink href="/backtests">{isZh ? "返回回测列表" : "Back To Backtests"}</PageActionLink>
           <PageActionLink href={run ? `/strategies/${encodeURIComponent(run.strategy_id)}` : "/strategies"}>
             {isZh ? "查看策略" : "View Strategy"}

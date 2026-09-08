@@ -1,71 +1,27 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import os
 from uuid import UUID
 
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.core.agent_auth import require_agent_service
 from src.core.db import get_db
 from src.models.tables import ExperimentCandidate, ExperimentRound, ExperimentTrial, ResearchExperiment
-from src.schemas.research import (
-    CandidatePromotionOut,
-    CandidatePromotionRequest,
-    CategoryStudyCreate,
-    CategoryStudyValidationOut,
-    CategoryStudyValidationRequest,
-    ControllerFailureRequest,
-    ExperimentCandidateOut,
-    ExperimentOut,
-    ExperimentRoundOut,
-    ExperimentRoundSubmit,
-    ExperimentTokenUsageUpdate,
-    TERMINAL_EXPERIMENT_STATUSES,
-    TrialOut,
-    SupportResistanceEffectivenessSpec,
-)
-from src.services.adaptive_research_service import (
-    create_category_study,
-    list_candidates,
-    list_rounds,
-    promote_candidates,
-    record_controller_failure,
-    submit_experiment_round,
-    validate_category_study,
-)
-from src.services.research_experiment_service import (
-    research_worker_snapshot,
-    ExperimentConflictError,
-    ExperimentDataIncompleteError,
-    ExperimentNotFoundError,
-    cancel_experiment,
-    cancel_trial,
-    get_experiment,
-    list_experiments,
-    list_trials,
-    update_experiment_token_usage,
-)
+from src.schemas.research import ExperimentCandidateOut, ExperimentOut, ExperimentRoundOut, TERMINAL_EXPERIMENT_STATUSES, TrialOut
+from src.services.adaptive_research_service import list_candidates, list_rounds
+from src.services.research_experiment_service import research_worker_snapshot, ExperimentNotFoundError, cancel_trial, get_experiment, list_experiments, list_trials
 from src.services.backtest_job_service import delete_terminal_backtest_run
-from src.services.market_data_maintenance_service import MarketDataMaintenanceError
 from src.api.backtests import BacktestDeleteOut
 
 
 router = APIRouter(prefix="/api/research", tags=["research"])
-agent_router = APIRouter(
-    prefix="/api/agent/research",
-    tags=["agent-integration"],
-    dependencies=[Depends(require_agent_service)],
-)
-
-
 class ResearchWorkerStatusOut(BaseModel):
     enabled: bool
     state: Literal["disabled", "idle", "running", "stopping", "failed"]
@@ -81,7 +37,7 @@ def _experiment_out(experiment: ResearchExperiment) -> ExperimentOut:
         id=experiment.id,
         parentExperimentId=experiment.parent_experiment_id,
         studyKind=experiment.study_kind,
-        workflowRunId=experiment.workflow_run_id,
+        researchTopicId=experiment.research_topic_id,
         status=experiment.status,
         spec=experiment.spec or {},
         runManifest=experiment.run_manifest or {},
@@ -151,190 +107,6 @@ def _candidate_out(item: ExperimentCandidate) -> ExperimentCandidateOut:
     )
 
 
-@agent_router.post("/category-studies/validate", response_model=CategoryStudyValidationOut)
-def validate_research_category_study(
-    payload: CategoryStudyValidationRequest,
-    db: Session = Depends(get_db),
-):
-    try:
-        return CategoryStudyValidationOut(**validate_category_study(db, payload))
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"code": "invalid_spec", "message": str(exc)},
-        ) from exc
-    except ExperimentDataIncompleteError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": "data_incomplete", "message": str(exc), "issues": []},
-        ) from exc
-
-
-@agent_router.post("/category-studies", response_model=ExperimentOut, status_code=status.HTTP_201_CREATED)
-def create_research_category_study(
-    payload: CategoryStudyCreate,
-    db: Session = Depends(get_db),
-    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
-):
-    if os.getenv("RESEARCH_WORKER_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": "worker_unavailable", "message": "Research worker is disabled."},
-        )
-    try:
-        if isinstance(payload.spec, SupportResistanceEffectivenessSpec):
-            from src.services.support_resistance_validation_service import (
-                create_effectiveness_study,
-            )
-
-            experiment = create_effectiveness_study(
-                db,
-                workflow_run_id=payload.workflow_run_id,
-                spec=payload.spec,
-                idempotency_key=idempotency_key,
-            )
-        else:
-            experiment = create_category_study(
-                db,
-                workflow_run_id=payload.workflow_run_id,
-                spec=payload.spec,
-                idempotency_key=idempotency_key,
-            )
-    except MarketDataMaintenanceError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": exc.code, "message": str(exc)},
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail={"code": "invalid_spec", "message": str(exc)}) from exc
-    except ExperimentDataIncompleteError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "data_incomplete", "message": str(exc), "issues": []},
-        ) from exc
-    except ExperimentConflictError as exc:
-        raise HTTPException(status_code=409, detail={"code": "idempotency_conflict", "message": str(exc)}) from exc
-    return _experiment_out(experiment)
-
-
-@agent_router.post("/experiments/{experiment_id}/rounds", response_model=ExperimentOut)
-def submit_research_round(
-    experiment_id: UUID,
-    payload: ExperimentRoundSubmit,
-    db: Session = Depends(get_db),
-    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
-):
-    try:
-        return _experiment_out(
-            submit_experiment_round(
-                db,
-                experiment_id,
-                payload,
-                idempotency_key=idempotency_key,
-            )
-        )
-    except ExperimentNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="experiment not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail={"code": "invalid_candidates", "message": str(exc)}) from exc
-    except ExperimentConflictError as exc:
-        raise HTTPException(status_code=409, detail={"code": "round_conflict", "message": str(exc)}) from exc
-
-
-@agent_router.post("/experiments/{experiment_id}/controller-failure", response_model=ExperimentOut)
-def fail_research_controller(
-    experiment_id: UUID,
-    payload: ControllerFailureRequest,
-    db: Session = Depends(get_db),
-    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
-):
-    try:
-        return _experiment_out(
-            record_controller_failure(
-                db,
-                experiment_id,
-                payload,
-                idempotency_key=idempotency_key,
-            )
-        )
-    except ExperimentNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="experiment not found") from exc
-    except ExperimentConflictError as exc:
-        raise HTTPException(status_code=409, detail={"code": "controller_conflict", "message": str(exc)}) from exc
-
-
-@agent_router.post("/experiments/{experiment_id}/candidates/promote", response_model=CandidatePromotionOut)
-def promote_research_candidates(
-    experiment_id: UUID,
-    payload: CandidatePromotionRequest,
-    db: Session = Depends(get_db),
-    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
-):
-    try:
-        strategies = promote_candidates(
-            db,
-            experiment_id,
-            payload,
-            idempotency_key=idempotency_key,
-        )
-    except ExperimentNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="experiment not found") from exc
-    except MarketDataMaintenanceError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": exc.code, "message": str(exc)},
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail={"code": "invalid_candidates", "message": str(exc)}) from exc
-    except ExperimentConflictError as exc:
-        raise HTTPException(status_code=409, detail={"code": "promotion_conflict", "message": str(exc)}) from exc
-    return CandidatePromotionOut(
-        experimentId=experiment_id,
-        strategyIds=[item.id for item in strategies],
-    )
-
-
-@agent_router.post("/experiments/{experiment_id}/cancel", response_model=ExperimentOut)
-def cancel_research_experiment(experiment_id: UUID, db: Session = Depends(get_db)):
-    try:
-        return _experiment_out(cancel_experiment(db, experiment_id))
-    except ExperimentNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="experiment not found") from exc
-
-
-@agent_router.post("/experiments/{experiment_id}/usage", response_model=ExperimentOut)
-def update_research_experiment_usage(
-    experiment_id: UUID,
-    payload: ExperimentTokenUsageUpdate,
-    db: Session = Depends(get_db),
-):
-    try:
-        return _experiment_out(update_experiment_token_usage(db, experiment_id, payload))
-    except ExperimentNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="experiment not found") from exc
-    except ExperimentConflictError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "workflow_conflict", "message": str(exc)},
-        ) from exc
-
-
-@agent_router.post("/experiments/{experiment_id}/report/retry", response_model=ExperimentOut)
-def retry_effectiveness_report(experiment_id: UUID, db: Session = Depends(get_db)):
-    experiment = db.get(ResearchExperiment, experiment_id)
-    if experiment is None:
-        raise HTTPException(status_code=404, detail="experiment not found")
-    if experiment.study_kind != "support_resistance_effectiveness_v3":
-        raise HTTPException(status_code=422, detail="experiment is not an effectiveness study")
-    from src.services.support_resistance_validation_report_service import (
-        finalize_validation_report,
-    )
-
-    finalize_validation_report(db, experiment)
-    db.refresh(experiment)
-    return _experiment_out(experiment)
-
-
 @router.get("/experiments", response_model=list[ExperimentOut])
 def get_research_experiments(
     db: Session = Depends(get_db),
@@ -345,7 +117,7 @@ def get_research_experiments(
 
 @router.get("/worker-status", response_model=ResearchWorkerStatusOut)
 def get_research_worker_status(request: Request, db: Session = Depends(get_db)):
-    snapshot = research_worker_snapshot(getattr(request.app.state, "research_experiment_worker", None))
+    snapshot = research_worker_snapshot(None, db=db)
     snapshot["queued_trials"] = int(
         db.execute(
             select(func.count()).select_from(ExperimentTrial).where(ExperimentTrial.status == "queued")

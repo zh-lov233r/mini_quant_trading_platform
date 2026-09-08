@@ -37,7 +37,7 @@ ALTER TABLE research_experiments
 ALTER TABLE research_experiments
     ADD CONSTRAINT ck_research_experiments_status CHECK (
         status IN (
-            'queued', 'running', 'waiting_agent', 'completed', 'partially_failed', 'failed',
+            'queued', 'running', 'waiting_ai', 'completed', 'partially_failed', 'failed',
             'cancel_requested', 'cancelled'
         )
     );

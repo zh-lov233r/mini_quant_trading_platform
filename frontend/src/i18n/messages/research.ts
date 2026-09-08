@@ -1,0 +1,22 @@
+export const researchMessages = {
+  "zh-CN": {
+    title: "研究工作台", subtitle: "从问题出发，用可复现的实验和证据推进研究。", create: "创建研究", question: "研究问题", placeholder: "例如：成交量过滤是否改善策略的样本外表现？",
+    strategy: "研究策略", backtest: "研究此结果", creating: "创建中…", empty: "还没有研究。从一个具体问题开始。", loading: "加载中…", all: "全部研究", refresh: "刷新", previous: "上一页", next: "下一页",
+    plan: "研究方案", noPlan: "等待 Codex 提交方案。保存后可在此审阅和批准。", approve: "批准方案与预算", approveTitle: "批准并开始计算", approveNote: "将冻结当前方案并开始计算。后续轮次只能使用本方案的参数范围和预算。", approved: "已批准", cancel: "取消研究", cancelAction: "返回", confirmCancel: "停止此研究？", cancelNote: "已完成的实验与证据保留，正在计算的任务将在安全边界停止。", busy: "处理中…",
+    timeline: "研究时间线", experiments: "实验", evidence: "证据", conclusion: "研究结论", noConclusion: "尚无结论。", activity: "活动", truncated: "此处显示分析摘要；完整内容已保存。", handoff: "继续到 Codex", instruction: "在已连接 Quant MCP 的 Codex 中输入：", copy: "复制指令", copied: "已复制", sourceUnavailable: "来源已不可用；不会用当前数据重建历史证据。", trialBudget: "回测总预算", rounds: "最大轮数", universe: "股票范围", inSample: "样本内", outSample: "样本外", holdout: "封存留出", parameters: "允许的参数范围", costs: "成本场景", details: "方案详情", back: "返回研究列表", noExperiments: "批准方案后将在此显示实验。", noEvidence: "实验完成后将提供证据引用。", nothing: "尚无记录。", planRevision: "方案版本", algorithm: "算法版本", symbols: "只股票", source: "来源", activeTask: "当前 AI 任务",
+    engineering: "批准工程任务说明", engineeringNote: "批准上述任务说明，供 Codex 在独立 worktree 中处理。不会自动修改代码、合并或部署。算法、范围或预算变化后需重新批准研究方案。",
+    status: {draft:"草稿",planning:"规划中",running:"计算中",waiting_ai:"等待 AI",waiting_user:"等待用户",completed:"已完成",cancelled:"已取消",ready:"已就绪",pending:"待执行",waiting_external:"等待外部分析",failed:"失败",blocked:"受阻",queued:"排队中",partially_failed:"部分失败"},
+  },
+  "en-US": {
+    title: "Research workspace", subtitle: "Turn a question into reproducible experiments and cited evidence.", create: "Create research", question: "Research question", placeholder: "For example: does the volume filter improve out-of-sample performance?",
+    strategy: "Research strategy", backtest: "Investigate result", creating: "Creating…", empty: "No research yet. Start with a concrete question.", loading: "Loading…", all: "All research", refresh: "Refresh", previous: "Previous", next: "Next",
+    plan: "Research plan", noPlan: "Waiting for Codex to propose a plan. Review and approve it here once saved.", approve: "Approve plan and budget", approveTitle: "Approve and start computation", approveNote: "Freeze this plan and start computation. Further rounds remain within its parameter space and budget.", approved: "Approved", cancel: "Cancel research", cancelAction: "Back", confirmCancel: "Stop this research?", cancelNote: "Completed experiments and evidence remain. Running computations stop at their safe boundary.", busy: "Working…",
+    timeline: "Research timeline", experiments: "Experiments", evidence: "Evidence", conclusion: "Conclusion", noConclusion: "No conclusion yet.", activity: "Activity", truncated: "Analysis excerpt; the full response is stored.", handoff: "Continue in Codex", instruction: "In Codex connected to Quant MCP, enter:", copy: "Copy instruction", copied: "Copied", sourceUnavailable: "The source is unavailable. Current data will not replace historical evidence.", trialBudget: "Total backtest budget", rounds: "Maximum rounds", universe: "Stock universe", inSample: "In sample", outSample: "Out of sample", holdout: "Sealed holdout", parameters: "Approved parameter space", costs: "Cost scenarios", details: "Plan details", back: "Back to research", noExperiments: "Experiments appear here after plan approval.", noEvidence: "Completed experiments will provide evidence references.", nothing: "No records yet.", planRevision: "Plan revision", algorithm: "Algorithm revision", symbols: "stocks", source: "Source", activeTask: "Current AI task",
+    engineering: "Approve engineering handoff", engineeringNote: "Approve this task description for Codex to handle in a separate worktree. This does not edit code, merge or deploy. Algorithm, scope or budget changes require a new approved research plan.",
+    status: {draft:"Draft",planning:"Planning",running:"Running",waiting_ai:"Waiting for AI",waiting_user:"Waiting for user",completed:"Completed",cancelled:"Cancelled",ready:"Ready",pending:"Pending",waiting_external:"Waiting for analysis",failed:"Failed",blocked:"Blocked",queued:"Queued",partially_failed:"Partially failed"},
+  },
+};
+export function researchStatus(status: string, locale: keyof typeof researchMessages): string {
+  const labels: Record<string,string> = researchMessages[locale].status;
+  return labels[status] || status;
+}

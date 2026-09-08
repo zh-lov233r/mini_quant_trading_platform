@@ -50,7 +50,7 @@ output/pdf/support-resistance-validation-<study-id>-zh-CN.pdf
 output/pdf/support-resistance-validation-<study-id>-en-US.pdf
 ```
 
-The PDF generator uses ReportLab and embeds the Noto Sans SC TrueType font bundled by the pinned `scifont` runtime dependency; `REPORT_FONT_PATH` remains an explicit licensed-font override. `pypdf` reopens each PDF and validates page count and metadata; `pdfplumber` verifies the visible title and decision against `report.json`. Release acceptance additionally renders every page with Poppler and visually checks character rendering, tables, legends, headers, footers, pagination, clipping, and overlap. A document failure records `report_generation_failed`, preserves JSON and the research decision, and can be retried through `POST /api/agent/research/experiments/{experimentId}/report/retry`.
+The PDF generator uses ReportLab and embeds the Noto Sans SC TrueType font bundled by the pinned `scifont` runtime dependency; `REPORT_FONT_PATH` remains an explicit licensed-font override. `pypdf` reopens each PDF and validates page count and metadata; `pdfplumber` verifies the visible title and decision against `report.json`. Release acceptance additionally renders every page with Poppler and visually checks character rendering, tables, legends, headers, footers, pagination, clipping, and overlap. A document failure records `report_generation_failed`, preserves JSON and the research decision, and can be retried by the internal report service. The retired service API is not available; this specialized protocol remains a deterministic service library, and the new MCP profile currently exposes bounded category experiments.
 
 Read-only UI/API surfaces include the parent progress, gates, children, and artifact downloads:
 

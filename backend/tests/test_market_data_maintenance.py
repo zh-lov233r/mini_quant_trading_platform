@@ -71,7 +71,7 @@ class MarketDataMaintenanceTests(unittest.TestCase):
             payload={"strategy_id": str(self.strategy.id)},
         )
         experiment = ResearchExperiment(
-            workflow_run_id="workflow-1",
+            research_topic_id="workflow-1",
             idempotency_key="maintenance-experiment",
             status="running",
             spec={},

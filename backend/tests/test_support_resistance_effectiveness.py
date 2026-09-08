@@ -63,7 +63,7 @@ class PreRegisteredCandidateTests(unittest.TestCase):
         candidate = SimpleNamespace(id="candidate", params_hash="hash", parameter_overrides={})
         parent = SimpleNamespace(id="parent", spec={}, child_experiments=[SimpleNamespace(
             spec={"validationPhase": "discovery:support_bounce"}, status="completed")],
-            run_manifest={}, workflow_run_id="workflow", idempotency_key="key")
+            run_manifest={}, research_topic_id="workflow", idempotency_key="key")
         db = MagicMock()
         db.get.return_value = parent
         module = "src.services.support_resistance_validation_service"

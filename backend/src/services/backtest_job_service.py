@@ -372,8 +372,8 @@ def retry_failed_backtest_job(db: Session, run_id: UUID) -> StrategyRun:
     return retry_run
 
 
-def request_backtest_cancel(db: Session, run_id: UUID) -> BacktestJob:
-    job = db.execute(select(BacktestJob).where(BacktestJob.run_id == run_id)).scalar_one_or_none()
+def request_backtest_cancel(db: Session, run_id: UUID, *, commit: bool = True) -> BacktestJob:
+    job = db.execute(select(BacktestJob).where(BacktestJob.run_id == run_id).with_for_update()).scalar_one_or_none()
     if job is None:
         raise ValueError("backtest job not found")
     if job.status in {"completed", "failed", "cancelled"}:
@@ -392,9 +392,12 @@ def request_backtest_cancel(db: Session, run_id: UUID) -> BacktestJob:
             experiment_id = _finalize_linked_trial(db, job, run)
         if job.source == "verification":
             _cancel_candidate_verification(db, dict(job.payload or {}))
-    db.commit()
-    _finalize_research_experiment(db, experiment_id)
-    db.refresh(job)
+    if commit:
+        db.commit()
+        _finalize_research_experiment(db, experiment_id)
+        db.refresh(job)
+    else:
+        db.flush()
     return job
 
 
@@ -744,6 +747,7 @@ def execute_backtest_job(
             universe_policy=payload.get("universe_policy"),
             existing_run_id=run.id,
             runtime_params_override=payload.get("runtime_params_override"),
+            expected_algorithm_revision=payload.get("expected_algorithm_revision"),
             persist_level=payload.get("persist_level") or "full",
             cancel_check=lambda: _job_cancel_requested(job.id),
             progress_callback=report,

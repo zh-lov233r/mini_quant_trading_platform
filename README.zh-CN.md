@@ -57,12 +57,10 @@
   - 可以配置为 dry run，也可以配置为直接提交 Alpaca paper orders
 
 - Agent 辅助策略研究
-  - 通过 AgentOps 工作流生成策略草案、执行有界研究实验，并为 C++ 策略模块、descriptor、golden 差分和 wheel 验证准备 Draft PR
   - 支持已注册的 `support_resistance` 研究：冻结支撑区反弹入场，保留通道与风险筛选；平仓后可在同一区域再次满足条件入场
   - 股票阶段身份与四状态分类独立；收盘破坏或区域冲突结束整个旧阶段，独立有效性研究采用检测器 revision 14
-  - 持久化实验规格、确定性的 trial 展开、进度、token 用量、终止证据和稳健性报告
-  - 支持按运行时长、工作流 token 用量或目标指标自动停止
-  - Agent service API 不开放券商下单、组合激活或订单提交工具
+
+研究现使用 Quant 持有的 Topic、批准后不可变的 Plan、独立 research worker 和 STDIO MCP 外部 Codex 分析。信号中心保持独立。参见[研究](docs/research-experiments.zh-CN.md)、[MCP](docs/quant-mcp.zh-CN.md)和[上线步骤](docs/research-operations.zh-CN.md)。
 
 ## 技术栈
 
@@ -129,8 +127,8 @@
 - `/paper-trading`
 - `/paper-trading/portfolios/[portfolioId]`
 - `/research`
-- `/research/[experimentId]`
-- `/agent-runs/[runId]`
+- `/research/[topicId]`
+- `/research/experiments/[experimentId]`
 
 14 个正式工作台页面统一使用宽屏紧凑布局。主导航位于可收缩左侧栏；可手动收放的宽屏下，主内容视口宽度保持不变，卡片和表格不会随侧栏移动而多显示或少显示内容。不再保留固定右侧上下文栏。页面相关的配置、创建、身份和风险详情通过带明确标签、支持键盘操作的弹窗按需打开；低于 768px 时弹窗切换为全屏。重要进度、校验结果、券商警告仍直接显示在主区。全平台的短枚举与分页选择统一使用深色、青色强调的 Radix 自定义选项面板，不再调用操作系统菜单，并共享键盘、hover、focus、错误、禁用和移动端状态；回测与 Paper Trading 中的策略、股票组合和 Portfolio 实体选择器继续支持搜索和完整键盘导航，同时保留原有请求值。总览不再显示重复的“风险与待办”和“今日待办”卡片；回测工作台可从页面右上角发起新回测，策略库和策略详情中的“用它回测”入口则会直接打开同一回测窗口并预选当前已注册策略。结果列表支持按策略名或股票组合搜索，并按策略大类和运行状态筛选，默认每页显示 10 条、支持切换页容量，上一页/下一页固定居中，每张结果卡片复用策略库的大类颜色与标签。终态手动回测可在二次确认后逐条删除；确认后弹窗立即关闭，删除在后台继续，仅在成功或失败后于视口中间偏上显示固定通知，随后自动淡出。排队中和运行中的回测保持保护，研究与验证回测只能在所属实验中管理。创建策略的大类卡片和选中状态也使用同一套颜色。回测详情独立加载与市场匹配的对比曲线：A 股回测使用上证指数与深证成指，其他回测使用 SPY 与 QQQ；该接口不扩大紧凑 summary/equity payload。详情页同时取消原始摘要指标列表，最新持仓只保留数量、成本价、收盘价和市值。密集表格支持排序、筛选、列显示、列宽调整以及明确的客户端/服务端分页；较小结果集保留语义化表格，达到 200 行后才启用可视区域虚拟化。窄屏下详情页双栏会切换为单栏，紧凑指标卡也会在卡片宽度不足时上下排列，以完整保留标签、金额和技术字段。开发服务与 production build 使用不同的 Next.js 输出目录，验证构建不会破坏正在运行的开发服务。
 
@@ -167,9 +165,7 @@ SR 生命周期默认只显示本笔交易明确关联的区域：入场冻结�
 - `/api/strategy-portfolios`
 - `/api/paper-trading`
 - `/api/research`
-- `/api/agent`
 
-`/api/agent/*` 路由要求 Bearer service token，只提供受控的策略草案和研究实验操作，不开放券商订单或组合激活能力。
 
 Web 进程不执行 CPU 回测。完整平台命令会监管轻量 manager；manager 意外退出后 2 秒自动重启，并且只在存在 durable queued 任务时启动基于 `spawn` 的多进程 worker。`BACKTEST_WORKER_CONCURRENCY` 默认为 `2`（`1|2`）；`BACKTEST_INTRA_RUN_THREADS` 默认为 `4`（`1..16`）并受可用 CPU 自动限额。交易日之间保持串行，只有超过文档阈值时才由可复用原生线程池并行评估同日标的。两个配置修改后都需重启 backend 与 manager。`GET /api/backtests/worker-status` 返回自动执行健康状态、进程容量及配置/有效 run 内线程数，任务中心显示“进程数 × 每个 run 线程数”；列表页和任务中心显示结构化阶段、百分比和收尾条目进度；回测详情不再显示顶部执行进度面板，回测概览中的“最新快照”默认收起，可点击标题或用键盘展开。`/backtest-tasks` 工作台在不替换两层队列的前提下统一展示手动回测、研究 trial 和 verification job；并列的研究/回测健康卡可区分“尚未进入 durable queue”与“入队后暂停”。失败的普通回测和验证回测可在这里创建新的排队重试，同时保留原失败记录。普通回测的终态任务也可逐条删除；研究和验证证据仍归实验所有，只能从实验页删除。详见[回测性能与 worker 运维](docs/backtest-performance.zh-CN.md)。
 
@@ -559,6 +555,5 @@ PaperTradingAccount
 - [研究实验](docs/research-experiments.zh-CN.md)
 - [支撑/压力区策略有效性研究](docs/support-resistance-effectiveness.zh-CN.md)
 - [支撑线与压力线策略](docs/support-resistance-strategy.zh-CN.md)
-- [Quant 与 AgentOps 本地联调](docs/agent-research-integration.zh-CN.md)
 
 `docs/` 下带日期的交付和验证报告属于历史证据，不纳入当前文档导航，也不能替代上述长期指南。

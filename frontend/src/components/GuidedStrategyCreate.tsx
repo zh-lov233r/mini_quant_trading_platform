@@ -337,17 +337,11 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
             <h3 style={cardTitleStyle}>{copy.hub.agentTitle}</h3>
             <p style={cardTextStyle}>{copy.hub.agentDescription}</p>
             <div style={{ display: "grid", gap: 10, marginTop: 16 }}>
-              <AgentLink
-                href="/research?mode=category&source=strategy-create"
+              <ResearchLink
+                href="/research"
                 title={copy.hub.categoryTitle}
                 description={copy.hub.categoryDescription}
                 action={copy.hub.categoryAction}
-              />
-              <AgentLink
-                href="/research?mode=algorithm&source=strategy-create"
-                title={copy.hub.algorithmTitle}
-                description={copy.hub.algorithmDescription}
-                action={copy.hub.algorithmAction}
               />
             </div>
           </article>
@@ -647,7 +641,7 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
   return view === "hub" ? renderHub() : renderManual();
 }
 
-function AgentLink({ href, title, description, action }: { href: string; title: string; description: string; action: string }) {
+function ResearchLink({ href, title, description, action }: { href: string; title: string; description: string; action: string }) {
   return (
     <Link href={href} style={agentLinkStyle}>
       <span><strong>{title}</strong><small style={{ display: "block", marginTop: 5, color: "#94a3b8", lineHeight: 1.45 }}>{description}</small></span>

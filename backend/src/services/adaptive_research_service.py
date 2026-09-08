@@ -9,23 +9,8 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.models.tables import (
-    ExperimentCandidate,
-    ExperimentRound,
-    ExperimentTrial,
-    ResearchExperiment,
-    Strategy,
-    StrategyAllocation,
-    StrategyRun,
-)
-from src.schemas.research import (
-    AdaptiveCandidateProposal,
-    AdaptiveExperimentSpec,
-    CandidatePromotionRequest,
-    CategoryStudyValidationRequest,
-    ControllerFailureRequest,
-    ExperimentRoundSubmit,
-)
+from src.models.tables import ExperimentCandidate, ExperimentRound, ExperimentTrial, ResearchExperiment, Strategy, StrategyRun
+from src.schemas.research import AdaptiveCandidateProposal, AdaptiveExperimentSpec, CandidatePromotionRequest, CategoryStudyValidationRequest, ExperimentRoundSubmit
 from src.services.research_experiment_service import (
     ExperimentConflictError,
     ExperimentNotFoundError,
@@ -36,11 +21,7 @@ from src.services.research_experiment_service import (
 )
 from src.services.backtest_job_service import enqueue_backtest_job
 from src.services.market_data_maintenance_service import assert_market_data_submission_allowed
-from src.services.strategy_registry import (
-    build_strategy_catalog,
-    extract_description,
-    normalize_strategy_params,
-)
+from src.services.strategy_registry import build_strategy_catalog, extract_description
 from src.services.strategy_service import create_strategy_version, validate_strategy_params
 
 
@@ -183,7 +164,7 @@ def validate_category_study(
     proposal_for_hash = payload.model_dump(mode="json", by_alias=True)
     proposal_hash = canonical_hash(proposal_for_hash)
     metadata["research_origin"] = {
-        "workflowRunId": payload.workflow_run_id,
+        "researchTopicId": payload.research_topic_id,
         "strategyType": payload.strategy_type,
         "purpose": "adaptive_category_research",
         "proposalHash": proposal_hash,
@@ -280,12 +261,8 @@ def _create_round(
         raise ValueError("strategy not found")
     if strategy.strategy_type != spec.strategy_type:
         raise ValueError("strategyType does not match the created draft")
-    base_params = normalize_strategy_params(
-        strategy.strategy_type,
-        strategy.params,
-        extract_description(strategy.params),
-    )
-    symbols, _ = _load_universe(db, spec)
+    base_params = experiment.run_manifest["baseParams"]
+    symbols = list(experiment.run_manifest["universe"].get("symbols") or [])
     universe_policy = (
         spec.universe_policy.model_dump(mode="json", by_alias=True)
         if spec.universe_policy
@@ -372,50 +349,54 @@ def _create_round(
 def create_category_study(
     db: Session,
     *,
-    workflow_run_id: str,
+    research_topic_id: str,
     spec: AdaptiveExperimentSpec,
     idempotency_key: str,
     parent_experiment_id: UUID | None = None,
     study_kind: str = "adaptive_category",
+    frozen: dict[str, Any] | None = None,
+    commit: bool = True,
 ) -> ResearchExperiment:
     existing = db.execute(
         select(ResearchExperiment).where(ResearchExperiment.idempotency_key == idempotency_key)
     ).scalars().first()
     request_hash = canonical_hash(spec.model_dump(mode="json", by_alias=True))
     if existing is not None:
-        if existing.workflow_run_id == workflow_run_id and (existing.run_manifest or {}).get("requestHash") == request_hash:
+        if existing.research_topic_id == research_topic_id and (existing.run_manifest or {}).get("requestHash") == request_hash:
             return existing
         raise ExperimentConflictError("idempotency key was used with a different category study")
     assert_market_data_submission_allowed(db)
 
     strategy = db.get(Strategy, spec.strategy_id)
-    if strategy is None or strategy.status != "draft":
-        raise ValueError("category study requires the auto-created draft strategy")
+    if strategy is None:
+        raise ValueError("strategy not found")
     if strategy.strategy_type != spec.strategy_type:
         raise ValueError("strategyType does not match the draft strategy")
-    base_params = validate_strategy_params(
-        db,
-        strategy_type=strategy.strategy_type,
-        params=strategy.params,
-        description=extract_description(strategy.params),
-    )
-    symbols, universe = _load_universe(db, spec)
+    if frozen is None:
+        base_params = validate_strategy_params(db, strategy_type=strategy.strategy_type,
+            params=strategy.params, description=extract_description(strategy.params))
+        symbols, universe = _load_universe(db, spec)
+    else:
+        base_params = frozen["strategy"]["params"]
+        universe = frozen["universe"]
+        symbols = universe.get("symbols", [])
     now = datetime.now(UTC)
     experiment = ResearchExperiment(
         parent_experiment_id=parent_experiment_id,
         study_kind=study_kind,
-        workflow_run_id=workflow_run_id,
+        research_topic_id=research_topic_id,
         idempotency_key=idempotency_key,
         status="queued",
         spec=spec.model_dump(mode="json", by_alias=True) | {"researchMode": "adaptive_category"},
         run_manifest={
             "requestHash": request_hash,
             "strategyId": str(strategy.id),
-            "strategyVersion": strategy.version,
+            "strategyVersion": frozen["strategy"]["version"] if frozen else strategy.version,
             "strategyType": strategy.strategy_type,
             "universe": universe,
             "policyStartedAt": now.isoformat(),
-            "tokenUsage": {},
+            "algorithmRevision": frozen["strategy"]["algorithm_revision"] if frozen else _catalog_item(strategy.strategy_type)["algorithm_revision"],
+            "baseParams": base_params,
         },
         progress={},
     )
@@ -429,8 +410,9 @@ def create_category_study(
         proposals=spec.initial_candidates,
     )
     _refresh_progress(db, experiment)
-    db.commit()
-    db.refresh(experiment)
+    if commit:
+        db.commit()
+        db.refresh(experiment)
     return experiment
 
 
@@ -440,13 +422,14 @@ def submit_experiment_round(
     payload: ExperimentRoundSubmit,
     *,
     idempotency_key: str,
+    commit: bool = True,
 ) -> ResearchExperiment:
     experiment = db.get(ResearchExperiment, experiment_id)
     if experiment is None:
         raise ExperimentNotFoundError(str(experiment_id))
-    if experiment.workflow_run_id != payload.workflow_run_id:
-        raise ExperimentConflictError("workflow does not own this experiment")
-    if experiment.status != "waiting_agent":
+    if experiment.research_topic_id != payload.research_topic_id:
+        raise ExperimentConflictError("topic does not own this experiment")
+    if experiment.status != "waiting_ai":
         raise ExperimentConflictError(f"experiment is not waiting for a round: {experiment.status}")
     manifest = dict(experiment.run_manifest or {})
     round_keys = dict(manifest.get("roundIdempotencyKeys") or {})
@@ -479,8 +462,9 @@ def submit_experiment_round(
     experiment.error_code = None
     experiment.error_message = None
     _refresh_progress(db, experiment)
-    db.commit()
-    db.refresh(experiment)
+    if commit:
+        db.commit()
+        db.refresh(experiment)
     return experiment
 
 
@@ -690,59 +674,10 @@ def finalize_adaptive_round_if_ready(db: Session, experiment: ResearchExperiment
         experiment.report = build_adaptive_report(db, experiment)
         return True
 
-    experiment.status = "waiting_agent"
+    experiment.status = "waiting_ai"
     experiment.finished_at = None
     experiment.report = build_adaptive_report(db, experiment)
     return True
-
-
-def record_controller_failure(
-    db: Session,
-    experiment_id: UUID,
-    payload: ControllerFailureRequest,
-    *,
-    idempotency_key: str,
-) -> ResearchExperiment:
-    experiment = db.get(ResearchExperiment, experiment_id)
-    if experiment is None:
-        raise ExperimentNotFoundError(str(experiment_id))
-    if experiment.workflow_run_id != payload.workflow_run_id:
-        raise ExperimentConflictError("workflow does not own this experiment")
-    manifest = dict(experiment.run_manifest or {})
-    existing = manifest.get("controllerFailure")
-    if isinstance(existing, dict):
-        if existing.get("idempotencyKey") == idempotency_key:
-            return experiment
-        raise ExperimentConflictError("controller failure already recorded")
-    manifest["controllerFailure"] = {
-        "idempotencyKey": idempotency_key,
-        "code": payload.code,
-        "message": payload.message,
-        "recordedAt": datetime.now(UTC).isoformat(),
-    }
-    manifest["termination"] = {
-        "reason": "controller_failed",
-        "earlyStopped": True,
-        "triggeredConditions": [{"code": payload.code}],
-        "stoppedAt": datetime.now(UTC).isoformat(),
-    }
-    experiment.run_manifest = manifest
-    for trial in experiment.trials:
-        if trial.status == "queued":
-            trial.status = "cancelled"
-            trial.error_code = "controller_failed"
-            trial.error_message = payload.message
-            trial.finished_at = datetime.now(UTC)
-    _refresh_progress(db, experiment)
-    completed = int((experiment.progress or {}).get("completed") or 0)
-    experiment.status = "partially_failed" if completed else "failed"
-    experiment.error_code = "controller_failed"
-    experiment.error_message = payload.message
-    experiment.finished_at = datetime.now(UTC)
-    experiment.report = build_adaptive_report(db, experiment)
-    db.commit()
-    db.refresh(experiment)
-    return experiment
 
 
 def promote_candidates(
@@ -755,8 +690,8 @@ def promote_candidates(
     experiment = db.get(ResearchExperiment, experiment_id)
     if experiment is None:
         raise ExperimentNotFoundError(str(experiment_id))
-    if experiment.workflow_run_id != payload.workflow_run_id:
-        raise ExperimentConflictError("workflow does not own this experiment")
+    if experiment.research_topic_id != payload.research_topic_id:
+        raise ExperimentConflictError("topic does not own this experiment")
     if experiment.status not in _TERMINAL:
         raise ExperimentConflictError("experiment is not terminal")
     if not payload.candidate_ids:
@@ -864,7 +799,7 @@ def promote_candidates(
     for candidate in candidates:
         metadata = candidate.params.setdefault("metadata", {})
         metadata["research_lineage"] = {
-            "workflowRunId": experiment.workflow_run_id,
+            "researchTopicId": experiment.research_topic_id,
             "experimentId": str(experiment.id),
             "candidateId": str(candidate.id),
             "backtestRunIds": [
@@ -887,42 +822,6 @@ def promote_candidates(
         promoted.append(strategy)
     db.commit()
     return promoted
-
-
-def archive_unused_research_draft(
-    db: Session,
-    strategy_id: UUID,
-    *,
-    workflow_run_id: str,
-) -> Strategy:
-    strategy = db.get(Strategy, strategy_id)
-    if strategy is None:
-        raise ExperimentNotFoundError(str(strategy_id))
-    origin = ((strategy.params or {}).get("metadata") or {}).get("research_origin") or {}
-    if origin.get("workflowRunId") != workflow_run_id or origin.get("purpose") != "adaptive_category_research":
-        raise ExperimentConflictError("strategy is not an auto-created draft owned by this workflow")
-    if strategy.status == "archived":
-        return strategy
-    experiment_refs = sum(
-        str((item.spec or {}).get("strategyId") or "") == str(strategy.id)
-        for item in db.execute(select(ResearchExperiment)).scalars()
-    )
-    run_refs = int(
-        db.execute(select(func.count()).select_from(StrategyRun).where(StrategyRun.strategy_id == strategy.id)).scalar_one()
-    )
-    allocation_refs = int(
-        db.execute(
-            select(func.count()).select_from(StrategyAllocation).where(
-                StrategyAllocation.strategy_id == strategy.id
-            )
-        ).scalar_one()
-    )
-    if experiment_refs or run_refs or allocation_refs:
-        raise ExperimentConflictError("research draft already has lineage or allocation references")
-    strategy.status = "archived"
-    db.commit()
-    db.refresh(strategy)
-    return strategy
 
 
 def list_rounds(db: Session, experiment_id: UUID) -> list[ExperimentRound]:

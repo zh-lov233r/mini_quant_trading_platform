@@ -1,0 +1,140 @@
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from src.schemas.research import (DateWindow, CostScenario, AdaptiveSearchPolicy,
+    AdaptiveCandidateProposal, PointInTimeUniversePolicy, ExperimentStopPolicy)
+from src.services.strategy_types import StrategyType
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class TopicCreate(StrictModel):
+    question: str = Field(min_length=1, max_length=4000)
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    source_type: Literal["strategy", "backtest"] | None = None
+    source_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def source_pair(self):
+        if (self.source_type is None) != (self.source_id is None):
+            raise ValueError("source_type and source_id must be supplied together")
+        if not self.question.strip():
+            raise ValueError("question must not be blank")
+        return self
+
+
+class PlanDraft(StrictModel):
+    name: str = Field(min_length=1, max_length=128)
+    hypothesis: str = Field(min_length=1, max_length=2000)
+    strategy_type: StrategyType
+    strategy_id: UUID | None = None
+    strategy_overrides: dict[str, Any] = Field(default_factory=dict, max_length=30)
+    basket_id: UUID | None = None
+    universe_policy: PointInTimeUniversePolicy | None = None
+    in_sample: DateWindow
+    out_of_sample: DateWindow
+    cost_scenarios: list[CostScenario] = Field(min_length=2, max_length=5)
+    initial_cash: float = Field(default=100000, gt=0)
+    benchmark_symbol: str | None = None
+    search_policy: AdaptiveSearchPolicy
+    stop_policy: ExperimentStopPolicy = Field(default_factory=lambda: ExperimentStopPolicy(maxDurationSeconds=3600))
+    initial_candidates: list[AdaptiveCandidateProposal] = Field(min_length=1, max_length=5)
+    parameter_space: dict[str, list[float | bool | str]] = Field(min_length=1, max_length=30)
+    sealed_holdout: DateWindow | None = None
+
+    @model_validator(mode="after")
+    def boundaries(self):
+        if (self.basket_id is None) == (self.universe_policy is None):
+            raise ValueError("exactly one of basket_id or universe_policy is required")
+        if self.in_sample.end_date >= self.out_of_sample.start_date:
+            raise ValueError("out_of_sample must follow in_sample")
+        names = [c.name for c in self.cost_scenarios]
+        if len(names) != len(set(names)) or "base" not in names:
+            raise ValueError("cost_scenarios require unique names including base and stress")
+        if self.sealed_holdout and self.sealed_holdout.start_date <= self.out_of_sample.end_date:
+            raise ValueError("sealed_holdout must follow out_of_sample")
+        for values in self.parameter_space.values():
+            if not values or len(values) > 20:
+                raise ValueError("each parameter requires 1 to 20 allowed values")
+        return self
+
+
+class AIResult(StrictModel):
+    version: int = Field(ge=1)
+    outcome: Literal["continue", "conclude", "blocked", "engineering"]
+    analysis: str = Field(min_length=1, max_length=12000)
+    candidates: list[AdaptiveCandidateProposal] = Field(default_factory=list, max_length=5)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=30)
+    error_code: Literal["codex_unavailable", "codex_auth_required"] | None = None
+
+    @model_validator(mode="after")
+    def result_shape(self):
+        if (self.outcome == "continue") != bool(self.candidates):
+            raise ValueError("only continue requires candidates")
+        if (self.outcome == "blocked") != (self.error_code is not None):
+            raise ValueError("only blocked requires error_code")
+        if self.outcome in {"conclude", "engineering"} and not self.evidence_refs:
+            raise ValueError("conclusion and engineering requests require evidence_refs")
+        return self
+
+
+class TopicOut(StrictModel):
+    id: str
+    title: str
+    question: str
+    hypothesis: str | None
+    status: str
+    current_plan_id: str | None
+    source: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+    closed_at: datetime | None
+
+
+class PlanOut(StrictModel):
+    id: str
+    topic_id: str
+    revision: int
+    spec: PlanDraft
+    snapshot: dict[str, Any]
+    approved_at: datetime | None
+    created_at: datetime
+
+
+class TopicPageOut(StrictModel):
+    items: list[TopicOut]
+    limit: int
+    offset: int
+
+
+class PlanSavedOut(StrictModel):
+    plan_id: str
+    revision: int
+    status: str
+
+
+class PlanValidationOut(StrictModel):
+    valid: bool
+    initial_trial_count: int
+    discovery_budget: int
+    holdout_reserved: int
+
+
+class PlanApprovedOut(StrictModel):
+    plan_id: str
+    status: str
+
+
+class TopicDetailOut(StrictModel):
+    topic: TopicOut
+    source: dict[str, Any]
+    plan: PlanOut | None
+    steps: list[dict[str, Any]]
+    ai_tasks: list[dict[str, Any]]
+    activity: list[dict[str, Any]]
+    experiments: list[dict[str, Any]]
+    evidence: list[dict[str, Any]]
+    conclusion: dict[str, Any] | None

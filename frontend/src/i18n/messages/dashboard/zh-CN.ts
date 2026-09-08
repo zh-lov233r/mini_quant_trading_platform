@@ -38,5 +38,5 @@ export const dashboardZhCN = {
   paperCounts: "{accounts} 个 active paper 账户 · {portfolios} 个 active 组合，最多显示 10 个", noPaper: "暂无 active paper 账户或组合。", allocation: "Active allocations", allocationTotal: "分配总额", eligible: "自动运行资格", recentStrategy: "最近策略运行", dryRun: "Dry run", submittedMode: "提交订单模式", neverRun: "尚无运行记录",
   activity: "最近活动", activityHint: "各来源限量后合并，最多显示最近 10 条；同一运行只出现一次。", noActivity: "尚无活动记录。",
   categories: { backtest: "回测", research: "研究", strategy: "策略", paper: "Paper 策略运行" },
-  statuses: { queued: "排队中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", partially_failed: "部分失败", cancel_requested: "取消中", waiting_agent: "等待 Agent", created: "已创建", updated: "已更新" },
+  statuses: { queued: "排队中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", partially_failed: "部分失败", cancel_requested: "取消中", waiting_ai: "等待 AI", created: "已创建", updated: "已更新" },
 };

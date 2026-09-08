@@ -40,5 +40,5 @@ export const dashboardEnUS: typeof dashboardZhCN = {
   paperCounts: "{accounts} active paper accounts · {portfolios} active portfolios, showing up to 10", noPaper: "No active paper accounts or portfolios.", allocation: "Active allocations", allocationTotal: "Total allocation", eligible: "Auto-run eligible", recentStrategy: "Latest strategy run", dryRun: "Dry run", submittedMode: "Order submission mode", neverRun: "No runs yet",
   activity: "Recent activity", activityHint: "Bounded sources merged into the latest 10 events; each run appears once.", noActivity: "No activity yet.",
   categories: { backtest: "Backtest", research: "Research", strategy: "Strategy", paper: "Paper strategy run" },
-  statuses: { queued: "Queued", running: "Running", completed: "Completed", failed: "Failed", cancelled: "Cancelled", partially_failed: "Partially failed", cancel_requested: "Cancelling", waiting_agent: "Waiting for Agent", created: "Created", updated: "Updated" },
+  statuses: { queued: "Queued", running: "Running", completed: "Completed", failed: "Failed", cancelled: "Cancelled", partially_failed: "Partially failed", cancel_requested: "Cancelling", waiting_ai: "Waiting for AI", created: "Created", updated: "Updated" },
 };

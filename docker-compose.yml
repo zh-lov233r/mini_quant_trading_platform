@@ -96,6 +96,23 @@ services:
       timeout: 5s
       retries: 10
 
+  research-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-quant}:${POSTGRES_PASSWORD:-quantpass}@db:5432/${POSTGRES_DB:-quant}
+      PAPER_TRADING_SCHEDULER_ENABLED: "false"
+      PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS: "false"
+    command: python -m src.workers.research_worker
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+
   signal-worker:
     build:
       context: .

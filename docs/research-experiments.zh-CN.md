@@ -2,129 +2,36 @@
 
 [English](research-experiments.md) | [文档索引](README.zh-CN.md)
 
-大类研究从已有引擎 handler 出发，而不是从已有 Strategy 实例出发。AgentOps 生成具体可执行 draft 和有界的自适应 Pareto 计划；Quant 负责确定性校验、trial、排序、lineage 和报告。旧有限网格实验继续只读，但不能再创建。
+Quant 持有研究状态和确定性证据；Codex 通过 [STDIO MCP adapter](quant-mcp.zh-CN.md) 提出方案并分析完成的结果。信号中心是平台独立模块，其扫描、报告、邮件、保留规则、页面和 worker 均不参与研究。
 
-`support_resistance` 作为已有引擎大类参与研究。三个布尔模式开关以及数值型 `signal.*` / `risk.*` 叶子都是标量搜索路径；三个模式全部关闭的候选会被校验拒绝。每个 trial 都使用 T-1 冻结区域与版本化缓存语义，详见[策略指南](support-resistance-strategy.zh-CN.md)。
+## 用户流程
 
-## 用户与 API 流程
+1. 在 `/research` 输入自然语言问题，或从 Strategy、Backtest 详情的研究入口创建。保存来源身份及版本；来源失效时明确提示，不重建历史证据。
+2. 复制研究指令给 Codex。Codex 调用 `get_research_context`，校验具体方案并保存。保存不会执行。
+3. 在 `/research/[topicId]` 审阅策略、日期、显式篮子或历史股票池规则、参数范围、目标指标、成本场景、总试验和轮数预算，批准当前版本。
+4. 独立 research worker 冻结并提交实验至现有持久回测队列。`/research/experiments/[experimentId]` 显示试验进度及证据。
+5. 每轮结束后等待外部 Codex 分析。可在已批准参数范围和剩余预算内继续，或提交引用本研究证据的结论。AI 认证失败或不可用时保留全部结果，AI 任务进入 blocked。
 
-Quant UI 使用：
+## 持久化与审批
 
-- `/strategies/new`：策略创建中心。Agent 辅助路径跳转到 `/research?mode=category|algorithm&source=strategy-create`；查询参数只负责预选研究模式和保留返回入口，不改变 workflow input。
-- `/research`：列出实验并启动 AgentOps 研究工作流。
-- `/research/[experimentId]`：查看进度、trial、停止证据和报告。
-- `/agent-runs/[runId]`：查看对应的 AgentOps workflow run。
+`ResearchTopic -> ResearchPlan(revision) -> ResearchStep -> ResearchExperiment -> ExperimentRound -> ExperimentCandidate -> ExperimentTrial -> StrategyRun`。每个规划或分析请求对应版本化 `AITask`；结论、证据引用、操作幂等和审计记录均保存在 PostgreSQL。
 
-Quant 的只读查询路由位于 `/api/research/experiments`。需要 service 认证的 Agent 路由为：
+批准时冻结规范化策略参数、策略与 native 算法版本、篮子成员（或明确的历史选择规则）、日期和预算。已批准方案不可修改，数据库触发器也会阻止改写。参数、范围或预算变化需在活动计算结束或取消后创建新方案版本并重新批准。native 算法变化会阻止执行，直至重新审批。
 
-- `POST /api/agent/research/category-studies/validate`
-- `POST /api/agent/research/category-studies`
-- `POST /api/agent/research/experiments/{experimentId}/rounds`
-- `POST /api/agent/research/experiments/{experimentId}/controller-failure`
-- `POST /api/agent/research/experiments/{experimentId}/candidates/promote`
-- `POST /api/agent/research/experiments/{experimentId}/cancel`
-- `POST /api/agent/research/experiments/{experimentId}/usage`
+写操作需要幂等键，并在结果相同的事务中保存规范化请求哈希。同键不同内容会失败。Topic 锁串行化审批、AI 回写、取消和预算扩展。过期版本或已取消任务不能回写。作业在计算前立即返回持久 ID，客户端断开不会取消计算。
 
-Agent 路由要求 `Authorization: Bearer <QUANT_AGENT_SERVICE_TOKEN>`。不要把 token 放进 workflow input、artifact、URL 或日志。
+## 确定性计算与验证
 
-`/strategies/new` 的手工路径与 Agent 研究相互独立。它先调用 `POST /api/strategies/validate` 校验，再只保存 `draft`。两条路径都不开放 portfolio 激活、allocation、调度或券商订单控制。
+当前 native 目录定义受支持参数和必需特征。每个候选按确定顺序展开为样本内、样本外及各成本场景。Quant 规范化和去重候选，计算持久指标和稳定 Pareto 排名，比较结果包含样本数。缺失指标明确不可用，Codex 不重新计算权威指标。
 
-## 自适应实验规格
+已批准 `search_policy.maxTrials` 包含 holdout 预留试验。`maxRounds` 限制自适应轮数，`stop_policy` 约束时长和/或目标指标。时长从方案批准开始，包含等待 AI 的时间，由开发与 holdout 共用；过期预算不能提交下一次计算。不再集成 token 计费或 token 预算。T 收盘信号、下一有效交易日开盘成交、调整/未调整价格、共享现金、成本和公司行动保持原引擎语义。
 
-用户选择 `trend`、`mean_reversion` 等引擎大类，Planner 不能改换类型。Quant 合并 catalog 默认值与标量 `signal.*`、`risk.*` 覆盖，拒绝 `execution.*` 和 `universe.*`，校验特征支持后立即创建可见 `draft`。实验创建前拒绝或取消会归档无引用的自动 draft；实验创建后保留 draft 作为 lineage。
+可选 `sealed_holdout` 必须晚于开发窗口。Quant 冻结 Pareto champion 前，MCP profile 会跨 Topic 拒绝重叠覆盖检查、结果读取、统计、上下文证据和计算提交。手动回测提交服务同样检查封存窗口。取消研究不会解封数据。holdout 只运行冻结候选，分析不能再开启自适应轮次。这是本地研究 profile 的约束，不是面向数据库管理员的访问控制。
 
-规格必须且只能选择一种 universe，锁定 2–4 个 Pareto 目标，并提供 1–5 个首轮候选。默认 3 轮、48 个实际回测；硬上限 5 轮、100 个实际回测。trial 预算按候选 × 样本内外 × 成本场景计算。
+## Worker、恢复与工程交接
 
-示例：
+`make research-worker` 承载 Controller 和原有试验生产者；Web startup 不执行研究。worker 获取 PostgreSQL 所有权锁，恢复遗留试验并持久化心跳。现有 backtest worker manager 执行排队 native 计算。取消复用引擎安全边界，不强杀 native 计算；取消单条回测只停止对应作业，已完成证据保留。
 
-```json
-{
-  "name": "Momentum robustness check",
-  "hypothesis": "The signal remains positive after costs out of sample.",
-  "strategyType": "momentum_breakout",
-  "symbols": ["AAPL", "MSFT"],
-  "inSample": {"startDate": "2024-01-02", "endDate": "2024-12-31"},
-  "outOfSample": {"startDate": "2025-01-02", "endDate": "2025-12-31"},
-  "searchPolicy": {
-    "maxRounds": 3,
-    "maxTrials": 48,
-    "objectives": [
-      {"metric": "oos_total_return", "direction": "maximize"},
-      {"metric": "oos_max_drawdown", "direction": "minimize"}
-    ]
-  },
-  "initialCandidates": [
-    {"overrides": {"risk.position_size_pct": 0.08}, "rationale": "降低集中度"}
-  ],
-  "costScenarios": [
-    {"name": "base", "commissionBps": 1, "commissionMin": 0, "slippageBps": 2},
-    {"name": "stress", "commissionBps": 3, "commissionMin": 0, "slippageBps": 8}
-  ],
-  "initialCash": 100000,
-  "benchmarkSymbol": "SPY",
-  "stopPolicy": {"maxDurationSeconds": 3600, "tokenBudget": 200000}
-}
-```
+工程结果必须带证据和具体任务说明，由 UI 单独批准交接。Codex 随后使用独立 `codex/` worktree，提供差异和回归证据，按需取得合并/部署授权。本次不会自动修改代码、运行 Codex、创建 PR、合并或部署。算法或研究范围改变后需新建并批准方案。
 
-每轮结束后 Quant 只聚合有界指标并执行确定性非支配排序。目标值缺失的候选保留证据但不进入 frontier，并列按参数哈希排序。AgentOps 只接收聚合指标、frontier、失败摘要和剩余预算，不接收权益曲线或交易流水。
-
-## Trial 生命周期与可复现性
-
-sample kind、成本场景和参数值的每种组合都会产生稳定的 trial key。worker 使用 PostgreSQL 锁领取排队 trial，创建或复用关联的 `StrategyRun`，调用常规回测引擎，并保存指标和 backtest run ID。
-
-研究不再计算或保存行情逐行指纹。可复现边界改由运维流程保证：受支持的每日行情更新先进入 `draining`，以 HTTP 409 `market_data_maintenance` 拒绝新研究和候选推广，等待整个非终态实验结束，再失效派生缓存并在排他 advisory lock 下更新源表。维护失败后持续阻塞，直到后续重跑成功。
-
-轮次之间实验使用 `waiting_agent`。停止原因包括轮数、trial、token、时间、目标、无有效/新候选、取消和控制器失败。trial 失败会继续作为证据保留。
-
-最终审批展示 Pareto rank 1–2。用户可保存最多 5 个普通可见 draft，也可空选择正常完成。推广幂等并记录 Experiment、Candidate、WorkflowRun 和 Backtest lineage，不激活、不分配。
-
-## 自动停止策略
-
-AgentOps Quant 研究工作流要求提供 `stopPolicy`。直接调用 Quant API 时可以省略，但自动化实验应始终设置边界。策略必须至少包含以下一项：
-
-- `maxDurationSeconds`：60 到 604800 的整数。
-- `tokenBudget`：1000 到 10000000 的整数，根据 AgentOps workflow 的累计 `totalTokens` 判断。
-- `targetMetric`：基于 `total_return`、`sharpe`、`max_drawdown` 或 `excess_return` 的条件，可使用 `gte` 或 `lte`、in-sample 或 out-of-sample 结果以及指定成本场景。
-
-多个条件使用 OR 语义：任一条件命中就停止领取新 trial。如果同时观察到多个条件，`runManifest.termination.triggeredConditions` 会保留全部条件；主原因按 `target_reached`、`token_budget_reached`、`time_limit_reached` 的确定性优先级选择。
-
-策略停止后，Quant 会：
-
-1. 在 termination 证据中记录 `earlyStopped`、主原因、全部触发条件和 `stoppedAt`。
-2. 以 `errorCode=policy_stopped` 取消排队 trial。
-3. 停止领取新工作。
-4. 允许已经运行的同步回测到达安全边界，再汇总进度和报告。
-
-提前停止报告只是有界研究证据，不是策略质量或盈利能力证明。
-
-## Token 用量
-
-AgentOps 在 `WorkflowRun` 上累计 input、cached-input、output、reasoning-output 和 total token。在等待 Quant 时，它会把累计值和所属 `workflowRunId` 发送到 `/api/agent/research/experiments/{experimentId}/usage`。
-
-Quant 会拒绝来自其他 workflow run 的用量更新，把最新累计值保存到 run manifest，并立即重新检查 `tokenBudget`。token 预算只覆盖 AgentOps 模型用量，不代表 CPU、数据库、行情数据或券商使用成本。
-
-## 取消、重启与报告
-
-用户取消会先进入 `cancel_requested`，阻止领取新 trial，并允许运行中的同步工作安全结束后进入 `cancelled`。AgentOps 取消会传播到已经创建或正在等待的 Quant 实验。
-
-单个 trial 可通过 `POST /api/research/experiments/{experimentId}/trials/{trialId}/cancel` 独立取消。queued trial 立即进入 `cancelled`；已领取但尚未建立 durable job 的 trial 会记录 `cancelRequestedAt`，并在入队前再次检查；已经进入回测队列的 trial 复用协作式 run 取消。操作幂等，不补跑、不重试，并保留 trial 审计证据；已取消或其他证据不完整的候选不会进入 Pareto 排名。从任务中心取消 verification 时，也会把所属候选的 verification 状态收尾为 `cancelled`。
-
-worker 重启后会恢复遗留 trial，不重复创建回测证据。已经因策略停止或取消的实验不会恢复排队工作。AgentOps 持久化 external tool run，并在 Control Plane 重启后恢复 `waiting_external` 轮询。
-
-使用以下接口检查结果并清理终态运行记录：
-
-- `GET /api/research/experiments`
-- `GET /api/research/experiments/{experimentId}`
-- `GET /api/research/experiments/{experimentId}/trials`
-- `POST /api/research/experiments/{experimentId}/trials/{trialId}/cancel`
-- `GET /api/research/worker-status`
-- `GET /api/research/experiments/{experimentId}/rounds`
-- `GET /api/research/experiments/{experimentId}/candidates`
-- `GET /api/research/experiments/{experimentId}/report`
-- `DELETE /api/research/experiments/{experimentId}/backtests/{runId}`：逐条删除属于该实验的终态回测
-
-删除研究回测只会移除运行期执行产物，并且仅在实验和回测都进入终态后允许；确认步骤使用平台工作区弹窗，不再调用浏览器原生提示框。Trial 参数、指标、候选证据和已经生成的报告产物继续保留；实时 Trial 或候选记录会保存删除时间，不再保留运行链接。
-
-报告包含进度、成功与失败 trial 证据、稳健性对比、终止详情，以及可用时的 token 用量。它只描述研究执行，不能被表述为实盘安全或预期盈利能力。
-
-预注册的 `support_resistance_effectiveness_v3` 用于独立验证 `pivot-slope-regime-v3`，是父子实验特化流程，使用历史动态流动性股票池、封存最终留出、最多 200 次回测、区域与四状态同成本缓存重放，以及中英文 JSON/Markdown/PDF 产物。已经生成的产物保持不可变；终态子实验的运行产物只能从所属子实验删除，同时保留带删除标记的研究证据。完整协议与数据库上线边界见[支撑/压力区策略有效性研究](support-resistance-effectiveness.zh-CN.md)。
+参见 [MCP 接入与契约](quant-mcp.zh-CN.md)、[Schema 上线与退役](research-operations.zh-CN.md)。不需要 OpenAI API key、OpenAI API 客户端、Qwen 或自动 Codex worker。

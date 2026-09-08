@@ -40,7 +40,7 @@ def inspect(connection: psycopg.Connection[Any]) -> dict[str, Any]:
             """
             SELECT status, count(*)
             FROM research_experiments
-            WHERE status IN ('queued', 'running', 'waiting_agent', 'cancel_requested')
+            WHERE status IN ('queued', 'running', 'waiting_ai', 'cancel_requested')
             GROUP BY status ORDER BY status
             """
         )

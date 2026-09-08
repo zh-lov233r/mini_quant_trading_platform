@@ -778,7 +778,7 @@ class ResearchExperiment(Base):
     __table_args__ = (
         UniqueConstraint("idempotency_key", name="uq_research_experiments_idempotency_key"),
         CheckConstraint(
-            "status IN ('queued', 'running', 'waiting_agent', 'completed', 'partially_failed', "
+            "status IN ('queued', 'running', 'waiting_ai', 'completed', 'partially_failed', "
             "'failed', 'cancel_requested', 'cancelled')",
             name="ck_research_experiments_status",
         ),
@@ -792,7 +792,7 @@ class ResearchExperiment(Base):
         index=True,
     )
     study_kind = Column(String(64), nullable=False, default="adaptive_category", index=True)
-    workflow_run_id = Column(String(64), nullable=False, index=True)
+    research_topic_id = Column(String(64), ForeignKey("research_topics.id"), nullable=False, index=True)
     idempotency_key = Column(String(128), nullable=False)
     status = Column(String(24), nullable=False, default="queued", index=True)
     spec = Column(JSON_VARIANT, nullable=False, default=dict)
@@ -1209,3 +1209,109 @@ class SignalDataReady(Base):
     coverage = Column(JSON_VARIANT, nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
     valid = Column(Boolean, nullable=False, default=True)
+
+
+# Research is owned by Quant; external AI sessions are never workflow identity.
+class ResearchTopic(Base):
+    __tablename__ = "research_topics"
+    __table_args__ = (CheckConstraint("status IN ('draft','planning','running','waiting_ai','waiting_user','completed','cancelled')", name="ck_research_topic_status"),)
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    title = Column(String(160), nullable=False)
+    question = Column(Text, nullable=False)
+    hypothesis = Column(Text)
+    status = Column(String(24), nullable=False, default="planning", index=True)
+    current_plan_id = Column(String(64))
+    source = Column(JSON_VARIANT, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc, onupdate=datetime_utc)
+    closed_at = Column(DateTime(timezone=True))
+
+
+class ResearchPlan(Base):
+    __tablename__ = "research_plans"
+    __table_args__ = (UniqueConstraint("topic_id", "revision", name="uq_research_plan_revision"),)
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    topic_id = Column(String(64), ForeignKey("research_topics.id"), nullable=False, index=True)
+    revision = Column(Integer, nullable=False)
+    spec = Column(JSON_VARIANT, nullable=False)
+    snapshot = Column(JSON_VARIANT, nullable=False)
+    approved_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+
+class ResearchStep(Base):
+    __tablename__ = "research_steps"
+    __table_args__ = (
+        UniqueConstraint("plan_id", "sequence", name="uq_research_step_sequence"),
+        CheckConstraint("status IN ('pending','ready','running','waiting_external','completed','failed','cancelled','blocked')", name="ck_research_step_status"),
+    )
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    topic_id = Column(String(64), ForeignKey("research_topics.id"), nullable=False, index=True)
+    plan_id = Column(String(64), ForeignKey("research_plans.id"), nullable=False)
+    sequence = Column(Integer, nullable=False)
+    step_type = Column(String(32), nullable=False)
+    executor_type = Column(String(32), nullable=False)
+    status = Column(String(24), nullable=False, default="pending")
+    experiment_id = Column(UUID(as_uuid=True), ForeignKey("research_experiments.id"), unique=True)
+    input_manifest = Column(JSON_VARIANT, nullable=False, default=dict)
+    output_manifest = Column(JSON_VARIANT, nullable=False, default=dict)
+    started_at = Column(DateTime(timezone=True))
+    completed_at = Column(DateTime(timezone=True))
+    error_code = Column(String(64))
+    error_detail = Column(Text)
+
+
+class AITask(Base):
+    __tablename__ = "ai_tasks"
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    topic_id = Column(String(64), ForeignKey("research_topics.id"), nullable=False, index=True)
+    step_id = Column(String(64), ForeignKey("research_steps.id"))
+    task_type = Column(String(32), nullable=False)
+    executor_type = Column(String(32), nullable=False, default="external_codex")
+    status = Column(String(24), nullable=False, default="waiting_external")
+    version = Column(Integer, nullable=False, default=1)
+    context_manifest = Column(JSON_VARIANT, nullable=False, default=dict)
+    requested_output_schema = Column(JSON_VARIANT, nullable=False)
+    result = Column(JSON_VARIANT)
+    error = Column(JSON_VARIANT)
+    retry_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+    completed_at = Column(DateTime(timezone=True))
+
+
+class ResearchConclusion(Base):
+    __tablename__ = "research_conclusions"
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    topic_id = Column(String(64), ForeignKey("research_topics.id"), nullable=False, unique=True)
+    task_id = Column(String(64), ForeignKey("ai_tasks.id"), nullable=False)
+    text = Column(Text, nullable=False)
+    evidence_refs = Column(JSON_VARIANT, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+
+class ResearchOperation(Base):
+    __tablename__ = "research_operations"
+    id = Column(String(64), primary_key=True)
+    request_hash = Column(String(64), nullable=False)
+    result = Column(JSON_VARIANT, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+
+class ResearchAudit(Base):
+    __tablename__ = "research_audit"
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    topic_id = Column(String(64), index=True)
+    ai_task_id = Column(String(64))
+    tool = Column(String(80), nullable=False)
+    arguments_hash = Column(String(64), nullable=False)
+    result_status = Column(String(24), nullable=False)
+    duration_ms = Column(Integer, nullable=False)
+    error_code = Column(String(64))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+
+class ResearchWorkerHeartbeat(Base):
+    __tablename__ = "research_worker_heartbeat"
+    id = Column(Integer, primary_key=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False)
+    snapshot = Column(JSON_VARIANT, nullable=False)

@@ -65,7 +65,7 @@ class BacktestTaskApiTests(unittest.TestCase):
 
     def make_experiment(self, *, name: str = "Research Study") -> ResearchExperiment:
         experiment = ResearchExperiment(
-            workflow_run_id=f"workflow-{uuid4()}",
+            research_topic_id=f"workflow-{uuid4()}",
             idempotency_key=str(uuid4()),
             status="running",
             spec={"name": name, "strategyId": str(self.strategy.id)},
@@ -275,17 +275,11 @@ class BacktestTaskApiTests(unittest.TestCase):
         experiment = self.make_experiment()
         self.make_trial(experiment, ordinal=1)
         self.db.commit()
-        worker = SimpleNamespace(status_snapshot=lambda enabled: {
-            "enabled": enabled,
-            "state": "idle",
-            "configured_concurrency": 2,
-            "active_trials": 0,
-            "available_slots": 2,
-        })
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(research_experiment_worker=worker)))
-
-        with patch.dict("os.environ", {"RESEARCH_WORKER_ENABLED": "true"}):
-            status = get_research_worker_status(request, self.db)
+        from src.models.tables import ResearchWorkerHeartbeat
+        self.db.add(ResearchWorkerHeartbeat(id=1,updated_at=datetime.now(UTC),snapshot={
+            "enabled":True,"state":"idle","configured_concurrency":2,"active_trials":0,"available_slots":2}))
+        self.db.commit()
+        status = get_research_worker_status(SimpleNamespace(), self.db)
 
         self.assertTrue(status.enabled)
         self.assertEqual(status.state, "idle")

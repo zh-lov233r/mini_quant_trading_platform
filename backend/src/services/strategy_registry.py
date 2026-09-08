@@ -94,11 +94,12 @@ def json_signature(payload: Dict[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
-def build_runtime_payload(strategy: Any) -> RuntimeStrategy:
+def build_runtime_payload(strategy: Any, *, params_override: Dict[str, Any] | None = None) -> RuntimeStrategy:
+    params = strategy.params if params_override is None else params_override
     normalized_params = normalize_strategy_params(
         strategy.strategy_type,
-        strategy.params,
-        extract_description(strategy.params),
+        params,
+        extract_description(params),
     )
     return {
         "strategy_id": str(strategy.id),

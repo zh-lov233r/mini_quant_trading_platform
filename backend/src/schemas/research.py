@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class DateWindow(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
     start_date: date = Field(alias="startDate")
     end_date: date = Field(alias="endDate")
@@ -23,7 +23,7 @@ class DateWindow(BaseModel):
 
 
 class CostScenario(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
     name: str = Field(min_length=1, max_length=64)
     commission_bps: float = Field(default=0, ge=0, alias="commissionBps")
@@ -34,7 +34,7 @@ class CostScenario(BaseModel):
 class PointInTimeUniversePolicy(BaseModel):
     """Causal daily universe membership evaluated at the signal close."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
     type: Literal["point_in_time_liquid"] = "point_in_time_liquid"
     asset_types: list[str] = Field(default_factory=lambda: ["CS"], alias="assetTypes")
@@ -95,7 +95,7 @@ class SupportResistanceValidationProtocol(BaseModel):
 
 
 class TargetMetricCondition(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
     metric: Literal["total_return", "sharpe", "max_drawdown", "excess_return"]
     operator: Literal["gte", "lte"] = "gte"
@@ -108,7 +108,7 @@ class TargetMetricCondition(BaseModel):
 
 
 class ExperimentStopPolicy(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
     max_duration_seconds: int | None = Field(
         default=None,
@@ -116,63 +116,17 @@ class ExperimentStopPolicy(BaseModel):
         le=7 * 24 * 60 * 60,
         alias="maxDurationSeconds",
     )
-    token_budget: int | None = Field(default=None, ge=1000, le=10_000_000, alias="tokenBudget")
     target_metric: TargetMetricCondition | None = Field(default=None, alias="targetMetric")
 
     @model_validator(mode="after")
     def validate_condition(self) -> "ExperimentStopPolicy":
-        if self.max_duration_seconds is None and self.token_budget is None and self.target_metric is None:
-            raise ValueError("stopPolicy must contain maxDurationSeconds, tokenBudget, or targetMetric")
+        if self.max_duration_seconds is None and self.target_metric is None:
+            raise ValueError("stopPolicy must contain maxDurationSeconds or targetMetric")
         return self
 
 
-class ExperimentSpec(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    name: str = Field(min_length=1, max_length=160)
-    hypothesis: str = Field(min_length=1, max_length=2000)
-    strategy_id: UUID = Field(alias="strategyId")
-    basket_id: UUID | None = Field(default=None, alias="basketId")
-    symbols: list[str] = Field(default_factory=list)
-    universe_policy: PointInTimeUniversePolicy | None = Field(
-        default=None,
-        alias="universePolicy",
-    )
-    in_sample: DateWindow = Field(alias="inSample")
-    out_of_sample: DateWindow = Field(alias="outOfSample")
-    parameter_grid: dict[str, list[Any]] = Field(default_factory=dict, alias="parameterGrid")
-    cost_scenarios: list[CostScenario] = Field(alias="costScenarios", min_length=1, max_length=5)
-    initial_cash: float = Field(default=100_000, gt=0, alias="initialCash")
-    benchmark_symbol: str | None = Field(default="SPY", alias="benchmarkSymbol")
-    stop_policy: ExperimentStopPolicy | None = Field(default=None, alias="stopPolicy")
-
-    @model_validator(mode="after")
-    def validate_spec(self) -> "ExperimentSpec":
-        if sum((bool(self.basket_id), bool(self.symbols), self.universe_policy is not None)) != 1:
-            raise ValueError("provide exactly one of basketId, symbols, or universePolicy")
-        if not (
-            self.in_sample.end_date < self.out_of_sample.start_date
-            or self.out_of_sample.end_date < self.in_sample.start_date
-        ):
-            raise ValueError("inSample and outOfSample windows must not overlap")
-        if len({item.name for item in self.cost_scenarios}) != len(self.cost_scenarios):
-            raise ValueError("cost scenario names must be unique")
-        scenario_names = {item.name.strip().lower() for item in self.cost_scenarios}
-        if "base" not in scenario_names or len(scenario_names) < 2:
-            raise ValueError("costScenarios must include base and at least one stress scenario")
-        if not self.parameter_grid:
-            raise ValueError("parameterGrid must contain at least one bounded parameter")
-        for path, values in self.parameter_grid.items():
-            if not path or not values:
-                raise ValueError("parameterGrid paths and value arrays must be non-empty")
-        return self
 
 
-class ExperimentCreate(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    workflow_run_id: str = Field(min_length=1, max_length=64, alias="workflowRunId")
-    spec: ExperimentSpec
 
 
 ObjectiveMetric = Literal[
@@ -190,7 +144,7 @@ ObjectiveMetric = Literal[
 
 
 class ParetoObjective(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
     metric: ObjectiveMetric
     direction: Literal["maximize", "minimize"]
@@ -211,7 +165,7 @@ class ParetoObjective(BaseModel):
 
 
 class AdaptiveSearchPolicy(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
     max_rounds: int = Field(default=3, ge=1, le=5, alias="maxRounds")
     max_trials: int = Field(default=48, ge=4, le=100, alias="maxTrials")
@@ -226,7 +180,7 @@ class AdaptiveSearchPolicy(BaseModel):
 
 
 class AdaptiveCandidateProposal(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
     overrides: dict[str, Any] = Field(min_length=1, max_length=30)
     rationale: str = Field(default="", max_length=1000)
@@ -244,7 +198,7 @@ class CategoryStrategyProposal(BaseModel):
 class CategoryStudyValidationRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workflow_run_id: str = Field(min_length=1, max_length=64, alias="workflowRunId")
+    research_topic_id: str = Field(min_length=1, max_length=64, alias="researchTopicId")
     goal: str = Field(min_length=1, max_length=4000)
     strategy_type: StrategyType = Field(alias="strategyType")
     strategy: CategoryStrategyProposal
@@ -276,7 +230,7 @@ class CategoryStudyValidationRequest(BaseModel):
     @model_validator(mode="after")
     def validate_category_study(self) -> "CategoryStudyValidationRequest":
         if self.strategy.strategy_type != self.strategy_type:
-            raise ValueError("Agent cannot change the selected strategyType")
+            raise ValueError("Candidate cannot change the selected strategyType")
         if sum((bool(self.basket_id), bool(self.symbols), self.universe_policy is not None)) != 1:
             raise ValueError("provide exactly one of basketId, symbols, or universePolicy")
         if self.validation_protocol is not None:
@@ -378,33 +332,20 @@ class SupportResistanceEffectivenessSpec(BaseModel):
     stop_policy: ExperimentStopPolicy | None = Field(default=None, alias="stopPolicy")
 
 
-class CategoryStudyCreate(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    workflow_run_id: str = Field(min_length=1, max_length=64, alias="workflowRunId")
-    spec: AdaptiveExperimentSpec | SupportResistanceEffectivenessSpec
 
 
 class ExperimentRoundSubmit(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workflow_run_id: str = Field(min_length=1, max_length=64, alias="workflowRunId")
+    research_topic_id: str = Field(min_length=1, max_length=64, alias="researchTopicId")
     round_ordinal: int = Field(ge=2, le=5, alias="roundOrdinal")
     candidates: list[AdaptiveCandidateProposal] = Field(min_length=1, max_length=5)
-
-
-class ControllerFailureRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    workflow_run_id: str = Field(min_length=1, max_length=64, alias="workflowRunId")
-    code: Literal["model_output_invalid", "provider_unavailable", "controller_callback_failed"]
-    message: str = Field(min_length=1, max_length=2000)
 
 
 class CandidatePromotionRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workflow_run_id: str = Field(min_length=1, max_length=64, alias="workflowRunId")
+    research_topic_id: str = Field(min_length=1, max_length=64, alias="researchTopicId")
     candidate_ids: list[UUID] = Field(default_factory=list, max_length=5, alias="candidateIds")
 
 
@@ -445,26 +386,8 @@ class CandidatePromotionOut(BaseModel):
     strategy_ids: list[UUID] = Field(alias="strategyIds")
 
 
-class ExperimentValidationOut(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    valid: bool = True
-    trial_count: int = Field(alias="trialCount")
-    normalized_spec: dict[str, Any] = Field(alias="normalizedSpec")
-    universe_symbols: list[str] = Field(alias="universeSymbols")
-    warnings: list[str] = Field(default_factory=list)
-    estimated_cost: dict[str, Any] = Field(default_factory=dict, alias="estimatedCost")
 
 
-class ExperimentTokenUsageUpdate(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    workflow_run_id: str = Field(min_length=1, max_length=64, alias="workflowRunId")
-    input_tokens: int = Field(default=0, ge=0, alias="inputTokens")
-    cached_input_tokens: int = Field(default=0, ge=0, alias="cachedInputTokens")
-    output_tokens: int = Field(default=0, ge=0, alias="outputTokens")
-    reasoning_output_tokens: int = Field(default=0, ge=0, alias="reasoningOutputTokens")
-    total_tokens: int = Field(default=0, ge=0, alias="totalTokens")
 
 
 class TrialOut(BaseModel):
@@ -497,7 +420,7 @@ class ExperimentOut(BaseModel):
     id: UUID
     parent_experiment_id: UUID | None = Field(default=None, alias="parentExperimentId")
     study_kind: str = Field(default="adaptive_category", alias="studyKind")
-    workflow_run_id: str = Field(alias="workflowRunId")
+    research_topic_id: str = Field(alias="researchTopicId")
     status: str
     spec: dict[str, Any]
     run_manifest: dict[str, Any] = Field(alias="runManifest")
@@ -521,7 +444,7 @@ TERMINAL_EXPERIMENT_STATUSES: set[str] = {
 ExperimentStatus = Literal[
     "queued",
     "running",
-    "waiting_agent",
+    "waiting_ai",
     "completed",
     "partially_failed",
     "failed",

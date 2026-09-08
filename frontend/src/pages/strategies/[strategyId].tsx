@@ -1,3 +1,4 @@
+import ResearchLaunchButton from "@/components/research/ResearchLaunchButton";
 import type { CSSProperties, FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
@@ -383,6 +384,7 @@ export default function StrategyDetailPage() {
       }
       actions={
         <>
+          {strategy ? <ResearchLaunchButton sourceType="strategy" sourceId={strategy.id} /> : null}
           <PageActionLink href="/strategies">{isZh ? "返回策略库" : "Back To Strategies"}</PageActionLink>
           <PageActionLink href={strategy ? `/strategies/${encodeURIComponent(strategy.id)}/edit` : "/strategies"}>
             {isZh ? "编辑参数" : "Edit Params"}

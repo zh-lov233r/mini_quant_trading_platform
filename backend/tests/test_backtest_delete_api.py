@@ -21,7 +21,7 @@ from src.models.tables import (
     ExperimentRound,
     ExperimentTrial,
     PortfolioSnapshot,
-    ResearchExperiment,
+    ResearchExperiment, ResearchTopic,
     Signal,
     Strategy,
     StrategyRun,
@@ -87,8 +87,10 @@ class BacktestDeleteApiTests(unittest.TestCase):
         return run
 
     def make_experiment(self) -> ResearchExperiment:
+        topic = ResearchTopic(question="Delete evidence test", title="Test")
+        self.db.add(topic); self.db.flush()
         experiment = ResearchExperiment(
-            workflow_run_id=f"workflow-{uuid4()}",
+            research_topic_id=topic.id,
             idempotency_key=str(uuid4()),
             status="completed",
             spec={},

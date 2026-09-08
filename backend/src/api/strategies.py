@@ -11,7 +11,6 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.core.db import get_db
-from src.core.agent_auth import require_agent_service
 from src.models.tables import (
     PortfolioSnapshot,
     Signal,
@@ -31,14 +30,7 @@ from src.services.strategy_delete_service import (
     inspect_strategy_delete_broker_positions,
     close_strategy_delete_broker_positions,
 )
-from src.services.strategy_registry import (
-    build_runtime_payload,
-    build_strategy_catalog,
-    extract_description,
-    get_trend_engine_supported_windows,
-    json_signature,
-    normalize_strategy_params,
-)
+from src.services.strategy_registry import build_runtime_payload, build_strategy_catalog, extract_description, normalize_strategy_params
 from src.services.strategy_service import (
     StrategyCreateConflictError,
     StrategyNameConflictError,
@@ -47,10 +39,6 @@ from src.services.strategy_service import (
     load_feature_support,
     validate_strategy_params,
 )
-from src.services.adaptive_research_service import (
-    archive_unused_research_draft,
-)
-from src.services.research_experiment_service import ExperimentConflictError, ExperimentNotFoundError
 from src.services.strategy_types import StrategyType
 
 
@@ -152,8 +140,6 @@ class StrategyProposalValidationOut(BaseModel):
     strategy: StrategyCreate
 
 
-class ResearchDraftArchiveRequest(BaseModel):
-    workflow_run_id: str = Field(min_length=1, max_length=64, alias="workflowRunId")
 
 
 class StrategyDeleteOut(BaseModel):
@@ -173,7 +159,6 @@ class StrategyDeleteOut(BaseModel):
 
 
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
-agent_router = APIRouter(prefix="/api/agent", tags=["agent-integration"])
 
 
 def _to_strategy_out(obj: Strategy) -> StrategyOut:
@@ -469,61 +454,6 @@ def clone_strategy(
             },
         ) from exc
     return _to_strategy_out(clone)
-
-
-@agent_router.post(
-    "/strategies",
-    response_model=StrategyOut,
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_agent_service)],
-)
-def create_agent_strategy(
-    payload: StrategyCreate,
-    db: Session = Depends(get_db),
-    idem_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
-):
-    try:
-        strategy = create_strategy_version(
-            db,
-            name=payload.name,
-            strategy_type=payload.strategy_type,
-            params=payload.params,
-            description=payload.description,
-            status="draft",
-            idempotency_key=idem_key,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail={"code": "invalid_strategy", "message": str(exc)}) from exc
-    except StrategyCreateConflictError as exc:
-        raise HTTPException(status_code=409, detail={"code": "strategy_conflict", "message": str(exc)}) from exc
-    return _to_strategy_out(strategy)
-
-
-@agent_router.post(
-    "/strategies/{strategy_id}/archive-unused-research-draft",
-    response_model=StrategyOut,
-    dependencies=[Depends(require_agent_service)],
-)
-def archive_agent_research_draft(
-    strategy_id: UUID,
-    payload: ResearchDraftArchiveRequest,
-    db: Session = Depends(get_db),
-    _idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
-):
-    try:
-        strategy = archive_unused_research_draft(
-            db,
-            strategy_id,
-            workflow_run_id=payload.workflow_run_id,
-        )
-    except ExperimentNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="strategy not found") from exc
-    except ExperimentConflictError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "archive_conflict", "message": str(exc)},
-        ) from exc
-    return _to_strategy_out(strategy)
 
 
 @router.get("/{strategy_id}/runtime", response_model=StrategyRuntimeOut)

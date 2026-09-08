@@ -11,16 +11,11 @@ from src.services.backtest_engine import run_backtest
 class BacktestRuntimeOverrideTests(unittest.TestCase):
     def test_public_entrypoint_normalizes_runtime_override(self) -> None:
         db = MagicMock()
-        db.get.return_value = SimpleNamespace(strategy_type="trend")
+        db.get.return_value = SimpleNamespace(id="strategy", strategy_key="trend", name="Trend", version=1, status="draft", strategy_type="trend", params={"invalid_later_configuration": True})
         override = {"risk": {"position_size_pct": 0.07}}
-        runtime = {
-            "strategy_type": "trend",
-            "params": {"universe": {"symbols": ["MSFT"]}},
-        }
         with (
-            patch("src.services.backtest_engine.build_runtime_payload", return_value=runtime),
             patch(
-                "src.services.backtest_engine.normalize_strategy_params",
+                "src.services.strategy_registry.normalize_strategy_params",
                 return_value=override,
             ) as normalize,
             patch(
@@ -40,12 +35,11 @@ class BacktestRuntimeOverrideTests(unittest.TestCase):
             )
 
         normalize.assert_called_once_with("trend", override, None)
-        self.assertEqual(runtime["params"], override)
 
     def test_maintenance_lock_is_acquired_before_dataset_read(self) -> None:
         db = MagicMock()
         strategy = SimpleNamespace(id="strategy", version=1, strategy_type="trend")
-        run = SimpleNamespace(id="run")
+        run = SimpleNamespace(id="run", strategy_version=1)
         db.get.side_effect = [strategy, run, run]
         runtime = {
             "strategy_type": "trend",

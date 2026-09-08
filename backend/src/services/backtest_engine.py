@@ -53,7 +53,6 @@ from src.services.strategy_registry import (
     build_runtime_payload,
     build_strategy_catalog,
     extract_description,
-    normalize_strategy_params,
     strategy_data_requirements,
 )
 from src.services.support_resistance_persistence_service import (
@@ -698,6 +697,7 @@ def run_backtest(
     universe_policy: dict[str, Any] | None = None,
     existing_run_id: UUID | str | None = None,
     runtime_params_override: dict[str, Any] | None = None,
+    expected_algorithm_revision: str | int | None = None,
     persist_level: PersistLevel | str = "full",
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
@@ -717,14 +717,7 @@ def run_backtest(
         raise ValueError("end_date must be on or after start_date")
     if initial_cash <= 0:
         raise ValueError("initial_cash must be positive")
-    runtime = build_runtime_payload(strategy)
-    if runtime_params_override is not None:
-        normalized = normalize_strategy_params(
-            strategy.strategy_type,
-            runtime_params_override,
-            extract_description(runtime_params_override),
-        )
-        runtime["params"] = normalized
+    runtime = build_runtime_payload(strategy, params_override=runtime_params_override)
 
     universe_started = perf_counter()
     policy = normalize_point_in_time_policy(universe_policy) if universe_policy else None
@@ -771,6 +764,8 @@ def run_backtest(
     descriptor = next(
         item for item in build_strategy_catalog() if item["strategy_type"] == strategy.strategy_type
     )
+    if expected_algorithm_revision is not None and descriptor["algorithm_revision"] != expected_algorithm_revision:
+        raise ValueError("approved native algorithm revision changed; approve a new research plan")
     config_snapshot = {
         **dict(runtime["params"]),
         "run_options": {
@@ -786,7 +781,8 @@ def run_backtest(
         if run is None:
             raise ValueError("backtest run not found")
         run.strategy_id = strategy.id
-        run.strategy_version = strategy.version
+        # Queued runs retain the version frozen at submission.
+        runtime["version"] = run.strategy_version
         run.mode = "backtest"
         run.status = "running"
         run.started_at = datetime.now(UTC)

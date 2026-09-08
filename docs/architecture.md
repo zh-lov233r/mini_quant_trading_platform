@@ -8,7 +8,7 @@ This contract change removes `custom` and `engine_ready`; no database column or 
 
 ## System Boundaries
 
-The system has a FastAPI backend, a Next.js Pages Router frontend, and PostgreSQL persistence. Massive supplies market data. Alpaca is used only for paper-trading accounts and paper orders. The optional AgentOps integration orchestrates draft strategies, bounded research experiments, and Draft-PR-only strategy-code delivery.
+The system has a FastAPI backend, a Next.js Pages Router frontend, and PostgreSQL persistence. Massive supplies market data. Alpaca is used only for paper-trading accounts and paper orders. Quant owns durable research; external Codex uses a narrow STDIO MCP profile. Signal Center remains independent.
 
 ```text
 Massive -> EOD bars -> adjusted prices -> daily features
@@ -16,8 +16,8 @@ Massive -> EOD bars -> adjusted prices -> daily features
                                       -> backtest runs and reports
                                       -> paper portfolios -> Alpaca paper orders
 
-AgentOps -> authenticated /api/agent tools -> draft strategies / experiments
-        <- read-only research results and bounded execution evidence
+Codex -> STDIO MCP -> Topic / approved Plan / Step -> experiments
+      <- bounded native evidence -> cited conclusion
 ```
 
 The backend owns domain behavior and persistence. FastAPI routes stay thin. Frontend HTTP access lives under `frontend/src/api/`, while shared request and response shapes live under `frontend/src/types/`.
@@ -64,17 +64,18 @@ The scheduler:
 4. Selects active portfolios and allocations with `auto_run_enabled=true`.
 5. Preserves idempotency for `portfolio + trade_date + trigger` and broker client-order IDs.
 
-Alpaca paper orders still mutate remote order, position, and buying-power state. Local development and Agent integration must set both scheduler enablement and order submission to `false` unless that external action is explicitly intended.
+Alpaca paper orders still mutate remote order, position, and buying-power state. Local development and research development must set both scheduler enablement and order submission to `false` unless that external action is explicitly intended.
 
-## Research and AgentOps Integration
+## Research and MCP
 
-Quant remains the source of truth for strategies, market data, trials, and backtest results. AgentOps owns workflow definitions, approvals, structured agents, token accounting, external-tool persistence, and delivery evidence.
 
-The authenticated `/api/agent/*` surface is deliberately narrow. It validates or creates draft strategies and research experiments, accepts cancellation and token-usage updates, and never exposes broker orders or portfolio activation. The public `/api/research/*` surface supports the Quant UI and result inspection.
 
-Engine-category research persists `ResearchExperiment -> ExperimentRound -> ExperimentCandidate -> ExperimentTrial -> StrategyRun`. Candidate parameters are normalized and globally deduplicated before deterministic expansion; Pareto ranking uses locked objective directions and stable parameter-hash tie-breaking. Between rounds Quant enters `waiting_agent`, while restart-safe AgentOps proposes only from bounded aggregate evidence. Market-data reproducibility is enforced by a `ready / draining / updating / failed` maintenance gate and shared/exclusive PostgreSQL advisory locks; row fingerprints and `data_changed` are not part of the model. Historical finite-grid rows remain readable. See [Research experiments](research-experiments.md).
+`ResearchTopic -> ResearchPlan(revision) -> ResearchStep -> ResearchExperiment -> ExperimentRound -> ExperimentCandidate -> ExperimentTrial -> StrategyRun`. Each planning or analysis request is a versioned `AITask`; conclusions, evidence references, operation idempotency and audit records live in PostgreSQL.
 
-Pre-registered support/resistance effectiveness studies add a self-referencing parent experiment above that chain. The parent owns the protocol hash, child phase IDs, frozen champion, holdout gate, final decision, and artifact manifest. Child experiments retain the ordinary PostgreSQL trial queue. The read path exposes children and generated documents, while report retry remains service-authenticated and never grants portfolio or broker permissions. See [Support/resistance effectiveness study](support-resistance-effectiveness.md).
+Approval freezes normalized strategy parameters, strategy and native algorithm revisions, basket membership (or explicit historical selection policy), dates and budgets. Approved plans are immutable, including a database trigger. Parameter, scope or budget changes require a new plan revision and approval after active work is finished or cancelled. Native algorithm changes block execution until re-approval.
+
+Write operations require an idempotency key and persist a canonical request hash in the same transaction as the result. Reusing a key with different inputs fails. Topic locks serialize approval, AI callbacks, cancellation and budget expansion. A stale task version or a cancelled task cannot write back. Jobs return their durable ID before computation; client disconnection does not cancel them.
+
 
 ## Contract and Schema Changes
 

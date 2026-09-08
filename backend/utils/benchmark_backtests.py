@@ -183,7 +183,7 @@ def _service_state(db: Any) -> dict[str, Any]:
     research = db.execute(
         text(
             "SELECT count(*) FILTER (WHERE status IN "
-            "('queued','running','waiting_agent','cancel_requested')) AS active "
+            "('queued','running','waiting_ai','cancel_requested')) AS active "
             "FROM research_experiments"
         )
     ).mappings().one()

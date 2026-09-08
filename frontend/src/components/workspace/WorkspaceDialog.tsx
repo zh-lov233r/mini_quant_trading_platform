@@ -9,6 +9,7 @@ import styles from "./WorkspaceDialog.module.css";
 export interface WorkspaceDialogProps {
   triggerLabel?: string;
   title: string;
+  layer?: number;
   description?: string;
   children: ReactNode;
   footer?: ReactNode;
@@ -21,6 +22,7 @@ export interface WorkspaceDialogProps {
 interface WorkspaceConfirmDialogProps {
   open: boolean;
   title: string;
+  layer?: number;
   description?: string;
   confirmLabel: string;
   cancelLabel: string;
@@ -33,6 +35,7 @@ interface WorkspaceConfirmDialogProps {
 export function WorkspaceDialog({
   triggerLabel,
   title,
+  layer,
   description,
   children,
   footer,
@@ -68,8 +71,9 @@ export function WorkspaceDialog({
         </Dialog.Trigger>
       ) : null}
       <Dialog.Portal>
-        <Dialog.Overlay className={styles.overlay} />
+        <Dialog.Overlay className={styles.overlay} style={layer === undefined ? undefined : { zIndex: layer }} />
         <Dialog.Content
+          style={layer === undefined ? undefined : { zIndex: layer + 1 }}
           className={`${styles.content} ${size === "wide" ? styles.wide : size === "form" ? styles.form : styles.summary}`}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
@@ -101,6 +105,7 @@ export function WorkspaceDialog({
 
 export function WorkspaceConfirmDialog({
   open,
+  layer,
   title,
   description,
   confirmLabel,
@@ -112,6 +117,7 @@ export function WorkspaceConfirmDialog({
 }: WorkspaceConfirmDialogProps) {
   return (
     <WorkspaceDialog
+      layer={layer}
       open={open}
       onOpenChange={(next) => {
         if (!confirming) onOpenChange(next);

@@ -48,7 +48,6 @@ export interface TargetMetricCondition {
 
 export interface ExperimentStopPolicy {
   maxDurationSeconds?: number | null;
-  tokenBudget?: number | null;
   targetMetric?: TargetMetricCondition | null;
 }
 
@@ -96,25 +95,16 @@ export interface ExperimentCandidate {
 }
 
 export interface ExperimentTermination {
-  reason: "all_trials_completed" | "time_limit_reached" | "token_budget_reached" | "target_reached" | string;
+  reason: "all_trials_completed" | "time_limit_reached" | "target_reached" | string;
   earlyStopped: boolean;
   triggeredConditions: Array<Record<string, unknown>>;
   stoppedAt?: string;
-}
-
-export interface WorkflowTokenUsage {
-  inputTokens?: number;
-  cachedInputTokens?: number;
-  outputTokens?: number;
-  reasoningOutputTokens?: number;
-  totalTokens?: number;
 }
 
 export interface ExperimentReport extends Record<string, unknown> {
   status?: string;
   disclaimer?: string;
   termination?: ExperimentTermination;
-  tokenUsage?: WorkflowTokenUsage;
   counts?: Record<string, number>;
   bestOutOfSampleTrial?: {
     trialId: string;
@@ -127,7 +117,7 @@ export interface ResearchExperiment {
   id: string;
   parentExperimentId: string | null;
   studyKind: string;
-  workflowRunId: string;
+  researchTopicId: string;
   status: string;
   spec: ExperimentSpec & Record<string, unknown>;
   runManifest: Record<string, unknown>;
