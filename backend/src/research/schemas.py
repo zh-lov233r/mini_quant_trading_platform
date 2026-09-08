@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -104,12 +104,6 @@ class PlanOut(StrictModel):
     created_at: datetime
 
 
-class TopicPageOut(StrictModel):
-    items: list[TopicOut]
-    limit: int
-    offset: int
-
-
 class PlanSavedOut(StrictModel):
     plan_id: str
     revision: int
@@ -138,3 +132,77 @@ class TopicDetailOut(StrictModel):
     experiments: list[dict[str, Any]]
     evidence: list[dict[str, Any]]
     conclusion: dict[str, Any] | None
+
+
+class ResearchBudgetOut(StrictModel):
+    limit: int
+    allocated: int
+    completed: int
+    failed: int
+    cancelled: int
+    holdout_reserved: int
+    remaining: int
+    deadline: datetime | None
+    expired: bool
+    approved: bool
+
+
+class WorkspaceSummaryOut(StrictModel):
+    next_action: Literal["copy_planning","review_plan","view_experiment","copy_analysis","view_evidence","resolve_blocker","review_engineering","request_revision"]
+    phase: Literal['planning','approval','experiment','analysis','completed','cancelled','blocked','engineering','revision']
+    source: dict[str, Any]
+    plan_revision: int | None
+    step_id: str | None
+    experiment_id: str | None
+    current_round: int
+    task: dict[str, Any] | None
+    block_reason: str | None
+    budget: ResearchBudgetOut
+
+
+class WorkspaceTopicOut(TopicOut):
+    summary: WorkspaceSummaryOut
+
+
+class WorkspacePageOut(StrictModel):
+    items: list[WorkspaceTopicOut]
+    total: int
+    limit: int
+    offset: int
+    owner_topic: dict[str, str] | None
+
+
+class WorkspaceEventOut(StrictModel):
+    id: str
+    kind: Literal['plan_saved','plan_approved','round_finished','planning','waiting_analysis','ai_result','completed','cancelled']
+    at: datetime
+    revision: int | None = None
+    round: int | None = None
+    status: str | None = None
+
+
+class WorkspaceEvidenceOut(StrictModel):
+    uri: str
+    kind: Literal['experiment','backtest','strategy']
+    id: str
+    available: bool
+    name: str
+    status: str
+    start_date: date | None
+    end_date: date | None
+    sample_size: int | None
+    metrics: dict[str, float | None]
+
+
+class WorkspaceDetailOut(TopicDetailOut):
+    summary: WorkspaceSummaryOut
+    events: list[WorkspaceEventOut]
+    evidence: list[WorkspaceEvidenceOut]
+
+
+class PlanHistoryOut(StrictModel):
+    items: list[PlanOut]
+    previous_approved: PlanOut | None
+    total: int
+    limit: int
+    offset: int

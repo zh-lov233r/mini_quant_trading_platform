@@ -2200,13 +2200,54 @@ paths:
           - type: string
           - type: 'null'
           title: Status
+      - name: view
+        in: query
+        required: false
+        schema:
+          enum:
+          - all
+          - attention
+          - running
+          - completed
+          type: string
+          default: all
+          title: View
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Q
+      - name: source_type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - strategy
+            - backtest
+            type: string
+          - type: 'null'
+          title: Source Type
+      - name: source_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Source Id
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/TopicPageOut"
+                "$ref": "#/components/schemas/WorkspacePageOut"
         '422':
           description: Validation Error
           content:
@@ -2266,7 +2307,7 @@ paths:
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/TopicDetailOut"
+                "$ref": "#/components/schemas/WorkspaceDetailOut"
         '422':
           description: Validation Error
           content:
@@ -2367,6 +2408,49 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/PlanSavedOut"
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+    get:
+      tags:
+      - research-topics
+      summary: History
+      operationId: history_api_research_topics__topic_id__plans_get
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 20
+          minimum: 1
+          default: 10
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PlanHistoryOut"
         '422':
           description: Validation Error
           content:
@@ -3092,26 +3176,38 @@ components:
       required:
       - run_id
       title: BacktestDeleteOut
-    TopicPageOut:
+    WorkspacePageOut:
       properties:
         items:
           items:
-            "$ref": "#/components/schemas/TopicOut"
+            "$ref": "#/components/schemas/WorkspaceTopicOut"
           type: array
           title: Items
+        total:
+          type: integer
+          title: Total
         limit:
           type: integer
           title: Limit
         offset:
           type: integer
           title: Offset
+        owner_topic:
+          anyOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Owner Topic
       additionalProperties: false
       type: object
       required:
       - items
+      - total
       - limit
       - offset
-      title: TopicPageOut
+      - owner_topic
+      title: WorkspacePageOut
     TopicCreate:
       properties:
         question:
@@ -3201,7 +3297,7 @@ components:
       - updated_at
       - closed_at
       title: TopicOut
-    TopicDetailOut:
+    WorkspaceDetailOut:
       properties:
         topic:
           "$ref": "#/components/schemas/TopicOut"
@@ -3239,8 +3335,7 @@ components:
           title: Experiments
         evidence:
           items:
-            additionalProperties: true
-            type: object
+            "$ref": "#/components/schemas/WorkspaceEvidenceOut"
           type: array
           title: Evidence
         conclusion:
@@ -3249,6 +3344,13 @@ components:
             type: object
           - type: 'null'
           title: Conclusion
+        summary:
+          "$ref": "#/components/schemas/WorkspaceSummaryOut"
+        events:
+          items:
+            "$ref": "#/components/schemas/WorkspaceEventOut"
+          type: array
+          title: Events
       additionalProperties: false
       type: object
       required:
@@ -3261,7 +3363,9 @@ components:
       - experiments
       - evidence
       - conclusion
-      title: TopicDetailOut
+      - summary
+      - events
+      title: WorkspaceDetailOut
     PlanDraft-Input:
       properties:
         name:
@@ -3409,6 +3513,35 @@ components:
       - revision
       - status
       title: PlanSavedOut
+    PlanHistoryOut:
+      properties:
+        items:
+          items:
+            "$ref": "#/components/schemas/src__research__schemas__PlanOut"
+          type: array
+          title: Items
+        previous_approved:
+          anyOf:
+          - "$ref": "#/components/schemas/src__research__schemas__PlanOut"
+          - type: 'null'
+        total:
+          type: integer
+          title: Total
+        limit:
+          type: integer
+          title: Limit
+        offset:
+          type: integer
+          title: Offset
+      additionalProperties: false
+      type: object
+      required:
+      - items
+      - previous_approved
+      - total
+      - limit
+      - offset
+      title: PlanHistoryOut
     PlanApprovedOut:
       properties:
         plan_id:
@@ -3510,6 +3643,65 @@ components:
       - msg
       - type
       title: ValidationError
+    WorkspaceTopicOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+        question:
+          type: string
+          title: Question
+        hypothesis:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hypothesis
+        status:
+          type: string
+          title: Status
+        current_plan_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Current Plan Id
+        source:
+          additionalProperties: true
+          type: object
+          title: Source
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+        closed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Closed At
+        summary:
+          "$ref": "#/components/schemas/WorkspaceSummaryOut"
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - title
+      - question
+      - hypothesis
+      - status
+      - current_plan_id
+      - source
+      - created_at
+      - updated_at
+      - closed_at
+      - summary
+      title: WorkspaceTopicOut
     src__research__schemas__PlanOut:
       properties:
         id:
@@ -3548,6 +3740,187 @@ components:
       - approved_at
       - created_at
       title: PlanOut
+    WorkspaceEvidenceOut:
+      properties:
+        uri:
+          type: string
+          title: Uri
+        kind:
+          type: string
+          enum:
+          - experiment
+          - backtest
+          - strategy
+          title: Kind
+        id:
+          type: string
+          title: Id
+        available:
+          type: boolean
+          title: Available
+        name:
+          type: string
+          title: Name
+        status:
+          type: string
+          title: Status
+        start_date:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Start Date
+        end_date:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: End Date
+        sample_size:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Sample Size
+        metrics:
+          additionalProperties:
+            anyOf:
+            - type: number
+            - type: 'null'
+          type: object
+          title: Metrics
+      additionalProperties: false
+      type: object
+      required:
+      - uri
+      - kind
+      - id
+      - available
+      - name
+      - status
+      - start_date
+      - end_date
+      - sample_size
+      - metrics
+      title: WorkspaceEvidenceOut
+    WorkspaceSummaryOut:
+      properties:
+        next_action:
+          type: string
+          enum:
+          - copy_planning
+          - review_plan
+          - view_experiment
+          - copy_analysis
+          - view_evidence
+          - resolve_blocker
+          - review_engineering
+          - request_revision
+          title: Next Action
+        phase:
+          type: string
+          enum:
+          - planning
+          - approval
+          - experiment
+          - analysis
+          - completed
+          - cancelled
+          - blocked
+          - engineering
+          - revision
+          title: Phase
+        source:
+          additionalProperties: true
+          type: object
+          title: Source
+        plan_revision:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Plan Revision
+        step_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Step Id
+        experiment_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Experiment Id
+        current_round:
+          type: integer
+          title: Current Round
+        task:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Task
+        block_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Block Reason
+        budget:
+          "$ref": "#/components/schemas/ResearchBudgetOut"
+      additionalProperties: false
+      type: object
+      required:
+      - next_action
+      - phase
+      - source
+      - plan_revision
+      - step_id
+      - experiment_id
+      - current_round
+      - task
+      - block_reason
+      - budget
+      title: WorkspaceSummaryOut
+    WorkspaceEventOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        kind:
+          type: string
+          enum:
+          - plan_saved
+          - plan_approved
+          - round_finished
+          - planning
+          - waiting_analysis
+          - ai_result
+          - completed
+          - cancelled
+          title: Kind
+        at:
+          type: string
+          format: date-time
+          title: At
+        revision:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Revision
+        round:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Round
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - kind
+      - at
+      title: WorkspaceEventOut
     PointInTimeUniversePolicy:
       properties:
         type:
@@ -3810,6 +4183,55 @@ components:
       - initial_candidates
       - parameter_space
       title: PlanDraft
+    ResearchBudgetOut:
+      properties:
+        limit:
+          type: integer
+          title: Limit
+        allocated:
+          type: integer
+          title: Allocated
+        completed:
+          type: integer
+          title: Completed
+        failed:
+          type: integer
+          title: Failed
+        cancelled:
+          type: integer
+          title: Cancelled
+        holdout_reserved:
+          type: integer
+          title: Holdout Reserved
+        remaining:
+          type: integer
+          title: Remaining
+        deadline:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Deadline
+        expired:
+          type: boolean
+          title: Expired
+        approved:
+          type: boolean
+          title: Approved
+      additionalProperties: false
+      type: object
+      required:
+      - limit
+      - allocated
+      - completed
+      - failed
+      - cancelled
+      - holdout_reserved
+      - remaining
+      - deadline
+      - expired
+      - approved
+      title: ResearchBudgetOut
     ParetoObjective:
       properties:
         metric:
@@ -3877,6 +4299,67 @@ components:
       - metric
       - value
       title: TargetMetricCondition
+    TopicDetailOut:
+      properties:
+        topic:
+          "$ref": "#/components/schemas/TopicOut"
+        source:
+          additionalProperties: true
+          type: object
+          title: Source
+        plan:
+          anyOf:
+          - "$ref": "#/components/schemas/src__research__schemas__PlanOut"
+          - type: 'null'
+        steps:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Steps
+        ai_tasks:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Ai Tasks
+        activity:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Activity
+        experiments:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Experiments
+        evidence:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Evidence
+        conclusion:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Conclusion
+      additionalProperties: false
+      type: object
+      required:
+      - topic
+      - source
+      - plan
+      - steps
+      - ai_tasks
+      - activity
+      - experiments
+      - evidence
+      - conclusion
+      title: TopicDetailOut
     ChartBarOut:
       properties:
         trade_date:

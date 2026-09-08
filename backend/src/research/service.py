@@ -81,14 +81,14 @@ def catalog_entry(strategy_type):
 def source_reference(db, kind, identity):
     if kind == "strategy":
         s = get(db, Strategy, identity)
-        return {"type": kind, "id": str(s.id), "strategy_type": s.strategy_type,
+        return {"type": kind, "id": str(s.id), "name":s.name, "strategy_type": s.strategy_type,
             "version": s.version, "algorithm_revision": catalog_entry(s.strategy_type).get("algorithm_revision"),
             "uri": f"quant://strategy/{s.id}"}
     run = get(db, StrategyRun, identity)
     if run.mode != "backtest":
         raise ResearchError("invalid_source", "Only backtests can be research evidence", 422)
     guard_window(db, run.window_start, run.window_end)
-    return {"type": kind, "id": str(run.id), "strategy_id": str(run.strategy_id),
+    return {"type": kind, "id": str(run.id), "name":f"{get(db, Strategy, run.strategy_id).name} · {run.window_start} — {run.window_end}", "strategy_id": str(run.strategy_id),
         "version": run.strategy_version, "uri": f"quant://backtest/{run.id}/summary"}
 
 

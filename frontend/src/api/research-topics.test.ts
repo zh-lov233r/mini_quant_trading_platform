@@ -19,3 +19,13 @@ describe("research boundaries",()=>{
   expect(researchStatus("blocked","en-US")).toBe("Blocked");
  });
 });
+
+describe('workspace queries',()=>{
+ it('sends bounded server search, source filters and history pagination',async()=>{
+  const {listResearchTopics,getResearchPlanHistory}=await import('./research-topics');
+  const fetchMock=vi.fn().mockResolvedValue({ok:true,json:async()=>({})});vi.stubGlobal('fetch',fetchMock);
+  await listResearchTopics({limit:20,offset:40,view:'attention',q:'10% & 中文',source_type:'backtest',source_id:'run'});
+  const url=new URL(fetchMock.mock.calls[0][0],'http://localhost');expect(url.searchParams.get('q')).toBe('10% & 中文');expect(url.searchParams.get('offset')).toBe('40');expect(url.searchParams.get('view')).toBe('attention');expect(url.searchParams.get('source_id')).toBe('run');
+  await getResearchPlanHistory('topic/id',10);expect(String(fetchMock.mock.calls[1][0])).toContain('topic%2Fid/plans?limit=10&offset=10');
+ });
+});

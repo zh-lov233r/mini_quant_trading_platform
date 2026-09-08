@@ -3,9 +3,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 from src.core.db import get_db
-from src.research import service
-from src.research.schemas import TopicCreate, TopicOut, PlanDraft, AIResult, StrictModel, TopicPageOut, PlanSavedOut, PlanValidationOut, PlanApprovedOut, TopicDetailOut
+from src.research import service, workspace
+from src.research.schemas import TopicCreate, TopicOut, PlanDraft, AIResult, StrictModel, PlanSavedOut, PlanValidationOut, PlanApprovedOut
 from typing import Literal
+from src.research.schemas import WorkspacePageOut, WorkspaceDetailOut, PlanHistoryOut
 
 
 def require_schema(db:Session=Depends(get_db)):
@@ -26,9 +27,13 @@ def call(db, fn, *args):
         db.rollback();raise HTTPException(422,detail={"error_code":"invalid_request","message":str(exc),"retryable":False}) from exc
 
 
-@router.get("",response_model=TopicPageOut)
-def topics(db:Session=Depends(get_db),limit:int=Query(50,ge=1,le=200),offset:int=Query(0,ge=0),status:str|None=None):
-    return call(db,service.list_topics,limit,offset,status)
+@router.get("",response_model=WorkspacePageOut)
+def topics(db:Session=Depends(get_db),limit:int=Query(50,ge=1,le=200),offset:int=Query(0,ge=0),
+    status:str|None=None,view:Literal['all','attention','running','completed']='all',q:str|None=Query(None,max_length=200),
+    source_type:Literal['strategy','backtest']|None=None,source_id:UUID|None=None):
+    if (source_type is None) != (source_id is None):
+        raise HTTPException(422,detail={"error_code":"invalid_source","message":"source_type and source_id must be supplied together","retryable":False})
+    return call(db,workspace.list_workspace_topics,limit,offset,status,view,q,source_type,source_id)
 
 
 @router.post("",response_model=TopicOut,status_code=201)
@@ -36,9 +41,9 @@ def create(payload:TopicCreate,db:Session=Depends(get_db),idempotency_key:str=He
     return call(db,service.create_topic,payload,idempotency_key)
 
 
-@router.get("/{topic_id}",response_model=TopicDetailOut)
+@router.get("/{topic_id}",response_model=WorkspaceDetailOut)
 def detail(topic_id:UUID,db:Session=Depends(get_db)):
-    return call(db,service.topic_detail,str(topic_id))
+    return call(db,workspace.detail,str(topic_id))
 
 
 @router.get("/{topic_id}/context")
@@ -81,3 +86,8 @@ def result(topic_id:UUID,task_id:UUID,payload:AIResult,db:Session=Depends(get_db
 @router.post("/{topic_id}/ai-tasks/{task_id}/approve-engineering")
 def approve_engineering(topic_id:UUID,task_id:UUID,db:Session=Depends(get_db),idempotency_key:str=Header(...,min_length=1,max_length=128)):
     return call(db,service.approve_engineering,str(topic_id),str(task_id),idempotency_key)
+
+
+@router.get("/{topic_id}/plans",response_model=PlanHistoryOut)
+def history(topic_id:UUID,db:Session=Depends(get_db),limit:int=Query(10,ge=1,le=20),offset:int=Query(0,ge=0)):
+    return call(db,workspace.plan_history,str(topic_id),limit,offset)

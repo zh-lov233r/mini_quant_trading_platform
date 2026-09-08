@@ -1,0 +1,30 @@
+import { workspaceMessages } from '@/i18n/messages/research';
+import { STRATEGY_GUIDANCE } from '@/utils/strategyCreateGuidance';
+import { strategyCreateZhCN } from '@/i18n/messages/strategy-create/zh-CN';
+import { strategyCreateEnUS } from '@/i18n/messages/strategy-create/en-US';
+import type { ResearchAction, ResearchEvidence, ResearchPhase, ResearchPlan } from '@/types/research-topics';
+export type ResearchLocale = keyof typeof workspaceMessages;
+export function phaseText(phase: ResearchPhase, locale: ResearchLocale) { const m = workspaceMessages[locale]; return phase === 'analysis' ? m.waitingExternal : phase === 'cancelled' ? m.cancelled : m[phase]; }
+export function phaseHelp(phase: ResearchPhase, locale: ResearchLocale) { const m = workspaceMessages[locale]; return ({ planning: m.helpPlanning, approval: m.helpApproval, experiment: m.helpExperiment, analysis: m.helpAnalysis, completed: m.helpCompleted, cancelled: m.helpCancelled, blocked: m.helpBlocked, engineering: m.helpEngineering, revision: m.helpRevision })[phase]; }
+export function nextAction(action: ResearchAction, locale: ResearchLocale) { const m = workspaceMessages[locale]; return { copy_planning: m.copyPlanning, review_plan: m.review, view_experiment: m.viewExperiment, copy_analysis: m.copyAnalysis, view_evidence: m.viewEvidence, resolve_blocker: m.resolveBlocker, review_engineering: m.review, request_revision: m.copyRevision }[action]; }
+export function metricValue(key: string, value: unknown, locale: ResearchLocale) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return new Intl.NumberFormat(locale, { ...(key.includes('return') || key.includes('drawdown') ? { style: 'percent' as const } : {}), maximumFractionDigits: 2 }).format(value);
+}
+export function metricName(key: string, locale: ResearchLocale) { const zh = locale === 'zh-CN'; const labels: Record<string, string> = { total_return: zh ? '总收益率' : 'Total return', max_drawdown: zh ? '最大回撤' : 'Maximum drawdown', sharpe: 'Sharpe', excess_return: zh ? '超额收益率' : 'Excess return' }; return labels[key.replace(/^oos_/, '')] || key; }
+const fields = Object.values(STRATEGY_GUIDANCE).flatMap(g => [...g.signal, ...g.risk]);
+export function parameterName(path: string, locale: ResearchLocale) { const field = fields.find(f => f.path === path); const labels: Record<string, { label: string }> = locale === 'zh-CN' ? strategyCreateZhCN.fields : strategyCreateEnUS.fields; return field ? labels[field.key]?.label || path : path; }
+export function parameterValue(path: string, value: unknown, locale: ResearchLocale): string {
+  if (Array.isArray(value)) return value.map(v => parameterValue(path, v, locale)).join(' / ');
+  if (typeof value === 'boolean') return workspaceMessages[locale][value ? 'yes' : 'no'];
+  if (typeof value === 'number') return new Intl.NumberFormat(locale, { ...(fields.find(f => f.path === path)?.kind === 'percent' ? { style: 'percent' as const } : {}), maximumFractionDigits: 6 }).format(value);
+  return String(value ?? '—');
+}
+export function flatten(value: Record<string, unknown>, prefix = ''): Record<string, unknown> { return Object.fromEntries(Object.entries(value).flatMap(([key, v]) => { const path = prefix ? `${prefix}.${key}` : key; return v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(flatten(v as Record<string, unknown>, path)) : [[path, v]]; })); }
+export function planChanges(current: ResearchPlan, previous: ResearchPlan | null) {
+  if (!previous) return [];
+  const before = flatten({ ...previous.spec, algorithm_revision: previous.snapshot.strategy.algorithm_revision, strategy_version: previous.snapshot.strategy.version, universe: previous.snapshot.universe_summary });
+  const after = flatten({ ...current.spec, algorithm_revision: current.snapshot.strategy.algorithm_revision, strategy_version: current.snapshot.strategy.version, universe: current.snapshot.universe_summary });
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key])).map(key => ({ key, before: before[key], after: after[key] }));
+}
+export function evidenceHref(e: Pick<ResearchEvidence, 'kind' | 'id' | 'available' | 'status'>) { if (!e.available || e.status === 'sealed') return null; return `${e.kind === 'experiment' ? '/research/experiments' : e.kind === 'strategy' ? '/strategies' : '/backtests'}/${encodeURIComponent(e.id)}`; }

@@ -12,6 +12,26 @@ Quant 持有研究状态和确定性证据；Codex 通过 [STDIO MCP adapter](qu
 4. 独立 research worker 冻结并提交实验至现有持久回测队列。`/research/experiments/[experimentId]` 显示试验进度及证据。
 5. 每轮结束后等待外部 Codex 分析。可在已批准参数范围和剩余预算内继续，或提交引用本研究证据的结论。AI 认证失败或不可用时保留全部结果，AI 任务进入 blocked。
 
+## 工作台与审阅
+
+列表提供内联问题输入、服务端字面搜索、「需要处理 / 计算中 / 已完成 / 全部」筛选及带总数的分页。「需要处理」区分拟定方案、待审批、外部分析、工程审批和受阻。列表问题最多显示 240 字，详情保留全文。每行显示保存的来源身份、阶段、已安排/完成/失败试验及下一步操作，不逐条请求详情。
+
+详情只显示一次问题，以五阶段条和当前决策作为首屏重点，下方分为「概览、方案、实验与证据、活动」。完成研究默认展示结论和引用证据，已删除或封存引用明确不可用。实验详情默认选择最新轮次，保留 Quant 的 Pareto 排名，以已有样本外指标比较成本场景。百分比、比率、样本数及参数名称仅做展示，浏览器不计算研究统计。
+
+审批使用可读的策略/版本、范围/窗口、参数、目标、成本和终止条件表格，以上一批准版本作为比较基准，突出范围和预算变化；冻结成员指纹可识别数量相同但成员不同的变化，并提供前 20 项股票预览。预算由 Quant 按当前方案计算：已安排包含所有持久 Trial，包括取消和失败记录；完成/失败/取消是其中子集。holdout 预留不重复包含已在 holdout 实验中安排的试验。可继续安排为 `max(0, 总上限 - 已安排 - holdout 预留)`。截止时间从批准开始，包含等待 Codex 的时间；保存方案不等于安排试验或批准。
+
+方案仍由 Codex 修改。输入修改意见后复制指令，不提供方案编辑器。计算时等待本轮结束；分析时先安全结束当前 Step，保留已有结果，再复制修订指令。取消整个研究是独立确认操作。审批重试保留相同幂等键；冲突时重新加载当前版本供审阅。工程审批展示完整待审批任务说明。交接区提供研究和任务身份，不推断 Codex 是否在线。
+
+Strategy 和 Backtest 页面展示由该来源直接发起的研究。研究生成的回测还通过持久 Trial/Experiment 关系返回所属 Topic。新建来源保存名称及版本；旧引用缺少保存名称时展示原 ID，不重建历史名称。可见的活动研究/实验每五秒刷新，隐藏页面暂停，终态保留手动刷新；列表除「已完成」筛选外持续轮询以发现新研究。
+
+### 只读 HTTP 展示接口
+
+- `GET /api/research/topics?view=attention&q=volume&limit=20&offset=0` 返回 `items`、`total`、`limit`、`offset` 和 `owner_topic`。可选 `source_type=strategy|backtest` 与 `source_id` 必须同时提供。搜索对标题/问题进行不区分大小写的字面匹配，上限 200 字符；limit 为 1–200。
+- 每条列表项和 `GET /api/research/topics/{topicId}` 包含 `summary`：当前阶段、保存来源、任务/Step/实验 ID、轮次、下一步操作、受阻原因及当前方案预算，不推断 Codex 连接状态。详情另提供最近 40 条可读事件，标明方案版本及实验轮次。
+- `GET /api/research/topics/{topicId}/plans?limit=10&offset=0` 按版本倒序返回历史、总数及 `previous_approved`（当前方案之前的批准版本），limit 为 1–20。JSON 仅用于高级检查。
+
+这些改动读取已有表，不需要 Schema 上线、执行规则变更、新 MCP 工具/权限、信号中心集成或新 UI 依赖。创建、审批、取消和实验操作继续使用现有接口。完整契约见 [OpenAPI](../apps/openapi.yaml)。
+
 ## 持久化与审批
 
 `ResearchTopic -> ResearchPlan(revision) -> ResearchStep -> ResearchExperiment -> ExperimentRound -> ExperimentCandidate -> ExperimentTrial -> StrategyRun`。每个规划或分析请求对应版本化 `AITask`；结论、证据引用、操作幂等和审计记录均保存在 PostgreSQL。

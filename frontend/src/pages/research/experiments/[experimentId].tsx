@@ -1,8 +1,13 @@
+import { useResearchQuery } from "@/hooks/useResearchQuery";
+import { Parameters } from "@/components/research/WorkspacePanels";
+import { metricValue } from "@/utils/researchWorkspace";
+import { SelectControl } from "@/components/workspace/SelectControl";
+import styles from "@/styles/Research.module.css";
 import { researchStatus } from "@/i18n/messages/research";
 import type { CSSProperties } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { cancelResearch } from "@/api/research-topics";
 import {
@@ -21,7 +26,6 @@ import { DenseDataTable } from "@/components/workspace/DenseDataTable";
 import { useI18n } from "@/i18n/provider";
 import type {
   ExperimentCandidate,
-  ExperimentRound,
   ExperimentTrial,
   ResearchExperiment,
 } from "@/types/research";
@@ -33,43 +37,23 @@ export default function ResearchExperimentPage() {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const id = typeof router.query.experimentId === "string" ? router.query.experimentId : "";
-  const [experiment, setExperiment] = useState<ResearchExperiment | null>(null);
-  const [trials, setTrials] = useState<ExperimentTrial[]>([]);
-  const [rounds, setRounds] = useState<ExperimentRound[]>([]);
-  const [candidates, setCandidates] = useState<ExperimentCandidate[]>([]);
-  const [children, setChildren] = useState<ResearchExperiment[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
   const [pendingDeleteRunId, setPendingDeleteRunId] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (!id) return;
-    try {
-      const [nextExperiment, nextTrials, nextRounds, nextCandidates, nextChildren] = await Promise.all([
-        getResearchExperiment(id),
-        listExperimentTrials(id),
-        listExperimentRounds(id),
-        listExperimentCandidates(id),
-        listExperimentChildren(id),
-      ]);
-      setExperiment(nextExperiment);
-      setTrials(nextTrials);
-      setRounds(nextRounds);
-      setCandidates(nextCandidates);
-      setChildren(nextChildren);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [id]);
-
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => {
-      if (!experiment || !TERMINAL.has(experiment.status)) void refresh();
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [experiment, refresh]);
+  const fetcher=useCallback(async()=>{
+    const [experiment,trials,rounds,candidates,children]=await Promise.all([getResearchExperiment(id),listExperimentTrials(id),listExperimentRounds(id),listExperimentCandidates(id),listExperimentChildren(id)]);
+    return {experiment,trials,rounds,candidates,children};
+  },[id]);
+  const query=useResearchQuery(fetcher,x=>TERMINAL.has(x.experiment.status),Boolean(id));
+  const {refresh}=query;
+  const experiment=query.data?.experiment;
+  const trials=query.data?.trials||[],rounds=query.data?.rounds||[],candidates=query.data?.candidates||[],children=query.data?.children||[];
+  const [selectedRound,setSelectedRound]=useState<string>('latest');
+  const roundId=selectedRound==='latest'?[...rounds].sort((a,b)=>b.ordinal-a.ordinal)[0]?.id:selectedRound;
+  const visibleCandidates=candidates.filter(c=>!roundId||c.roundId===roundId).sort((a,b)=>(a.paretoRank??Infinity)-(b.paretoRank??Infinity)||a.ordinal-b.ordinal);
+  const candidateIds=new Set(visibleCandidates.map(c=>c.id));
+  const visibleTrials=trials.filter(t=>!roundId||(t.candidateId&&candidateIds.has(t.candidateId))).sort((a,b)=>Number(b.sampleKind==='out_of_sample')-Number(a.sampleKind==='out_of_sample')||a.ordinal-b.ordinal);
 
   async function cancelExperiment() {
     if (!experiment) return;
@@ -113,10 +97,10 @@ export default function ResearchExperimentPage() {
     { id: "sample", header: isZh ? "样本" : "Sample", accessor: (trial: ExperimentTrial) => isZh ? (trial.sampleKind==="in_sample"?"样本内":"样本外") : trial.sampleKind, sortable: true, width: 120 },
     { id: "cost", header: isZh ? "成本" : "Cost", accessor: (trial: ExperimentTrial) => trial.costScenario, sortable: true, width: 120 },
     { id: "window", header: isZh ? "窗口" : "Window", accessor: (trial: ExperimentTrial) => `${trial.windowStart} → ${trial.windowEnd}`, width: 230 },
-    { id: "return", header: isZh ? "收益" : "Return", accessor: (trial: ExperimentTrial) => trial.metrics.total_return, cell: (value: unknown) => formatMetric(value), sortable: true, width: 110 },
+    { id: "return", header: isZh ? "收益" : "Return", accessor: (trial: ExperimentTrial) => trial.metrics.total_return, cell: (value: unknown) => metricValue("total_return",value,locale), sortable: true, width: 110 },
     { id: "sharpe", header: "Sharpe", accessor: (trial: ExperimentTrial) => trial.metrics.sharpe, cell: (value: unknown) => formatMetric(value), sortable: true, width: 110 },
     { id: "backtest", header: isZh ? "回测" : "Backtest", accessor: (trial: ExperimentTrial) => trial.backtestRunId || "", cell: (_value: unknown, trial: ExperimentTrial) => trial.backtestRunId ? <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}><Link href={`/backtests/${trial.backtestRunId}`} style={{ color: "#67e8f9" }}>{trial.backtestRunId.slice(0, 8)}</Link>{experiment && TERMINAL.has(experiment.status) ? <button type="button" disabled={deletingRunId === trial.backtestRunId} onClick={() => setPendingDeleteRunId(trial.backtestRunId)} style={tableDeleteButton}>{deletingRunId === trial.backtestRunId ? "…" : (isZh ? "删除" : "Delete")}</button> : null}</span> : trial.backtestDeletedAt ? <span title={trial.backtestDeletedAt}>{isZh ? "已删除" : "Deleted"}</span> : "—", width: 180 },
-  ], [deletingRunId, experiment, isZh]);
+  ], [deletingRunId, experiment, isZh,locale]);
   const childColumns = useMemo(() => [
     { id: "phase", header: isZh ? "阶段" : "Phase", accessor: (child: ResearchExperiment) => String(child.spec.validationPhase || child.studyKind), sortable: true, filterable: true, width: 180 },
     { id: "status", header: isZh ? "状态" : "Status", accessor: (child: ResearchExperiment) => child.status, sortable: true, filterable: true, width: 130 },
@@ -125,14 +109,14 @@ export default function ResearchExperimentPage() {
   ], [isZh]);
   const candidateColumns = useMemo(() => [
     { id: "rank", header: isZh ? "排名" : "Rank", accessor: (candidate: ExperimentCandidate) => candidate.paretoRank ?? Number.MAX_SAFE_INTEGER, cell: (value: unknown) => Number(value) === Number.MAX_SAFE_INTEGER ? "—" : String(value), sortable: true, width: 90 },
-    { id: "hash", header: isZh ? "哈希" : "Hash", accessor: (candidate: ExperimentCandidate) => candidate.paramsHash, cell: (value: unknown) => String(value).slice(0, 8), filterable: true, width: 120 },
-    { id: "overrides", header: isZh ? "参数覆盖" : "Overrides", accessor: (candidate: ExperimentCandidate) => JSON.stringify(candidate.overrides), cell: (value: unknown) => <code>{String(value)}</code>, width: 280 },
-    { id: "return", header: isZh ? "样本外收益" : "OOS return", accessor: (candidate: ExperimentCandidate) => candidate.aggregateMetrics.oos_total_return, cell: (value: unknown) => formatMetric(value), sortable: true, width: 130 },
+    { id: "candidate", header: isZh ? "候选" : "Candidate", accessor: (candidate: ExperimentCandidate) => candidate.ordinal+1, sortable: true, width: 120 },
+    { id: "overrides", header: isZh ? "参数覆盖" : "Overrides", accessor: (candidate: ExperimentCandidate) => candidate.overrides, cell: (_value: unknown,candidate:ExperimentCandidate) => <Parameters values={candidate.overrides}/>, width: 280 },
+    { id: "return", header: isZh ? "样本外收益" : "OOS return", accessor: (candidate: ExperimentCandidate) => candidate.aggregateMetrics.oos_total_return, cell: (value: unknown) => metricValue("total_return",value,locale), sortable: true, width: 130 },
     { id: "sharpe", header: "Sharpe", accessor: (candidate: ExperimentCandidate) => candidate.aggregateMetrics.oos_sharpe, cell: (value: unknown) => formatMetric(value), sortable: true, width: 110 },
-    { id: "drawdown", header: isZh ? "回撤" : "Drawdown", accessor: (candidate: ExperimentCandidate) => candidate.aggregateMetrics.oos_max_drawdown, cell: (value: unknown) => formatMetric(value), sortable: true, width: 130 },
+    { id: "drawdown", header: isZh ? "回撤" : "Drawdown", accessor: (candidate: ExperimentCandidate) => candidate.aggregateMetrics.oos_max_drawdown, cell: (value: unknown) => metricValue("max_drawdown",value,locale), sortable: true, width: 130 },
     { id: "verification", header: isZh ? "验证回测" : "Verification", accessor: (candidate: ExperimentCandidate) => verificationRunId(candidate), cell: (_value: unknown, candidate: ExperimentCandidate) => { const runId = verificationRunId(candidate); const deletedAt = verificationDeletedAt(candidate); return runId ? <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}><Link href={`/backtests/${runId}`} style={{ color: "#67e8f9" }}>{runId.slice(0, 8)}</Link>{experiment && TERMINAL.has(experiment.status) ? <button type="button" disabled={deletingRunId === runId} onClick={() => setPendingDeleteRunId(runId)} style={tableDeleteButton}>{deletingRunId === runId ? "…" : (isZh ? "删除" : "Delete")}</button> : null}</span> : deletedAt ? <span title={deletedAt}>{isZh ? "已删除" : "Deleted"}</span> : "—"; }, width: 180 },
     { id: "draft", header: isZh ? "已保存 draft" : "Saved draft", accessor: (candidate: ExperimentCandidate) => candidate.promotedStrategyId || "", cell: (_: unknown, candidate: ExperimentCandidate) => candidate.promotedStrategyId ? <Link href={`/strategies/${candidate.promotedStrategyId}`} style={{ color: "#67e8f9" }}>{candidate.promotedStrategyId.slice(0, 8)}</Link> : "—", width: 150 },
-  ], [deletingRunId, experiment, isZh]);
+  ], [deletingRunId, experiment, isZh,locale]);
 
   return (
     <AppShell
@@ -141,7 +125,7 @@ export default function ResearchExperimentPage() {
       actions={experiment ? (
         <>
           <Link href={`/research/${experiment.researchTopicId}`} style={linkButton}>{isZh ? "查看研究问题" : "View research topic"}</Link>
-          <WorkspaceDialog triggerLabel={isZh ? "实验详情" : "Experiment Details"} title={isZh ? "实验上下文" : "Experiment Context"}>
+          <WorkspaceDialog layer={1400} triggerLabel={isZh ? "实验详情" : "Experiment Details"} title={isZh ? "实验上下文" : "Experiment Context"}>
             <ContextStack>
               <ContextGroup title={isZh ? "当前状态" : "Current Status"}>
                 <ContextStats>
@@ -158,7 +142,7 @@ export default function ResearchExperimentPage() {
         </>
       ) : undefined}
     >
-      <WorkspaceConfirmDialog
+      <WorkspaceConfirmDialog layer={1400}
         open={pendingDeleteRunId !== null}
         onOpenChange={(open) => {
           if (!open) setPendingDeleteRunId(null);
@@ -174,12 +158,12 @@ export default function ResearchExperimentPage() {
           ? "将删除这条回测的运行数据。Trial 参数、指标、候选证据和已生成报告会继续保留，并记录删除时间。"
           : "This deletes the run data. Trial parameters, metrics, candidate evidence, and generated reports remain available with a deletion timestamp."}
       </WorkspaceConfirmDialog>
-      {error ? <p style={{ color: "#fda4af" }}>{error}</p> : null}
+      {error||query.error ? <p role="alert" style={{ color: "#fda4af" }}>{error||query.error}</p> : null}
       {!experiment ? <p>{isZh ? "加载中…" : "Loading…"}</p> : (
         <>
           <section style={panelStyle}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
-              <div><Badge>{experiment.status}</Badge><span style={{ marginLeft: 12 }}>{Number(experiment.progress.completed || 0)} / {Number(experiment.progress.total || trials.length)}</span></div>
+              <div><button className={styles.button} disabled={query.loading} onClick={()=>void refresh()}>{isZh?"刷新":"Refresh"}</button> <Badge>{researchStatus(experiment.status,locale)}</Badge><span style={{ marginLeft: 12 }}>{Number(experiment.progress.completed || 0)} / {Number(experiment.progress.total || trials.length)}</span></div>
               {!TERMINAL.has(experiment.status) ? (
                 <button style={dangerButton} onClick={() => void cancelExperiment()}>{isZh ? "取消实验" : "Cancel experiment"}</button>
               ) : null}
@@ -243,7 +227,7 @@ export default function ResearchExperimentPage() {
                 {isZh ? "最佳样本外 Trial：" : "Best out-of-sample trial: "}
                 {bestTrial.backtestRunId ? (
                   <Link href={`/backtests/${bestTrial.backtestRunId}`} style={{ color: "#67e8f9" }}>
-                    {bestTrial.trialId.slice(0, 8)} · {formatMetric(bestTrial.metrics?.total_return)}
+                    {bestTrial.trialId.slice(0, 8)} · {metricValue("total_return",bestTrial.metrics?.total_return,locale)}
                   </Link>
                 ) : bestTrial.trialId.slice(0, 8)}
               </p>
@@ -254,17 +238,19 @@ export default function ResearchExperimentPage() {
             <h2 style={{ marginTop: 0 }}>{isZh ? "自适应轮次与 Pareto 候选" : "Adaptive rounds and Pareto candidates"}</h2>
             {rounds.length ? (
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 16 }}>
-                {rounds.map((round) => <Badge key={round.id}>R{round.ordinal} · {round.status}</Badge>)}
+                <SelectControl aria-label={isZh?"轮次":"Round"} value={selectedRound} onValueChange={setSelectedRound} options={[{value:"latest",label:isZh?"最新轮次":"Latest round"},{value:"",label:isZh?"全部轮次":"All rounds"},...rounds.map(round=>({value:round.id,label:`R${round.ordinal} · ${researchStatus(round.status,locale)}`}))]}/>
               </div>
             ) : <p style={{ color: "#94a3b8" }}>{isZh ? "尚无已提交轮次。" : "No rounds have been submitted yet."}</p>}
             {candidates.length ? (
-              <DenseDataTable columns={candidateColumns} rows={candidates} getRowId={(candidate) => candidate.id} emptyText={isZh ? "尚无 Pareto 候选。" : "No Pareto candidates."} ariaLabel={isZh ? "Pareto 候选" : "Pareto candidates"} />
+              <DenseDataTable columns={candidateColumns} rows={visibleCandidates} getRowId={(candidate) => candidate.id} emptyText={isZh ? "尚无 Pareto 候选。" : "No Pareto candidates."} ariaLabel={isZh ? "Pareto 候选" : "Pareto candidates"} />
             ) : null}
           </section>
 
+          <section style={{...panelStyle,marginTop:18}}><h2>{isZh?'样本外成本敏感性':'Out-of-sample cost sensitivity'}</h2><div className={styles.tableScroll}><table className={styles.table}><thead><tr><th>{isZh?'候选':'Candidate'}</th><th>{isZh?'成本场景':'Cost scenario'}</th><th>{isZh?'收益率':'Return'}</th><th>Sharpe</th><th>{isZh?'回撤':'Drawdown'}</th><th>{isZh?'交易样本数':'Trade sample size'}</th><th>{isZh?'状态':'Status'}</th></tr></thead><tbody>{visibleTrials.filter(t=>t.sampleKind==='out_of_sample').map(t=><tr key={t.id}><th>{t.candidateId?(candidates.find(c=>c.id===t.candidateId)?.ordinal??-1)+1:'—'}</th><td>{t.costScenario}</td><td>{metricValue('total_return',t.metrics.total_return,locale)}</td><td>{metricValue('sharpe',t.metrics.sharpe,locale)}</td><td>{metricValue('max_drawdown',t.metrics.max_drawdown,locale)}</td><td>{metricValue('trade_count',t.metrics.trade_count,locale)}</td><td>{researchStatus(t.status,locale)}</td></tr>)}</tbody></table></div></section>
+
           <section style={{ ...panelStyle, marginTop: 18 }}>
             <h2 style={{ marginTop: 0 }}>{isZh ? "Trial 明细" : "Trial details"}</h2>
-            <DenseDataTable columns={trialColumns} rows={trials} getRowId={(trial) => trial.id} emptyText={isZh ? "尚无 Trial。" : "No trials yet."} ariaLabel={isZh ? "Trial 明细" : "Trial details"} />
+            <DenseDataTable columns={trialColumns} rows={visibleTrials} getRowId={(trial) => trial.id} emptyText={isZh ? "尚无 Trial。" : "No trials yet."} ariaLabel={isZh ? "Trial 明细" : "Trial details"} />
           </section>
 
           <section style={{ ...panelStyle, marginTop: 18 }}>

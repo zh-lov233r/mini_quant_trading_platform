@@ -1,3 +1,4 @@
+import RelatedResearch from "@/components/research/RelatedResearch";
 import ResearchLaunchButton from "@/components/research/ResearchLaunchButton";
 import type { CSSProperties, FormEvent } from "react";
 import Link from "next/link";
@@ -384,7 +385,7 @@ export default function StrategyDetailPage() {
       }
       actions={
         <>
-          {strategy ? <ResearchLaunchButton sourceType="strategy" sourceId={strategy.id} /> : null}
+          {strategy ? <ResearchLaunchButton sourceType="strategy" sourceId={strategy.id} sourceName={strategy.name} sourceVersion={strategy.version} /> : null}
           <PageActionLink href="/strategies">{isZh ? "返回策略库" : "Back To Strategies"}</PageActionLink>
           <PageActionLink href={strategy ? `/strategies/${encodeURIComponent(strategy.id)}/edit` : "/strategies"}>
             {isZh ? "编辑参数" : "Edit Params"}
@@ -407,6 +408,7 @@ export default function StrategyDetailPage() {
         </>
       }
     >
+      {strategy ? <RelatedResearch sourceType="strategy" sourceId={strategy.id} /> : null}
       {loading ? <p>{isZh ? "加载中..." : "Loading..."}</p> : null}
       {error ? <p style={{ color: "#fda4af" }}>{error}</p> : null}
       {deleteError ? <p style={{ color: "#fda4af" }}>{deleteError}</p> : null}

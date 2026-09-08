@@ -1,3 +1,4 @@
+import RelatedResearch from "@/components/research/RelatedResearch";
 import ResearchLaunchButton from "@/components/research/ResearchLaunchButton";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/router";
@@ -4000,7 +4001,7 @@ export default function BacktestDetailPage() {
       }
       actions={
         <>
-          {run ? <ResearchLaunchButton sourceType="backtest" sourceId={run.id} /> : null}
+          {run ? <ResearchLaunchButton sourceType="backtest" sourceId={run.id} sourceName={run.strategy_name||run.id} sourceVersion={run.strategy_version} /> : null}
           <PageActionLink href="/backtests">{isZh ? "返回回测列表" : "Back To Backtests"}</PageActionLink>
           <PageActionLink href={run ? `/strategies/${encodeURIComponent(run.strategy_id)}` : "/strategies"}>
             {isZh ? "查看策略" : "View Strategy"}
@@ -4017,6 +4018,7 @@ export default function BacktestDetailPage() {
         </>
       }
     >
+      {run ? <RelatedResearch sourceType="backtest" sourceId={run.id} /> : null}
       {router.query.perfProbe === "1" ? <BacktestPerformanceProbe /> : null}
       {loading ? <p>{isZh ? "加载中..." : "Loading..."}</p> : null}
       {error ? (
