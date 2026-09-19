@@ -11,6 +11,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.core.db import get_db
+from src.schemas.dashboard import DashboardStrategyEvidence
+from src.services.strategy_evidence_service import strategy_evidence
 from src.models.tables import (
     PortfolioSnapshot,
     Signal,
@@ -286,6 +288,22 @@ def _build_delete_summary(db: Session, strategy_id: UUID) -> dict[str, int]:
             retained_support_resistance_materialization_events
         ),
     }
+
+
+class StrategyEvidencePage(BaseModel):
+    items: list[DashboardStrategyEvidence]
+
+
+@router.get("/evidence", response_model=StrategyEvidencePage)
+def get_strategy_evidence(strategy_id: list[UUID] = Query(..., min_length=1, max_length=50), db: Session = Depends(get_db)):
+    strategies = list(db.scalars(select(Strategy).where(Strategy.id.in_(strategy_id)).order_by(Strategy.id)))
+    errors = {}
+    for strategy in strategies:
+        try:
+            normalize_strategy_params(strategy.strategy_type, strategy.params)
+        except ValueError as exc:
+            errors[strategy.id] = str(exc)
+    return StrategyEvidencePage(items=strategy_evidence(db, strategies, errors))
 
 
 @router.get("/catalog", response_model=list[StrategyCatalogItem])

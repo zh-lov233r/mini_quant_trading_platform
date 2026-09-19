@@ -204,7 +204,21 @@ class BacktestDetailOut(BacktestRunOut):
     transactions: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class BacktestResearchContextOut(BaseModel):
+    topic_id: str
+    topic_title: str
+    plan_revision: int | None
+    experiment_id: UUID
+    experiment_name: str | None
+    round_ordinal: int | None
+    candidate_id: UUID | None
+    candidate_ordinal: int | None
+    sample_kind: str | None
+    cost_scenario: str | None
+
+
 class BacktestSummaryOut(BacktestRunOut):
+    research_context: BacktestResearchContextOut | None = None
     latest_snapshot: Optional[dict[str, Any]] = None
     transaction_count: int = 0
 
@@ -991,6 +1005,12 @@ def _get_run_with_strategy(db: Session, run_id: UUID) -> tuple[StrategyRun, str 
 @router.get("/{run_id}/summary", response_model=BacktestSummaryOut)
 def get_backtest_summary(run_id: UUID, db: Session = Depends(get_db)):
     run, strategy_name = _get_run_with_strategy(db, run_id)
+    from src.research.service import guard_window, ResearchError
+    from src.services.research_read_service import backtest_research_context
+    try:
+        guard_window(db, run.window_start, run.window_end)
+    except ResearchError as exc:
+        raise HTTPException(exc.status, detail=exc.payload()) from exc
     latest_snapshot = db.execute(
         select(PortfolioSnapshot)
         .where(PortfolioSnapshot.run_id == run_id)
@@ -1006,6 +1026,7 @@ def get_backtest_summary(run_id: UUID, db: Session = Depends(get_db)):
         **{**dump, "summary_metrics": _incremental_summary_metrics(dump.get("summary_metrics"))},
         latest_snapshot=_serialize_snapshot(latest_snapshot) if latest_snapshot else None,
         transaction_count=int(transaction_count),
+        research_context=backtest_research_context(db, run_id),
     )
 
 

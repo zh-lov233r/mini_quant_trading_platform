@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import logging
-import math
 from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select
@@ -21,10 +20,11 @@ from src.models.tables import (
     PaperTradingAccount, ResearchExperiment, Strategy, StrategyAllocation,
     StrategyPortfolio, StrategyRun,
 )
-from src.schemas.dashboard import DashboardOverview, DashboardStrategyEvidence
+from src.schemas.dashboard import DashboardOverview
 from src.services.backtest_worker_status_service import load_backtest_worker_status
 from src.services.signal_dashboard_service import dashboard_signals
 from src.services.strategy_registry import normalize_strategy_params
+from src.services.strategy_evidence_service import strategy_evidence
 
 log = logging.getLogger(__name__)
 
@@ -40,102 +40,6 @@ def _count(db: Session, model: Any, *conditions: Any) -> int:
 
 def _sum(condition: Any):
     return func.coalesce(func.sum(case((condition, 1), else_=0)), 0)
-
-
-def _verification(value: Any) -> tuple[str | None, list[str]]:
-    if not isinstance(value, dict):
-        return None, ["invalid_research_evidence"]
-    verification = value.get("verification")
-    if verification is None:
-        return None, []
-    if not isinstance(verification, dict) or verification.get("status") not in {
-        "queued", "running", "completed", "failed", "cancelled",
-    }:
-        return None, ["invalid_research_evidence"]
-    return verification["status"], []
-
-
-def _strategy_evidence(db: Session, strategies: list[Any], configuration_errors: dict) -> list[DashboardStrategyEvidence]:
-    selected = strategies[:10]
-    ids = [s.id for s in selected]
-    ranked = (
-        select(
-            StrategyRun.id.label("run_id"), StrategyRun.strategy_id,
-            func.row_number().over(
-                partition_by=StrategyRun.strategy_id,
-                order_by=(StrategyRun.finished_at.desc(), StrategyRun.id.desc()),
-            ).label("rn"),
-        )
-        .join(Strategy, and_(Strategy.id == StrategyRun.strategy_id, Strategy.version == StrategyRun.strategy_version))
-        .outerjoin(BacktestJob, BacktestJob.run_id == StrategyRun.id)
-        .where(
-            StrategyRun.strategy_id.in_(ids), StrategyRun.mode == "backtest",
-            StrategyRun.status == "completed",
-            or_(BacktestJob.id.is_(None), BacktestJob.source == "manual"),
-            ~select(ExperimentTrial.id).where(ExperimentTrial.backtest_run_id == StrategyRun.id).exists(),
-        ).subquery()
-    )
-    runs = {r.strategy_id: r for r in db.execute(
-        select(StrategyRun.id, StrategyRun.strategy_id, StrategyRun.config_snapshot,
-               StrategyRun.summary_metrics, StrategyRun.window_start, StrategyRun.window_end, StrategyRun.finished_at)
-        .join(ranked, ranked.c.run_id == StrategyRun.id).where(ranked.c.rn == 1)
-    )}
-    candidates = {r.promoted_strategy_id: r for r in db.execute(
-        select(ExperimentCandidate.id, ExperimentCandidate.experiment_id,
-               ExperimentCandidate.promoted_strategy_id, ExperimentCandidate.aggregate_metrics)
-        .where(ExperimentCandidate.promoted_strategy_id.in_(ids))
-        .order_by(ExperimentCandidate.updated_at, ExperimentCandidate.id)
-    )}
-    result = []
-    for strategy in selected:
-        item = DashboardStrategyEvidence(
-            strategy_id=str(strategy.id), name=strategy.name, strategy_type=strategy.strategy_type,
-            version=strategy.version, evidence_status="missing",
-        )
-        run = runs.get(strategy.id)
-        if run is not None:
-            item.backtest_id = str(run.id)
-            item.window_start = run.window_start.isoformat() if run.window_start else None
-            item.window_end = run.window_end.isoformat() if run.window_end else None
-            item.finished_at = run.finished_at
-            item.evidence_status = "available"
-            if not isinstance(run.config_snapshot, dict) or not isinstance(strategy.params, dict):
-                item.evidence_status = "invalid"
-                item.issues.append("invalid_configuration")
-            else:
-                # A run resolves its own universe (basket/PIT/manual symbols). Compare strategy
-                # rules, risk and execution; disclose that the run universe is separate.
-                current = {k: v for k, v in strategy.params.items() if k not in {"metadata", "universe"}}
-                saved = {k: run.config_snapshot.get(k) for k in current}
-                if not current or current != saved:
-                    item.evidence_status = "configuration_changed"
-            if not isinstance(run.summary_metrics, dict):
-                item.issues.append("invalid_metrics")
-            elif item.evidence_status == "available":
-                for key in ("total_return", "sharpe", "max_drawdown", "trade_count"):
-                    value = run.summary_metrics.get(key)
-                    if value is None:
-                        continue
-                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-                        item.issues.append("invalid_metrics")
-                    elif key == "trade_count" and (value < 0 or int(value) != value):
-                        item.issues.append("invalid_metrics")
-                    else:
-                        setattr(item, key, int(value) if key == "trade_count" else value)
-        if strategy.id in configuration_errors:
-            item.evidence_status = "invalid"
-            item.issues.append("invalid_configuration")
-        candidate = candidates.get(strategy.id)
-        if candidate is not None:
-            item.candidate_id = str(candidate.id)
-            item.experiment_id = str(candidate.experiment_id)
-            item.verification_status, issues = _verification(candidate.aggregate_metrics)
-            item.issues.extend(issues)
-        item.issues = sorted(set(item.issues))
-        if item.issues:
-            log.warning("Dashboard evidence unavailable strategy_id=%s reasons=%s", strategy.id, item.issues)
-        result.append(item)
-    return result
 
 
 def _paper_data(db: Session, configuration_errors: dict) -> tuple[dict, dict]:
@@ -330,5 +234,5 @@ def build_dashboard_overview(db: Session, *, research: dict, scheduler: dict, ch
                           failed_backtests_last_24h=run_counts.failed, failed_research_last_24h=experiments.failed),
         research_progress=dict(experiments=experiments.total, evaluated_candidates=candidates.evaluated,
                                verified_candidates=candidates.verified, promoted_strategies=candidates.promoted, paper_strategies=paper_strategies),
-        strategy_evidence=_strategy_evidence(db, strategies, configuration_errors), paper_summary=paper, alerts=alerts, activity=_activity(db),
+        strategy_evidence=strategy_evidence(db, strategies[:10], configuration_errors), paper_summary=paper, alerts=alerts, activity=_activity(db),
     )

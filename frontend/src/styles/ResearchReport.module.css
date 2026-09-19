@@ -1,0 +1,8 @@
+.table th:first-child { min-width: 32px; width: 32px; }
+.table th, .table td { vertical-align: top; }
+.table dd { font-weight: 500; }
+.chapters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.chapters .narrative { grid-column: 1 / -1; }
+.chapters dd { font-weight: 500; }
+@media (max-width: 1024px) { .chapters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .chapters { grid-template-columns: minmax(0, 1fr); } }

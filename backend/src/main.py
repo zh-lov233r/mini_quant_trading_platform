@@ -18,6 +18,8 @@ from src.api.paper_accounts import router as paper_accounts_router
 from src.api.paper_trading import router as paper_trading_router
 from src.api.research import router as research_router
 from src.research.api import router as research_topics_router
+from src.codex.api import router as codex_router
+from src.research.project_api import router as research_projects_router
 from src.api.stock_baskets import router as stock_baskets_router
 from src.api.stock_screening import router as stock_screening_router
 from src.api.strategy_allocations import router as strategy_allocations_router
@@ -72,6 +74,8 @@ app.include_router(strategy_allocations_router)
 app.include_router(paper_trading_router)
 app.include_router(research_router)
 app.include_router(research_topics_router)
+app.include_router(codex_router)
+app.include_router(research_projects_router)
 
 # -----------------------------
 # 启动/停止事件

@@ -1,3 +1,4 @@
+import BacktestResearchContext from '@/components/research/BacktestResearchContext';
 import RelatedResearch from "@/components/research/RelatedResearch";
 import ResearchLaunchButton from "@/components/research/ResearchLaunchButton";
 import dynamic from "next/dynamic";
@@ -4018,6 +4019,7 @@ export default function BacktestDetailPage() {
         </>
       }
     >
+      {run && <BacktestResearchContext context={run.research_context ?? null} />}
       {run ? <RelatedResearch sourceType="backtest" sourceId={run.id} /> : null}
       {router.query.perfProbe === "1" ? <BacktestPerformanceProbe /> : null}
       {loading ? <p>{isZh ? "加载中..." : "Loading..."}</p> : null}

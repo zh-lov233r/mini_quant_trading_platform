@@ -14,17 +14,18 @@ export type WorkspaceNavKey =
 export interface WorkspaceNavItem {
   href: string;
   key: WorkspaceNavKey;
+  group: "research" | "observe" | "tools";
 }
 
 export const WORKSPACE_NAV_ITEMS: WorkspaceNavItem[] = [
-  { href: "/dashboard", key: "dashboard" },
-  { href: "/signals", key: "signals" },
-  { href: "/strategies", key: "strategies" },
-  { href: "/stock-baskets", key: "stockBaskets" },
-  { href: "/backtests", key: "backtests" },
-  { href: "/backtest-tasks", key: "backtestTasks" },
-  { href: "/research", key: "research" },
-  { href: "/paper-trading", key: "paperTrading" },
+  { href: "/research", key: "research", group: "research" },
+  { href: "/strategies", key: "strategies", group: "research" },
+  { href: "/backtests", key: "backtests", group: "research" },
+  { href: "/signals", key: "signals", group: "observe" },
+  { href: "/paper-trading", key: "paperTrading", group: "observe" },
+  { href: "/stock-baskets", key: "stockBaskets", group: "tools" },
+  { href: "/backtest-tasks", key: "backtestTasks", group: "tools" },
+  { href: "/dashboard", key: "dashboard", group: "tools" },
 ];
 
 export function isWorkspaceRouteActive(pathname: string, href: string): boolean {

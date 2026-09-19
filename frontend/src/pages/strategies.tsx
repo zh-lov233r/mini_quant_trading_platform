@@ -1,3 +1,5 @@
+import { StrategyEvidenceSummary, useStrategyEvidence } from '@/components/research/StrategyEvidence';
+import researchStyles from '@/styles/Research.module.css';
 import Link from "next/link";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
@@ -40,6 +42,36 @@ export default function StrategiesPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [selectedStrategy, setSelectedStrategy] = useState<StrategyOut | null>(null);
+
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [search, statusFilter, typeFilter]);
+  const keyword = search.trim().toLowerCase();
+            const filtered = items.filter((item) => {
+              if (statusFilter !== "all" && item.status !== statusFilter) {
+                return false;
+              }
+              if (typeFilter !== "all" && item.strategy_type !== typeFilter) {
+                return false;
+              }
+
+              if (!keyword) {
+                return true;
+              }
+
+              const haystack = [
+                item.name,
+                getStrategyDescription(item),
+                item.strategy_type,
+                getUniverseSummary(item),
+              ]
+                .join(" ")
+                .toLowerCase();
+
+              return haystack.includes(keyword);
+            });
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 20) - 1));
+  const pageItems = filtered.slice(currentPage * 20, (currentPage + 1) * 20);
+  const evidenceQuery = useStrategyEvidence(pageItems.map(item => item.id));
 
   const categoryEntries = useMemo(() => {
     const counts = new Map<StrategyType, number>();
@@ -417,30 +449,6 @@ export default function StrategiesPage() {
           </section>
 
           {(() => {
-            const keyword = search.trim().toLowerCase();
-            const filtered = items.filter((item) => {
-              if (statusFilter !== "all" && item.status !== statusFilter) {
-                return false;
-              }
-              if (typeFilter !== "all" && item.strategy_type !== typeFilter) {
-                return false;
-              }
-
-              if (!keyword) {
-                return true;
-              }
-
-              const haystack = [
-                item.name,
-                getStrategyDescription(item),
-                item.strategy_type,
-                getUniverseSummary(item),
-              ]
-                .join(" ")
-                .toLowerCase();
-
-              return haystack.includes(keyword);
-            });
 
             if (items.length === 0) {
               return (
@@ -469,10 +477,12 @@ export default function StrategiesPage() {
                   }}
                 >
                   {isZh ? "当前显示 " : "Showing "}
-                  <strong>{filtered.length}</strong> / {items.length}
+                  <strong>{pageItems.length}</strong> / {filtered.length}
                   {isZh ? " 个策略" : " strategies"}
                 </div>
 
+                {evidenceQuery.error && <p role="alert" className={researchStyles.error}>{evidenceQuery.error}<button className={researchStyles.button} onClick={() => void evidenceQuery.refresh()}>{isZh ? '重试证据加载' : 'Retry evidence'}</button></p>}
+                <div className={researchStyles.footer}><button className={researchStyles.button} disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>{isZh ? '上一页' : 'Previous'}</button><span>{currentPage + 1} / {Math.max(1, Math.ceil(filtered.length / 20))}</span><button className={researchStyles.button} disabled={(currentPage + 1) * 20 >= filtered.length} onClick={() => setPage(currentPage + 1)}>{isZh ? '下一页' : 'Next'}</button></div>
                 {filtered.length === 0 ? (
                   <div
                   style={{
@@ -491,11 +501,12 @@ export default function StrategiesPage() {
                   <div
                     style={{
                       display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))",
+                      gridAutoRows: "1fr",
                       gap: 16,
                     }}
                   >
-                    {filtered.map((item) => {
+                    {pageItems.map((item) => {
                       const maxPositions = getStrategyFieldNumber(
                         item,
                         "risk",
@@ -528,9 +539,9 @@ export default function StrategiesPage() {
                           } as CSSProperties}
                           role="button"
                           tabIndex={0}
-                          onClick={() => setSelectedStrategy(item)}
+                          onClick={event => { if (!(event.target instanceof Element) || !event.target.closest('a,button,input,select')) setSelectedStrategy(item); }}
                           onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") {
+                            if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                               event.preventDefault();
                               setSelectedStrategy(item);
                             }
@@ -613,8 +624,9 @@ export default function StrategiesPage() {
                             </div>
 
                             <p
+                              className={strategyCard.description}
                               style={{
-                                minHeight: 72,
+                                minHeight: "3.4em",
                                 margin: "0 0 16px",
                                 color: "rgba(148, 163, 184, 0.88)",
                                 lineHeight: 1.7,
@@ -624,6 +636,7 @@ export default function StrategiesPage() {
                             >
                               {getStrategyDescription(item)}
                             </p>
+                            <StrategyEvidenceSummary evidence={evidenceQuery.data?.items.find(e => e.strategy_id === item.id)} />
 
                             <div
                               style={{
@@ -673,7 +686,7 @@ export default function StrategiesPage() {
                             >
                               {isZh ? "更新时间" : "Updated"} {formatDateTime(item.updated_at, locale)}
                             </span>
-                            <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                            <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
                               <Link
                                 href={`/strategies/${item.id}`}
                                 onClick={(event) => event.stopPropagation()}

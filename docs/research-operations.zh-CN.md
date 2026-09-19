@@ -55,3 +55,24 @@ DATABASE_URL=postgresql+psycopg://localhost:5432/quant_ai_research_test RUN_RESE
 ```
 
 按根 README 执行前端测试、lint 和隔离 production build。使用实际浏览器验证中英文、审批、等待/受阻状态、证据、来源失效和窄屏。验证日志、删除及恢复清单放在 Git 外。参见[研究行为](research-experiments.zh-CN.md)和 [MCP profile](quant-mcp.zh-CN.md)。
+
+- [平台 Codex 对话、模型选择与自动分析](codex-chat.zh-CN.md)
+
+## 研究项目结构升级
+
+项目功能新增 `research_projects`、`research_project_summaries`，为课题增加归属与创建上下文，并将聊天配置、调用和事件的 `topic_id` 改为引用会话的 `conversation_id`。会话显式保存唯一的项目或课题归属；调用增加背景与证据清单。摘要版本禁止原地更新，当前摘要通过项目指针选择。没有 Alembic，也不会在启动时修改结构。
+
+```bash
+make project-schema                         # 只读：目标、行数、活动调用和预期影响
+make project-schema PROJECT_SCHEMA_ARGS=--sql
+# 核对备份和恢复演练，停止 Codex worker 及其守护循环后：
+make project-schema PROJECT_SCHEMA_ARGS=--apply
+```
+
+全新安装先执行已有的 `research-schema` 和 `codex-schema` 流程，再执行 `project-schema`。已有安装使用项目升级工具，不能仅重新执行建表 SQL。`--apply` 在一个事务中锁定相关表及 worker 所有权；活动调用或锁冲突会中止。它可重复执行，保留已有记录、主键、配置、消息、事件和远端 thread ID，不删除课题、行情或回测。结构变更后必须同步运行新 backend 和 Codex worker，旧代码不能继续使用改名前的列。
+
+部署前核对实际数据库和 Schema、相关表行数、研究和 AI 活动、Paper 调度关闭状态，并备份 Schema 与研究／聊天数据。将备份恢复到新建的隔离数据库，按 pre-data、data、post-data 顺序恢复，验证升级两次以及原字段逐项一致；避免循环外键阻止 data-only 恢复。工作台只读 `GET /api/research/projects` 与课题列表应正常返回。数据及身份备份不包含平台登录凭据，必须另外保留现有隔离 `QUANT_CODEX_HOME`。
+
+当前部署目标由 dry-run 输出确定，不从文档推断。部署验收应保存实际目标、备份路径和校验结果。恢复优先在独立数据库还原备份并配合旧代码验证；替换当前数据库前必须重新明确授权，不对原库直接执行破坏性还原。启动验收服务显式设置 `PAPER_TRADING_SCHEDULER_ENABLED=false` 和 `PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false`。
+
+并发验证可使用 `PROJECT_TEST_DATABASE_URL=postgresql+psycopg://localhost:5432/quant_projects_upgrade_<suffix>` 运行 `backend.tests.test_project_postgres`，仅接受本机专用升级测试库。该测试只创建隔离记录，不派发真实 AI。真实 AI 验收必须另外验证项目讨论、课题创建和摘要保存，并确认没有新增实验或回测作业。

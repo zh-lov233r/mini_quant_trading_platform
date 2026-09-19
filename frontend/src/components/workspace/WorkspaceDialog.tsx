@@ -157,7 +157,7 @@ export function DialogStat({ label, value }: { label: string; value: ReactNode }
 }
 
 export function DialogNote({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "warning" }) {
-  return <p className={`${styles.note} ${tone === "warning" ? styles.warning : ""}`}>{children}</p>;
+  return <div className={`${styles.note} ${tone === "warning" ? styles.warning : ""}`}>{children}</div>;
 }
 
 export function DialogLinks({ children }: { children: ReactNode }) {

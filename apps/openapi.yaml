@@ -37,6 +37,37 @@ tags:
     description: Manual and scheduled Alpaca paper-strategy execution.
 
 paths:
+  /api/strategies/evidence:
+    get:
+      tags:
+        - strategies
+      summary: Read current-version strategy evidence and historical candidate provenance (read only)
+      operationId: get_strategy_evidence_api_strategies_evidence_get
+      parameters:
+        - name: strategy_id
+          in: query
+          required: true
+          schema:
+            type: array
+            items:
+              type: string
+              format: uuid
+            minItems: 1
+            maxItems: 50
+            title: Strategy Id
+      responses:
+        '200':
+          description: Requested existing strategies. Unknown IDs are omitted. Sealed evidence has no result links.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StrategyEvidencePage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   "/api/signal-scan-plans":
     get:
       tags:
@@ -1836,22 +1867,22 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
 
-  "/api/research/experiments":
+  /api/research/experiments:
     get:
       tags:
-      - research
+        - research
       summary: Get Research Experiments
       operationId: get_research_experiments_api_research_experiments_get
       parameters:
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 500
-          minimum: 1
-          default: 100
-          title: Limit
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 500
+            minimum: 1
+            default: 100
+            title: Limit
       responses:
         '200':
           description: Successful Response
@@ -1860,14 +1891,14 @@ paths:
               schema:
                 type: array
                 items:
-                  "$ref": "#/components/schemas/ExperimentOut"
+                  $ref: '#/components/schemas/ExperimentOut'
                 title: Response Get Research Experiments Api Research Experiments Get
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
+                $ref: '#/components/schemas/HTTPValidationError'
   "/api/research/worker-status":
     get:
       tags:
@@ -1881,47 +1912,47 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ResearchWorkerStatusOut"
-  "/api/research/experiments/{experiment_id}":
+  /api/research/experiments/{experiment_id}:
     get:
       tags:
-      - research
+        - research
       summary: Get Research Experiment
       operationId: get_research_experiment_api_research_experiments__experiment_id__get
       parameters:
-      - name: experiment_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Experiment Id
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/ExperimentOut"
+                $ref: '#/components/schemas/ExperimentOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/experiments/{experiment_id}/trials":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/trials:
     get:
       tags:
-      - research
+        - research
       summary: Get Research Trials
       operationId: get_research_trials_api_research_experiments__experiment_id__trials_get
       parameters:
-      - name: experiment_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Experiment Id
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
       responses:
         '200':
           description: Successful Response
@@ -1930,63 +1961,62 @@ paths:
               schema:
                 type: array
                 items:
-                  "$ref": "#/components/schemas/TrialOut"
-                title: Response Get Research Trials Api Research Experiments  Experiment
-                  Id  Trials Get
+                  $ref: '#/components/schemas/TrialOut'
+                title: Response Get Research Trials Api Research Experiments  Experiment Id  Trials Get
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/experiments/{experiment_id}/trials/{trial_id}/cancel":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/trials/{trial_id}/cancel:
     post:
       tags:
-      - research
+        - research
       summary: Cancel Research Trial
       operationId: cancel_research_trial_api_research_experiments__experiment_id__trials__trial_id__cancel_post
       parameters:
-      - name: experiment_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Experiment Id
-      - name: trial_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Trial Id
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
+        - name: trial_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Trial Id
       responses:
         '202':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/TrialOut"
+                $ref: '#/components/schemas/TrialOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/experiments/{experiment_id}/children":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/children:
     get:
       tags:
-      - research
+        - research
       summary: Get Research Children
       operationId: get_research_children_api_research_experiments__experiment_id__children_get
       parameters:
-      - name: experiment_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Experiment Id
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
       responses:
         '200':
           description: Successful Response
@@ -1995,29 +2025,28 @@ paths:
               schema:
                 type: array
                 items:
-                  "$ref": "#/components/schemas/ExperimentOut"
-                title: Response Get Research Children Api Research Experiments  Experiment
-                  Id  Children Get
+                  $ref: '#/components/schemas/ExperimentOut'
+                title: Response Get Research Children Api Research Experiments  Experiment Id  Children Get
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/experiments/{experiment_id}/rounds":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/rounds:
     get:
       tags:
-      - research
+        - research
       summary: Get Research Rounds
       operationId: get_research_rounds_api_research_experiments__experiment_id__rounds_get
       parameters:
-      - name: experiment_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Experiment Id
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
       responses:
         '200':
           description: Successful Response
@@ -2026,29 +2055,28 @@ paths:
               schema:
                 type: array
                 items:
-                  "$ref": "#/components/schemas/ExperimentRoundOut"
-                title: Response Get Research Rounds Api Research Experiments  Experiment
-                  Id  Rounds Get
+                  $ref: '#/components/schemas/ExperimentRoundOut'
+                title: Response Get Research Rounds Api Research Experiments  Experiment Id  Rounds Get
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/experiments/{experiment_id}/candidates":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/candidates:
     get:
       tags:
-      - research
+        - research
       summary: Get Research Candidates
       operationId: get_research_candidates_api_research_experiments__experiment_id__candidates_get
       parameters:
-      - name: experiment_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Experiment Id
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
       responses:
         '200':
           description: Successful Response
@@ -2057,63 +2085,62 @@ paths:
               schema:
                 type: array
                 items:
-                  "$ref": "#/components/schemas/ExperimentCandidateOut"
-                title: Response Get Research Candidates Api Research Experiments  Experiment
-                  Id  Candidates Get
+                  $ref: '#/components/schemas/ExperimentCandidateOut'
+                title: Response Get Research Candidates Api Research Experiments  Experiment Id  Candidates Get
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/experiments/{experiment_id}/backtests/{run_id}":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/backtests/{run_id}:
     delete:
       tags:
-      - research
+        - research
       summary: Delete Research Backtest
       operationId: delete_research_backtest_api_research_experiments__experiment_id__backtests__run_id__delete
       parameters:
-      - name: experiment_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Experiment Id
-      - name: run_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Run Id
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
+        - name: run_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Run Id
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/BacktestDeleteOut"
+                $ref: '#/components/schemas/BacktestDeleteOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/experiments/{experiment_id}/report":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/report:
     get:
       tags:
-      - research
+        - research
       summary: Get Research Report
       operationId: get_research_report_api_research_experiments__experiment_id__report_get
       parameters:
-      - name: experiment_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Experiment Id
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
       responses:
         '200':
           description: Successful Response
@@ -2122,40 +2149,39 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
-                title: Response Get Research Report Api Research Experiments  Experiment
-                  Id  Report Get
+                title: Response Get Research Report Api Research Experiments  Experiment Id  Report Get
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/experiments/{experiment_id}/report-artifacts/{artifact_kind}":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/report-artifacts/{artifact_kind}:
     get:
       tags:
-      - research
+        - research
       summary: Download Research Report Artifact
       operationId: download_research_report_artifact_api_research_experiments__experiment_id__report_artifacts__artifact_kind__get
       parameters:
-      - name: experiment_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Experiment Id
-      - name: artifact_kind
-        in: path
-        required: true
-        schema:
-          enum:
-          - json
-          - markdownZh
-          - markdownEn
-          - pdfZh
-          - pdfEn
-          type: string
-          title: Artifact Kind
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
+        - name: artifact_kind
+          in: path
+          required: true
+          schema:
+            enum:
+              - json
+              - markdownZh
+              - markdownEn
+              - pdfZh
+              - pdfEn
+            type: string
+            title: Artifact Kind
       responses:
         '200':
           description: Successful Response
@@ -2167,167 +2193,183 @@ paths:
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/topics":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics:
     get:
       tags:
-      - research-topics
+        - research-topics
       summary: Topics
       operationId: topics_api_research_topics_get
       parameters:
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 200
-          minimum: 1
-          default: 50
-          title: Limit
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 0
-          default: 0
-          title: Offset
-      - name: status
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Status
-      - name: view
-        in: query
-        required: false
-        schema:
-          enum:
-          - all
-          - attention
-          - running
-          - completed
-          type: string
-          default: all
-          title: View
-      - name: q
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            maxLength: 200
-          - type: 'null'
-          title: Q
-      - name: source_type
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - enum:
-            - strategy
-            - backtest
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 200
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+        - name: status
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: 'null'
+            title: Status
+        - name: view
+          in: query
+          required: false
+          schema:
+            enum:
+              - all
+              - attention
+              - running
+              - completed
             type: string
-          - type: 'null'
-          title: Source Type
-      - name: source_id
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: Source Id
+            default: all
+            title: View
+        - name: q
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                maxLength: 200
+              - type: 'null'
+            title: Q
+        - name: source_type
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - enum:
+                  - strategy
+                  - backtest
+                type: string
+              - type: 'null'
+            title: Source Type
+        - name: source_id
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                format: uuid
+              - type: 'null'
+            title: Source Id
+        - name: project_id
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                format: uuid
+              - type: 'null'
+            title: Project Id
+        - name: unassigned
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+            title: Unassigned
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/WorkspacePageOut"
+                $ref: '#/components/schemas/WorkspacePageOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
+                $ref: '#/components/schemas/HTTPValidationError'
     post:
       tags:
-      - research-topics
+        - research-topics
       summary: Create
       operationId: create_api_research_topics_post
       parameters:
-      - name: idempotency-key
-        in: header
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 128
-          title: Idempotency-Key
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/TopicCreate"
+              $ref: '#/components/schemas/TopicCreate'
       responses:
         '201':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/TopicOut"
+                $ref: '#/components/schemas/TopicOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/topics/{topic_id}":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}:
     get:
       tags:
-      - research-topics
+        - research-topics
       summary: Detail
       operationId: detail_api_research_topics__topic_id__get
       parameters:
-      - name: topic_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Topic Id
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/WorkspaceDetailOut"
+                $ref: '#/components/schemas/WorkspaceDetailOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/topics/{topic_id}/context":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/context:
     get:
       tags:
-      - research-topics
+        - research-topics
       summary: Context
       operationId: context_api_research_topics__topic_id__context_get
       parameters:
-      - name: topic_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Topic Id
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
       responses:
         '200':
           description: Successful Response
@@ -2339,194 +2381,194 @@ paths:
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/topics/{topic_id}/plans/validate":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/plans/validate:
     post:
       tags:
-      - research-topics
+        - research-topics
       summary: Validate
       operationId: validate_api_research_topics__topic_id__plans_validate_post
       parameters:
-      - name: topic_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Topic Id
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/PlanDraft-Input"
+              $ref: '#/components/schemas/PlanDraft-Input'
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/PlanValidationOut"
+                $ref: '#/components/schemas/PlanValidationOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/topics/{topic_id}/plans":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/plans:
     post:
       tags:
-      - research-topics
+        - research-topics
       summary: Save
       operationId: save_api_research_topics__topic_id__plans_post
       parameters:
-      - name: topic_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Topic Id
-      - name: idempotency-key
-        in: header
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 128
-          title: Idempotency-Key
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/PlanDraft-Input"
+              $ref: '#/components/schemas/PlanDraft-Input'
       responses:
         '201':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/PlanSavedOut"
+                $ref: '#/components/schemas/PlanSavedOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
+                $ref: '#/components/schemas/HTTPValidationError'
     get:
       tags:
-      - research-topics
+        - research-topics
       summary: History
       operationId: history_api_research_topics__topic_id__plans_get
       parameters:
-      - name: topic_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Topic Id
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 20
-          minimum: 1
-          default: 10
-          title: Limit
-      - name: offset
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 0
-          default: 0
-          title: Offset
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 20
+            minimum: 1
+            default: 10
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/PlanHistoryOut"
+                $ref: '#/components/schemas/PlanHistoryOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/topics/{topic_id}/plans/{plan_id}/approve":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/plans/{plan_id}/approve:
     post:
       tags:
-      - research-topics
+        - research-topics
       summary: Approve
       operationId: approve_api_research_topics__topic_id__plans__plan_id__approve_post
       parameters:
-      - name: topic_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Topic Id
-      - name: plan_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Plan Id
-      - name: idempotency-key
-        in: header
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 128
-          title: Idempotency-Key
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: plan_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Plan Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/PlanApprovedOut"
+                $ref: '#/components/schemas/PlanApprovedOut'
         '422':
           description: Validation Error
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/topics/{topic_id}/cancel":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/cancel:
     post:
       tags:
-      - research-topics
+        - research-topics
       summary: Cancel
       operationId: cancel_api_research_topics__topic_id__cancel_post
       parameters:
-      - name: topic_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Topic Id
-      - name: idempotency-key
-        in: header
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 128
-          title: Idempotency-Key
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/CancelRequest"
+              $ref: '#/components/schemas/CancelRequest'
       responses:
         '200':
           description: Successful Response
@@ -2538,42 +2580,42 @@ paths:
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/topics/{topic_id}/ai-tasks/{task_id}/result":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/ai-tasks/{task_id}/result:
     post:
       tags:
-      - research-topics
+        - research-topics
       summary: Result
       operationId: result_api_research_topics__topic_id__ai_tasks__task_id__result_post
       parameters:
-      - name: topic_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Topic Id
-      - name: task_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Task Id
-      - name: idempotency-key
-        in: header
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 128
-          title: Idempotency-Key
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Task Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/AIResult"
+              $ref: '#/components/schemas/AIResult'
       responses:
         '200':
           description: Successful Response
@@ -2585,36 +2627,36 @@ paths:
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
-  "/api/research/topics/{topic_id}/ai-tasks/{task_id}/approve-engineering":
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/ai-tasks/{task_id}/approve-engineering:
     post:
       tags:
-      - research-topics
+        - research-topics
       summary: Approve Engineering
       operationId: approve_engineering_api_research_topics__topic_id__ai_tasks__task_id__approve_engineering_post
       parameters:
-      - name: topic_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Topic Id
-      - name: task_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Task Id
-      - name: idempotency-key
-        in: header
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 128
-          title: Idempotency-Key
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Task Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
       responses:
         '200':
           description: Successful Response
@@ -2626,8 +2668,1242 @@ paths:
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HTTPValidationError"
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/browser-session:
+    post:
+      tags:
+        - research-codex
+      summary: Session
+      operationId: session_api_research_browser_session_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrowserSessionOut'
+  /api/research/codex/status:
+    get:
+      tags:
+        - research-codex
+      summary: Status
+      operationId: status_api_research_codex_status_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeOut'
+  /api/research/codex/models:
+    get:
+      tags:
+        - research-codex
+      summary: Models
+      operationId: models_api_research_codex_models_get
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 100
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/codex/commands:
+    post:
+      tags:
+        - research-codex
+      summary: Command
+      operationId: command_api_research_codex_commands_post
+      parameters:
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommandInput'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/codex/commands/{command_id}:
+    get:
+      tags:
+        - research-codex
+      summary: Command Status
+      operationId: command_status_api_research_codex_commands__command_id__get
+      parameters:
+        - name: command_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Command Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/chat:
+    get:
+      tags:
+        - research-codex
+      summary: Chat
+      operationId: chat_api_research_topics__topic_id__chat_get
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatState'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/chat/configuration:
+    post:
+      tags:
+        - research-codex
+      summary: Configuration
+      operationId: configuration_api_research_topics__topic_id__chat_configuration_post
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigurationInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigurationOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/chat/messages:
+    post:
+      tags:
+        - research-codex
+      summary: Message
+      operationId: message_api_research_topics__topic_id__chat_messages_post
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessageInput'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+        - research-codex
+      summary: Messages
+      operationId: messages_api_research_topics__topic_id__chat_messages_get
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 20
+            minimum: 1
+            default: 10
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TurnPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/chat/control:
+    post:
+      tags:
+        - research-codex
+      summary: Control
+      operationId: control_api_research_topics__topic_id__chat_control_post
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/chat/plans/{plan_id}/approve:
+    post:
+      tags:
+        - research-codex
+      summary: Approve
+      operationId: approve_api_research_topics__topic_id__chat_plans__plan_id__approve_post
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: plan_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Plan Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanApprovedOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/chat/events:
+    get:
+      tags:
+        - research-codex
+      summary: Events
+      operationId: events_api_research_topics__topic_id__chat_events_get
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: After
+        - name: last-event-id
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: 'null'
+            title: Last-Event-Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/backtests/{run_id}/summary:
+    get:
+      tags: [Backtests]
+      summary: Get compact backtest summary
+      operationId: getBacktestSummary
+      x-implementation-status: implemented
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+      responses:
+        "200":
+          description: Exact metrics, persistence availability, progress, and latest snapshot
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BacktestSummary"}
+        "404": {$ref: "#/components/responses/NotFound"}
 
+  /api/backtests/{run_id}/equity:
+    get:
+      tags: [Backtests]
+      summary: Get a deterministic downsampled equity curve
+      operationId: getBacktestEquity
+      x-implementation-status: implemented
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+        - in: query
+          name: max_points
+          required: false
+          schema: {type: integer, minimum: 2, maximum: 5000, default: 1500}
+        - in: query
+          name: shape
+          required: false
+          description: Compact chart points omit positions and full metrics; snapshot preserves the legacy payload.
+          schema: {type: string, enum: [chart, snapshot], default: snapshot}
+      responses:
+        "200":
+          description: First/last preserving min/max bucket curve
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  oneOf:
+                    - {$ref: "#/components/schemas/BacktestEquityPoint"}
+                    - {$ref: "#/components/schemas/PortfolioSnapshotRecord"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /api/backtests/{run_id}/comparison-curves:
+    get:
+      tags: [Backtests]
+      summary: Get lightweight market comparison curves for the run's market
+      operationId: getBacktestComparisonCurves
+      x-implementation-status: implemented
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+        - in: query
+          name: max_points
+          required: false
+          schema: {type: integer, minimum: 2, maximum: 5000, default: 1500}
+      responses:
+        "200":
+          description: A-share runs return Shanghai Composite and Shenzhen Component curves; other runs return SPY and QQQ, with deterministic endpoint-preserving downsampling.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BacktestComparisonCurves"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /api/backtests/{run_id}/cancel:
+    post:
+      tags: [Backtests]
+      summary: Request cancellation of a queued or running backtest
+      operationId: cancelBacktest
+      x-implementation-status: implemented
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+      responses:
+        "202":
+          description: Cancellation accepted
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BacktestRun"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/research/topics/{topic_id}/project:
+    patch:
+      tags:
+        - research-topics
+      summary: Membership
+      operationId: membership_api_research_topics__topic_id__project_patch
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MembershipInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects:
+    get:
+      tags:
+        - research-projects
+      summary: Index
+      operationId: index_api_research_projects_get
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 100
+            minimum: 1
+            default: 20
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+            default: ''
+            title: Q
+        - name: archived
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+            title: Archived
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+        - research-projects
+      summary: Create
+      operationId: create_api_research_projects_post
+      parameters:
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectInput'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}:
+    get:
+      tags:
+        - research-projects
+      summary: Detail
+      operationId: detail_api_research_projects__project_id__get
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDetail'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+        - research-projects
+      summary: Update
+      operationId: update_api_research_projects__project_id__patch
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/evidence:
+    get:
+      tags:
+        - research-projects
+      summary: Evidence
+      operationId: evidence_api_research_projects__project_id__evidence_get
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 20
+            minimum: 1
+            default: 10
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectEvidencePage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/summaries:
+    get:
+      tags:
+        - research-projects
+      summary: Summaries
+      operationId: summaries_api_research_projects__project_id__summaries_get
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 20
+            minimum: 1
+            default: 10
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SummaryPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/summaries/current:
+    post:
+      tags:
+        - research-projects
+      summary: Select Summary
+      operationId: select_summary_api_research_projects__project_id__summaries_current_post
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SummarySelection'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SummaryOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/chat:
+    get:
+      tags:
+        - research-projects
+      summary: State
+      operationId: state_api_research_projects__project_id__chat_get
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatState'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/chat/configuration:
+    post:
+      tags:
+        - research-projects
+      summary: Configure
+      operationId: configure_api_research_projects__project_id__chat_configuration_post
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigurationInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigurationOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/chat/messages:
+    post:
+      tags:
+        - research-projects
+      summary: Message
+      operationId: message_api_research_projects__project_id__chat_messages_post
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessageInput'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+        - research-projects
+      summary: History
+      operationId: history_api_research_projects__project_id__chat_messages_get
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 20
+            minimum: 1
+            default: 10
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TurnPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/summarize:
+    post:
+      tags:
+        - research-projects
+      summary: Summarize
+      operationId: summarize_api_research_projects__project_id__summarize_post
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SummarizeInput'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/chat/control:
+    post:
+      tags:
+        - research-projects
+      summary: Control
+      operationId: control_api_research_projects__project_id__chat_control_post
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/chat/events:
+    get:
+      tags:
+        - research-projects
+      summary: Events
+      operationId: events_api_research_projects__project_id__chat_events_get
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: After
+        - name: last-event-id
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: 'null'
+            title: Last-Event-Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+            text/event-stream:
+              schema:
+                type: string
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/report/sections:
+    get:
+      tags:
+        - research
+      summary: Get Research Report Section
+      description: Read a saved report chapter or appendix, checking visibility on every page.
+      operationId: get_research_report_section_api_research_experiments__experiment_id__report_sections_get
+      parameters:
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
+        - name: source
+          in: query
+          required: false
+          schema:
+            enum:
+              - report
+              - spec
+              - manifest
+            type: string
+            default: report
+            title: Source
+        - name: path
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              type: string
+            maxItems: 30
+            default: []
+            title: Path
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 50
+            minimum: 1
+            default: 20
+            title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportSectionOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/experiments/{experiment_id}/workspace:
+    get:
+      tags:
+        - research
+      summary: Get Experiment Workspace
+      operationId: get_experiment_workspace_api_research_experiments__experiment_id__workspace_get
+      parameters:
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExperimentWorkspaceOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/tasks/{task_id}/analysis:
+    get:
+      tags:
+        - research-topics
+      summary: Task Analysis
+      operationId: task_analysis_api_research_topics__topic_id__tasks__task_id__analysis_get
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Topic Id
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Task Id
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 2000
+            minimum: 1
+            default: 2000
+            title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalysisPageOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
   parameters:
     IdempotencyKeyHeader:
@@ -2819,6 +4095,601 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
 
   schemas:
+    CurrentTurn:
+      properties:
+        id:
+          type: string
+          title: Id
+        status:
+          type: string
+          title: Status
+        error_code:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Error Code
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - status
+        - error_code
+      title: CurrentTurn
+    StrategyEvidencePage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DashboardStrategyEvidence'
+          type: array
+          title: Items
+      type: object
+      required:
+        - items
+      title: StrategyEvidencePage
+    ConclusionPreviewOut:
+      properties:
+        text:
+          type: string
+          maxLength: 240
+          title: Text
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      additionalProperties: false
+      type: object
+      required:
+        - text
+        - created_at
+      title: ConclusionPreviewOut
+    BacktestResearchContextOut:
+      properties:
+        topic_id:
+          title: Topic Id
+          type: string
+        topic_title:
+          title: Topic Title
+          type: string
+        plan_revision:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Plan Revision
+        experiment_id:
+          format: uuid
+          title: Experiment Id
+          type: string
+        experiment_name:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Experiment Name
+        round_ordinal:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Round Ordinal
+        candidate_id:
+          anyOf:
+            - format: uuid
+              type: string
+            - type: 'null'
+          title: Candidate Id
+        candidate_ordinal:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Candidate Ordinal
+        sample_kind:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Sample Kind
+        cost_scenario:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Cost Scenario
+      required:
+        - topic_id
+        - topic_title
+        - plan_revision
+        - experiment_id
+        - experiment_name
+        - round_ordinal
+        - candidate_id
+        - candidate_ordinal
+        - sample_kind
+        - cost_scenario
+      title: BacktestResearchContextOut
+      type: object
+    BrowserSessionOut:
+      properties:
+        csrf_token:
+          type: string
+          title: Csrf Token
+      additionalProperties: false
+      type: object
+      required:
+        - csrf_token
+      title: BrowserSessionOut
+    RuntimeOut:
+      properties:
+        available:
+          type: boolean
+          title: Available
+        authenticated:
+          type: boolean
+          title: Authenticated
+          default: false
+        account:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: 'null'
+          title: Account
+        models:
+          items:
+            $ref: '#/components/schemas/ModelEntry'
+          type: array
+          title: Models
+        rate_limits:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: 'null'
+          title: Rate Limits
+        last_error:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Last Error
+      additionalProperties: false
+      type: object
+      required:
+        - available
+      title: RuntimeOut
+    ModelPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ModelEntry'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        offset:
+          type: integer
+          title: Offset
+        limit:
+          type: integer
+          title: Limit
+      additionalProperties: false
+      type: object
+      required:
+        - items
+        - total
+        - offset
+        - limit
+      title: ModelPage
+    CommandInput:
+      properties:
+        action:
+          type: string
+          enum:
+            - login
+            - logout
+            - refresh
+          title: Action
+      additionalProperties: false
+      type: object
+      required:
+        - action
+      title: CommandInput
+    Accepted:
+      properties:
+        id:
+          type: string
+          title: Id
+        status:
+          type: string
+          title: Status
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - status
+      title: Accepted
+    CommandOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        status:
+          type: string
+          title: Status
+        result:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: 'null'
+          title: Result
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - status
+      title: CommandOut
+    ChatState:
+      properties:
+        current_turn:
+          anyOf:
+            - $ref: '#/components/schemas/CurrentTurn'
+            - type: 'null'
+        connected:
+          type: boolean
+          title: Connected
+        driver:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Driver
+        paused:
+          type: boolean
+          title: Paused
+        block_reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Block Reason
+        config:
+          anyOf:
+            - $ref: '#/components/schemas/ConfigurationOut'
+            - type: 'null'
+        approved_config:
+          anyOf:
+            - $ref: '#/components/schemas/ConfigurationOut'
+            - type: 'null'
+        approved_plan_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Approved Plan Id
+        auto_turns_used:
+          type: integer
+          title: Auto Turns Used
+        manual_turns_used:
+          type: integer
+          title: Manual Turns Used
+        default_max_auto_turns:
+          type: integer
+          title: Default Max Auto Turns
+      additionalProperties: false
+      type: object
+      required:
+        - current_turn
+        - connected
+        - driver
+        - paused
+        - block_reason
+        - config
+        - approved_config
+        - approved_plan_id
+        - auto_turns_used
+        - manual_turns_used
+        - default_max_auto_turns
+      title: ChatState
+    ConfigurationInput:
+      properties:
+        model:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Model
+        effort:
+          type: string
+          maxLength: 24
+          minLength: 1
+          title: Effort
+        max_auto_turns:
+          type: integer
+          maximum: 100
+          minimum: 1
+          title: Max Auto Turns
+          default: 5
+        timeout_seconds:
+          type: integer
+          maximum: 3600
+          minimum: 60
+          title: Timeout Seconds
+          default: 900
+      additionalProperties: false
+      type: object
+      required:
+        - model
+        - effort
+      title: ConfigurationInput
+    ConfigurationOut:
+      properties:
+        model:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Model
+        effort:
+          type: string
+          maxLength: 24
+          minLength: 1
+          title: Effort
+        max_auto_turns:
+          type: integer
+          maximum: 100
+          minimum: 1
+          title: Max Auto Turns
+          default: 5
+        timeout_seconds:
+          type: integer
+          maximum: 3600
+          minimum: 60
+          title: Timeout Seconds
+          default: 900
+        id:
+          type: string
+          title: Id
+        conversation_id:
+          type: string
+          title: Conversation Id
+        revision:
+          type: integer
+          title: Revision
+        created_at:
+          type: string
+          title: Created At
+      additionalProperties: false
+      type: object
+      required:
+        - model
+        - effort
+        - id
+        - conversation_id
+        - revision
+        - created_at
+      title: ConfigurationOut
+    MessageInput:
+      properties:
+        text:
+          type: string
+          maxLength: 12000
+          minLength: 1
+          title: Text
+        config_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Config Id
+      additionalProperties: false
+      type: object
+      required:
+        - text
+        - config_id
+      title: MessageInput
+    TurnPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/TurnOut'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        offset:
+          type: integer
+          title: Offset
+        limit:
+          type: integer
+          title: Limit
+      additionalProperties: false
+      type: object
+      required:
+        - items
+        - total
+        - offset
+        - limit
+      title: TurnPage
+    ControlInput:
+      properties:
+        action:
+          type: string
+          enum:
+            - pause
+            - resume
+            - stop
+            - external
+            - platform
+          title: Action
+        config_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Config Id
+      additionalProperties: false
+      type: object
+      required:
+        - action
+      title: ControlInput
+    ApprovalInput:
+      properties:
+        config_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Config Id
+      additionalProperties: false
+      type: object
+      required:
+        - config_id
+      title: ApprovalInput
+    ModelEntry:
+      properties:
+        id:
+          type: string
+          title: Id
+        model:
+          type: string
+          title: Model
+        displayName:
+          type: string
+          title: Displayname
+        isDefault:
+          type: boolean
+          title: Isdefault
+        defaultReasoningEffort:
+          type: string
+          title: Defaultreasoningeffort
+        supportedReasoningEfforts:
+          items:
+            $ref: '#/components/schemas/ModelEffort'
+          type: array
+          title: Supportedreasoningefforts
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - model
+        - displayName
+        - isDefault
+        - defaultReasoningEffort
+        - supportedReasoningEfforts
+      title: ModelEntry
+    TurnOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        conversation_id:
+          type: string
+          title: Conversation Id
+        config_id:
+          type: string
+          title: Config Id
+        plan_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Plan Id
+        ai_task_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Ai Task Id
+        task_version:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Task Version
+        generation:
+          type: integer
+          title: Generation
+        kind:
+          type: string
+          title: Kind
+        status:
+          type: string
+          title: Status
+        user_text:
+          type: string
+          title: User Text
+        assistant_text:
+          type: string
+          title: Assistant Text
+        remote_turn_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Remote Turn Id
+        effective_model:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Effective Model
+        effective_effort:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Effective Effort
+        usage:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: 'null'
+          title: Usage
+        error_code:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Error Code
+        interrupt_requested:
+          type: boolean
+          title: Interrupt Requested
+        lease_until:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Lease Until
+        created_at:
+          type: string
+          title: Created At
+        started_at:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Started At
+        completed_at:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Completed At
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - conversation_id
+        - config_id
+        - plan_id
+        - ai_task_id
+        - task_version
+        - generation
+        - kind
+        - status
+        - user_text
+        - assistant_text
+        - remote_turn_id
+        - effective_model
+        - effective_effort
+        - usage
+        - error_code
+        - interrupt_requested
+        - lease_until
+        - created_at
+        - started_at
+        - completed_at
+      title: TurnOut
+    ModelEffort:
+      properties:
+        reasoningEffort:
+          type: string
+          title: Reasoningeffort
+        description:
+          type: string
+          title: Description
+      additionalProperties: false
+      type: object
+      required:
+        - reasoningEffort
+        - description
+      title: ModelEffort
     ExperimentOut:
       properties:
         id:
@@ -2827,9 +4698,9 @@ components:
           title: Id
         parentExperimentId:
           anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+            - type: string
+              format: uuid
+            - type: 'null'
           title: Parentexperimentid
         studyKind:
           type: string
@@ -2857,55 +4728,56 @@ components:
           additionalProperties: true
           type: object
           title: Report
+          description: Execution summary only. Read full saved evidence via /report/sections or the /report export.
         errorCode:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Errorcode
         errorMessage:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Errormessage
         startedAt:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Startedat
         finishedAt:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Finishedat
         createdAt:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Createdat
         updatedAt:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Updatedat
       type: object
       required:
-      - id
-      - researchTopicId
-      - status
-      - spec
-      - runManifest
-      - progress
-      - report
+        - id
+        - researchTopicId
+        - status
+        - spec
+        - runManifest
+        - progress
+        - report
       title: ExperimentOut
     HTTPValidationError:
       properties:
         detail:
           items:
-            "$ref": "#/components/schemas/ValidationError"
+            $ref: '#/components/schemas/ValidationError'
           type: array
           title: Detail
       type: object
@@ -2996,21 +4868,21 @@ components:
           title: Costconfig
         backtestRunId:
           anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+            - type: string
+              format: uuid
+            - type: 'null'
           title: Backtestrunid
         backtestDeletedAt:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Backtestdeletedat
         candidateId:
           anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+            - type: string
+              format: uuid
+            - type: 'null'
           title: Candidateid
         metrics:
           additionalProperties: true
@@ -3021,35 +4893,35 @@ components:
           title: Attempt
         errorCode:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Errorcode
         errorMessage:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Errormessage
         cancelRequestedAt:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Cancelrequestedat
       type: object
       required:
-      - id
-      - trialKey
-      - ordinal
-      - status
-      - sampleKind
-      - costScenario
-      - params
-      - paramsHash
-      - windowStart
-      - windowEnd
-      - costConfig
-      - metrics
-      - attempt
+        - id
+        - trialKey
+        - ordinal
+        - status
+        - sampleKind
+        - costScenario
+        - params
+        - paramsHash
+        - windowStart
+        - windowEnd
+        - costConfig
+        - metrics
+        - attempt
       title: TrialOut
     ExperimentRoundOut:
       properties:
@@ -3083,25 +4955,25 @@ components:
           title: Resultsummary
         startedAt:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Startedat
         finishedAt:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Finishedat
       type: object
       required:
-      - id
-      - experimentId
-      - ordinal
-      - status
-      - proposal
-      - validationIssues
-      - resultSummary
+        - id
+        - experimentId
+        - ordinal
+        - status
+        - proposal
+        - validationIssues
+        - resultSummary
       title: ExperimentRoundOut
     ExperimentCandidateOut:
       properties:
@@ -3133,8 +5005,8 @@ components:
           title: Paramshash
         rationale:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Rationale
         aggregateMetrics:
           additionalProperties: true
@@ -3142,25 +5014,25 @@ components:
           title: Aggregatemetrics
         paretoRank:
           anyOf:
-          - type: integer
-          - type: 'null'
+            - type: integer
+            - type: 'null'
           title: Paretorank
         promotedStrategyId:
           anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+            - type: string
+              format: uuid
+            - type: 'null'
           title: Promotedstrategyid
       type: object
       required:
-      - id
-      - experimentId
-      - roundId
-      - ordinal
-      - overrides
-      - params
-      - paramsHash
-      - aggregateMetrics
+        - id
+        - experimentId
+        - roundId
+        - ordinal
+        - overrides
+        - params
+        - paramsHash
+        - aggregateMetrics
       title: ExperimentCandidateOut
     BacktestDeleteOut:
       properties:
@@ -3174,13 +5046,13 @@ components:
           default: true
       type: object
       required:
-      - run_id
+        - run_id
       title: BacktestDeleteOut
     WorkspacePageOut:
       properties:
         items:
           items:
-            "$ref": "#/components/schemas/WorkspaceTopicOut"
+            $ref: '#/components/schemas/WorkspaceTopicOut'
           type: array
           title: Items
         total:
@@ -3194,22 +5066,28 @@ components:
           title: Offset
         owner_topic:
           anyOf:
-          - additionalProperties:
-              type: string
-            type: object
-          - type: 'null'
+            - additionalProperties:
+                type: string
+              type: object
+            - type: 'null'
           title: Owner Topic
       additionalProperties: false
       type: object
       required:
-      - items
-      - total
-      - limit
-      - offset
-      - owner_topic
+        - items
+        - total
+        - limit
+        - offset
+        - owner_topic
       title: WorkspacePageOut
     TopicCreate:
       properties:
+        project_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Project Id
         question:
           type: string
           maxLength: 4000
@@ -3217,32 +5095,41 @@ components:
           title: Question
         title:
           anyOf:
-          - type: string
-            maxLength: 160
-            minLength: 1
-          - type: 'null'
+            - type: string
+              maxLength: 160
+              minLength: 1
+            - type: 'null'
           title: Title
         source_type:
           anyOf:
-          - type: string
-            enum:
-            - strategy
-            - backtest
-          - type: 'null'
+            - type: string
+              enum:
+                - strategy
+                - backtest
+            - type: 'null'
           title: Source Type
         source_id:
           anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+            - type: string
+              format: uuid
+            - type: 'null'
           title: Source Id
       additionalProperties: false
       type: object
       required:
-      - question
+        - question
       title: TopicCreate
     TopicOut:
       properties:
+        project_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Project Id
+        creation_context:
+          additionalProperties: true
+          type: object
+          title: Creation Context
         id:
           type: string
           title: Id
@@ -3254,16 +5141,16 @@ components:
           title: Question
         hypothesis:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Hypothesis
         status:
           type: string
           title: Status
         current_plan_id:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Current Plan Id
         source:
           additionalProperties: true
@@ -3279,36 +5166,38 @@ components:
           title: Updated At
         closed_at:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Closed At
       additionalProperties: false
       type: object
       required:
-      - id
-      - title
-      - question
-      - hypothesis
-      - status
-      - current_plan_id
-      - source
-      - created_at
-      - updated_at
-      - closed_at
+        - project_id
+        - creation_context
+        - id
+        - title
+        - question
+        - hypothesis
+        - status
+        - current_plan_id
+        - source
+        - created_at
+        - updated_at
+        - closed_at
       title: TopicOut
     WorkspaceDetailOut:
       properties:
         topic:
-          "$ref": "#/components/schemas/TopicOut"
+          $ref: '#/components/schemas/TopicOut'
         source:
           additionalProperties: true
           type: object
           title: Source
         plan:
           anyOf:
-          - "$ref": "#/components/schemas/src__research__schemas__PlanOut"
-          - type: 'null'
+            - $ref: '#/components/schemas/src__research__schemas__PlanOut'
+            - type: 'null'
         steps:
           items:
             additionalProperties: true
@@ -3335,36 +5224,47 @@ components:
           title: Experiments
         evidence:
           items:
-            "$ref": "#/components/schemas/WorkspaceEvidenceOut"
+            $ref: '#/components/schemas/WorkspaceEvidenceOut'
           type: array
           title: Evidence
         conclusion:
           anyOf:
-          - additionalProperties: true
-            type: object
-          - type: 'null'
+            - additionalProperties: true
+              type: object
+            - type: 'null'
           title: Conclusion
+        latest_analysis:
+          anyOf:
+            - $ref: '#/components/schemas/AnalysisPageOut'
+            - type: 'null'
+        conclusion_unavailable_reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Conclusion Unavailable Reason
         summary:
-          "$ref": "#/components/schemas/WorkspaceSummaryOut"
+          $ref: '#/components/schemas/WorkspaceSummaryOut'
         events:
           items:
-            "$ref": "#/components/schemas/WorkspaceEventOut"
+            $ref: '#/components/schemas/WorkspaceEventOut'
           type: array
           title: Events
       additionalProperties: false
       type: object
       required:
-      - topic
-      - source
-      - plan
-      - steps
-      - ai_tasks
-      - activity
-      - experiments
-      - evidence
-      - conclusion
-      - summary
-      - events
+        - topic
+        - source
+        - plan
+        - steps
+        - ai_tasks
+        - activity
+        - experiments
+        - evidence
+        - conclusion
+        - latest_analysis
+        - conclusion_unavailable_reason
+        - summary
+        - events
       title: WorkspaceDetailOut
     PlanDraft-Input:
       properties:
@@ -3381,21 +5281,21 @@ components:
         strategy_type:
           type: string
           enum:
-          - trend
-          - mean_reversion
-          - momentum_breakout
-          - island_reversal
-          - double_bottom
-          - head_shoulders_bottom
-          - rounded_bottom
-          - v_reversal
-          - support_resistance
+            - trend
+            - mean_reversion
+            - momentum_breakout
+            - island_reversal
+            - double_bottom
+            - head_shoulders_bottom
+            - rounded_bottom
+            - v_reversal
+            - support_resistance
           title: Strategy Type
         strategy_id:
           anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+            - type: string
+              format: uuid
+            - type: 'null'
           title: Strategy Id
         strategy_overrides:
           additionalProperties: true
@@ -3404,42 +5304,42 @@ components:
           title: Strategy Overrides
         basket_id:
           anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+            - type: string
+              format: uuid
+            - type: 'null'
           title: Basket Id
         universe_policy:
           anyOf:
-          - "$ref": "#/components/schemas/PointInTimeUniversePolicy"
-          - type: 'null'
+            - $ref: '#/components/schemas/PointInTimeUniversePolicy'
+            - type: 'null'
         in_sample:
-          "$ref": "#/components/schemas/DateWindow"
+          $ref: '#/components/schemas/DateWindow'
         out_of_sample:
-          "$ref": "#/components/schemas/DateWindow"
+          $ref: '#/components/schemas/DateWindow'
         cost_scenarios:
           items:
-            "$ref": "#/components/schemas/CostScenario"
+            $ref: '#/components/schemas/CostScenario'
           type: array
           maxItems: 5
           minItems: 2
           title: Cost Scenarios
         initial_cash:
           type: number
-          exclusiveMinimum: 0.0
+          exclusiveMinimum: 0
           title: Initial Cash
           default: 100000
         benchmark_symbol:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Benchmark Symbol
         search_policy:
-          "$ref": "#/components/schemas/AdaptiveSearchPolicy"
+          $ref: '#/components/schemas/AdaptiveSearchPolicy'
         stop_policy:
-          "$ref": "#/components/schemas/ExperimentStopPolicy"
+          $ref: '#/components/schemas/ExperimentStopPolicy'
         initial_candidates:
           items:
-            "$ref": "#/components/schemas/AdaptiveCandidateProposal"
+            $ref: '#/components/schemas/AdaptiveCandidateProposal'
           type: array
           maxItems: 5
           minItems: 1
@@ -3448,9 +5348,10 @@ components:
           additionalProperties:
             items:
               anyOf:
-              - type: number
-              - type: boolean
-              - type: string
+                - type: integer
+                - type: number
+                - type: boolean
+                - type: string
             type: array
           type: object
           maxProperties: 30
@@ -3458,20 +5359,20 @@ components:
           title: Parameter Space
         sealed_holdout:
           anyOf:
-          - "$ref": "#/components/schemas/DateWindow"
-          - type: 'null'
+            - $ref: '#/components/schemas/DateWindow'
+            - type: 'null'
       additionalProperties: false
       type: object
       required:
-      - name
-      - hypothesis
-      - strategy_type
-      - in_sample
-      - out_of_sample
-      - cost_scenarios
-      - search_policy
-      - initial_candidates
-      - parameter_space
+        - name
+        - hypothesis
+        - strategy_type
+        - in_sample
+        - out_of_sample
+        - cost_scenarios
+        - search_policy
+        - initial_candidates
+        - parameter_space
       title: PlanDraft
     PlanValidationOut:
       properties:
@@ -3490,10 +5391,10 @@ components:
       additionalProperties: false
       type: object
       required:
-      - valid
-      - initial_trial_count
-      - discovery_budget
-      - holdout_reserved
+        - valid
+        - initial_trial_count
+        - discovery_budget
+        - holdout_reserved
       title: PlanValidationOut
     PlanSavedOut:
       properties:
@@ -3509,21 +5410,21 @@ components:
       additionalProperties: false
       type: object
       required:
-      - plan_id
-      - revision
-      - status
+        - plan_id
+        - revision
+        - status
       title: PlanSavedOut
     PlanHistoryOut:
       properties:
         items:
           items:
-            "$ref": "#/components/schemas/src__research__schemas__PlanOut"
+            $ref: '#/components/schemas/src__research__schemas__PlanOut'
           type: array
           title: Items
         previous_approved:
           anyOf:
-          - "$ref": "#/components/schemas/src__research__schemas__PlanOut"
-          - type: 'null'
+            - $ref: '#/components/schemas/src__research__schemas__PlanOut'
+            - type: 'null'
         total:
           type: integer
           title: Total
@@ -3536,11 +5437,11 @@ components:
       additionalProperties: false
       type: object
       required:
-      - items
-      - previous_approved
-      - total
-      - limit
-      - offset
+        - items
+        - previous_approved
+        - total
+        - limit
+        - offset
       title: PlanHistoryOut
     PlanApprovedOut:
       properties:
@@ -3553,18 +5454,18 @@ components:
       additionalProperties: false
       type: object
       required:
-      - plan_id
-      - status
+        - plan_id
+        - status
       title: PlanApprovedOut
     CancelRequest:
       properties:
         target_type:
           type: string
           enum:
-          - topic
-          - step
-          - experiment
-          - backtest
+            - topic
+            - step
+            - experiment
+            - backtest
           title: Target Type
           default: topic
         target_id:
@@ -3574,21 +5475,21 @@ components:
       additionalProperties: false
       type: object
       required:
-      - target_id
+        - target_id
       title: CancelRequest
     AIResult:
       properties:
         version:
           type: integer
-          minimum: 1.0
+          minimum: 1
           title: Version
         outcome:
           type: string
           enum:
-          - continue
-          - conclude
-          - blocked
-          - engineering
+            - continue
+            - conclude
+            - blocked
+            - engineering
           title: Outcome
         analysis:
           type: string
@@ -3597,7 +5498,7 @@ components:
           title: Analysis
         candidates:
           items:
-            "$ref": "#/components/schemas/AdaptiveCandidateProposal"
+            $ref: '#/components/schemas/AdaptiveCandidateProposal'
           type: array
           maxItems: 5
           title: Candidates
@@ -3609,26 +5510,26 @@ components:
           title: Evidence Refs
         error_code:
           anyOf:
-          - type: string
-            enum:
-            - codex_unavailable
-            - codex_auth_required
-          - type: 'null'
+            - type: string
+              enum:
+                - codex_unavailable
+                - codex_auth_required
+            - type: 'null'
           title: Error Code
       additionalProperties: false
       type: object
       required:
-      - version
-      - outcome
-      - analysis
+        - version
+        - outcome
+        - analysis
       title: AIResult
     ValidationError:
       properties:
         loc:
           items:
             anyOf:
-            - type: string
-            - type: integer
+              - type: string
+              - type: integer
           type: array
           title: Location
         msg:
@@ -3639,12 +5540,21 @@ components:
           title: Error Type
       type: object
       required:
-      - loc
-      - msg
-      - type
+        - loc
+        - msg
+        - type
       title: ValidationError
     WorkspaceTopicOut:
       properties:
+        project_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Project Id
+        creation_context:
+          additionalProperties: true
+          type: object
+          title: Creation Context
         id:
           type: string
           title: Id
@@ -3656,16 +5566,16 @@ components:
           title: Question
         hypothesis:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Hypothesis
         status:
           type: string
           title: Status
         current_plan_id:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Current Plan Id
         source:
           additionalProperties: true
@@ -3681,26 +5591,33 @@ components:
           title: Updated At
         closed_at:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Closed At
         summary:
-          "$ref": "#/components/schemas/WorkspaceSummaryOut"
+          $ref: '#/components/schemas/WorkspaceSummaryOut'
+        conclusion_preview:
+          anyOf:
+            - $ref: '#/components/schemas/ConclusionPreviewOut'
+            - type: 'null'
       additionalProperties: false
       type: object
       required:
-      - id
-      - title
-      - question
-      - hypothesis
-      - status
-      - current_plan_id
-      - source
-      - created_at
-      - updated_at
-      - closed_at
-      - summary
+        - project_id
+        - creation_context
+        - id
+        - title
+        - question
+        - hypothesis
+        - status
+        - current_plan_id
+        - source
+        - created_at
+        - updated_at
+        - closed_at
+        - summary
+        - conclusion_preview
       title: WorkspaceTopicOut
     src__research__schemas__PlanOut:
       properties:
@@ -3714,16 +5631,16 @@ components:
           type: integer
           title: Revision
         spec:
-          "$ref": "#/components/schemas/PlanDraft-Output"
+          $ref: '#/components/schemas/PlanDraft-Output'
         snapshot:
           additionalProperties: true
           type: object
           title: Snapshot
         approved_at:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Approved At
         created_at:
           type: string
@@ -3732,13 +5649,13 @@ components:
       additionalProperties: false
       type: object
       required:
-      - id
-      - topic_id
-      - revision
-      - spec
-      - snapshot
-      - approved_at
-      - created_at
+        - id
+        - topic_id
+        - revision
+        - spec
+        - snapshot
+        - approved_at
+        - created_at
       title: PlanOut
     WorkspaceEvidenceOut:
       properties:
@@ -3748,9 +5665,9 @@ components:
         kind:
           type: string
           enum:
-          - experiment
-          - backtest
-          - strategy
+            - experiment
+            - backtest
+            - strategy
           title: Kind
         id:
           type: string
@@ -3766,68 +5683,68 @@ components:
           title: Status
         start_date:
           anyOf:
-          - type: string
-            format: date
-          - type: 'null'
+            - type: string
+              format: date
+            - type: 'null'
           title: Start Date
         end_date:
           anyOf:
-          - type: string
-            format: date
-          - type: 'null'
+            - type: string
+              format: date
+            - type: 'null'
           title: End Date
         sample_size:
           anyOf:
-          - type: integer
-          - type: 'null'
+            - type: integer
+            - type: 'null'
           title: Sample Size
         metrics:
           additionalProperties:
             anyOf:
-            - type: number
-            - type: 'null'
+              - type: number
+              - type: 'null'
           type: object
           title: Metrics
       additionalProperties: false
       type: object
       required:
-      - uri
-      - kind
-      - id
-      - available
-      - name
-      - status
-      - start_date
-      - end_date
-      - sample_size
-      - metrics
+        - uri
+        - kind
+        - id
+        - available
+        - name
+        - status
+        - start_date
+        - end_date
+        - sample_size
+        - metrics
       title: WorkspaceEvidenceOut
     WorkspaceSummaryOut:
       properties:
         next_action:
           type: string
           enum:
-          - copy_planning
-          - review_plan
-          - view_experiment
-          - copy_analysis
-          - view_evidence
-          - resolve_blocker
-          - review_engineering
-          - request_revision
+            - copy_planning
+            - review_plan
+            - view_experiment
+            - copy_analysis
+            - view_evidence
+            - resolve_blocker
+            - review_engineering
+            - request_revision
           title: Next Action
         phase:
           type: string
           enum:
-          - planning
-          - approval
-          - experiment
-          - analysis
-          - completed
-          - cancelled
-          - blocked
-          - engineering
-          - revision
+            - planning
+            - approval
+            - experiment
+            - analysis
+            - completed
+            - cancelled
+            - blocked
+            - engineering
+            - revision
           title: Phase
         source:
           additionalProperties: true
@@ -3835,48 +5752,65 @@ components:
           title: Source
         plan_revision:
           anyOf:
-          - type: integer
-          - type: 'null'
+            - type: integer
+            - type: 'null'
           title: Plan Revision
         step_id:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Step Id
         experiment_id:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Experiment Id
         current_round:
           type: integer
           title: Current Round
         task:
           anyOf:
-          - additionalProperties: true
-            type: object
-          - type: 'null'
+            - additionalProperties: true
+              type: object
+            - type: 'null'
           title: Task
         block_reason:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Block Reason
         budget:
-          "$ref": "#/components/schemas/ResearchBudgetOut"
+          $ref: '#/components/schemas/ResearchBudgetOut'
+        round_progress:
+          anyOf:
+            - $ref: '#/components/schemas/RoundProgressOut'
+            - type: 'null'
+        ai_state:
+          type: string
+          title: Ai State
+        needs_attention:
+          type: boolean
+          title: Needs Attention
+        progressing:
+          type: boolean
+          title: Progressing
       additionalProperties: false
       type: object
       required:
-      - next_action
-      - phase
-      - source
-      - plan_revision
-      - step_id
-      - experiment_id
-      - current_round
-      - task
-      - block_reason
-      - budget
+        - next_action
+        - phase
+        - source
+        - plan_revision
+        - step_id
+        - experiment_id
+        - current_round
+        - task
+        - block_reason
+        - budget
+        - round_progress
+        - ai_state
+        - needs_attention
+        - progressing
       title: WorkspaceSummaryOut
     WorkspaceEventOut:
       properties:
@@ -3886,14 +5820,14 @@ components:
         kind:
           type: string
           enum:
-          - plan_saved
-          - plan_approved
-          - round_finished
-          - planning
-          - waiting_analysis
-          - ai_result
-          - completed
-          - cancelled
+            - plan_saved
+            - plan_approved
+            - round_finished
+            - planning
+            - waiting_analysis
+            - ai_result
+            - completed
+            - cancelled
           title: Kind
         at:
           type: string
@@ -3901,25 +5835,25 @@ components:
           title: At
         revision:
           anyOf:
-          - type: integer
-          - type: 'null'
+            - type: integer
+            - type: 'null'
           title: Revision
         round:
           anyOf:
-          - type: integer
-          - type: 'null'
+            - type: integer
+            - type: 'null'
           title: Round
         status:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Status
       additionalProperties: false
       type: object
       required:
-      - id
-      - kind
-      - at
+        - id
+        - kind
+        - at
       title: WorkspaceEventOut
     PointInTimeUniversePolicy:
       properties:
@@ -3940,18 +5874,18 @@ components:
           title: Exchanges
         minUnadjustedClose:
           type: number
-          exclusiveMinimum: 0.0
+          exclusiveMinimum: 0
           title: Minunadjustedclose
-          default: 5.0
+          default: 5
         minDollarVolume20:
           type: number
-          exclusiveMinimum: 0.0
+          exclusiveMinimum: 0
           title: Mindollarvolume20
-          default: 10000000.0
+          default: 10000000
         minHistorySessions:
           type: integer
-          maximum: 252.0
-          minimum: 20.0
+          maximum: 252
+          minimum: 20
           title: Minhistorysessions
           default: 200
         membershipAsOf:
@@ -3986,8 +5920,8 @@ components:
       additionalProperties: false
       type: object
       required:
-      - startDate
-      - endDate
+        - startDate
+        - endDate
       title: DateWindow
     CostScenario:
       properties:
@@ -3998,41 +5932,41 @@ components:
           title: Name
         commissionBps:
           type: number
-          minimum: 0.0
+          minimum: 0
           title: Commissionbps
           default: 0
         commissionMin:
           type: number
-          minimum: 0.0
+          minimum: 0
           title: Commissionmin
           default: 0
         slippageBps:
           type: number
-          minimum: 0.0
+          minimum: 0
           title: Slippagebps
           default: 0
       additionalProperties: false
       type: object
       required:
-      - name
+        - name
       title: CostScenario
     AdaptiveSearchPolicy:
       properties:
         maxRounds:
           type: integer
-          maximum: 5.0
-          minimum: 1.0
+          maximum: 5
+          minimum: 1
           title: Maxrounds
           default: 3
         maxTrials:
           type: integer
-          maximum: 100.0
-          minimum: 4.0
+          maximum: 100
+          minimum: 4
           title: Maxtrials
           default: 48
         objectives:
           items:
-            "$ref": "#/components/schemas/ParetoObjective"
+            $ref: '#/components/schemas/ParetoObjective'
           type: array
           maxItems: 4
           minItems: 2
@@ -4040,21 +5974,21 @@ components:
       additionalProperties: false
       type: object
       required:
-      - objectives
+        - objectives
       title: AdaptiveSearchPolicy
     ExperimentStopPolicy:
       properties:
         maxDurationSeconds:
           anyOf:
-          - type: integer
-            maximum: 604800.0
-            minimum: 60.0
-          - type: 'null'
+            - type: integer
+              maximum: 604800
+              minimum: 60
+            - type: 'null'
           title: Maxdurationseconds
         targetMetric:
           anyOf:
-          - "$ref": "#/components/schemas/TargetMetricCondition"
-          - type: 'null'
+            - $ref: '#/components/schemas/TargetMetricCondition'
+            - type: 'null'
       additionalProperties: false
       type: object
       title: ExperimentStopPolicy
@@ -4074,7 +6008,7 @@ components:
       additionalProperties: false
       type: object
       required:
-      - overrides
+        - overrides
       title: AdaptiveCandidateProposal
     PlanDraft-Output:
       properties:
@@ -4091,21 +6025,21 @@ components:
         strategy_type:
           type: string
           enum:
-          - trend
-          - mean_reversion
-          - momentum_breakout
-          - island_reversal
-          - double_bottom
-          - head_shoulders_bottom
-          - rounded_bottom
-          - v_reversal
-          - support_resistance
+            - trend
+            - mean_reversion
+            - momentum_breakout
+            - island_reversal
+            - double_bottom
+            - head_shoulders_bottom
+            - rounded_bottom
+            - v_reversal
+            - support_resistance
           title: Strategy Type
         strategy_id:
           anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+            - type: string
+              format: uuid
+            - type: 'null'
           title: Strategy Id
         strategy_overrides:
           additionalProperties: true
@@ -4114,42 +6048,42 @@ components:
           title: Strategy Overrides
         basket_id:
           anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+            - type: string
+              format: uuid
+            - type: 'null'
           title: Basket Id
         universe_policy:
           anyOf:
-          - "$ref": "#/components/schemas/PointInTimeUniversePolicy"
-          - type: 'null'
+            - $ref: '#/components/schemas/PointInTimeUniversePolicy'
+            - type: 'null'
         in_sample:
-          "$ref": "#/components/schemas/DateWindow"
+          $ref: '#/components/schemas/DateWindow'
         out_of_sample:
-          "$ref": "#/components/schemas/DateWindow"
+          $ref: '#/components/schemas/DateWindow'
         cost_scenarios:
           items:
-            "$ref": "#/components/schemas/CostScenario"
+            $ref: '#/components/schemas/CostScenario'
           type: array
           maxItems: 5
           minItems: 2
           title: Cost Scenarios
         initial_cash:
           type: number
-          exclusiveMinimum: 0.0
+          exclusiveMinimum: 0
           title: Initial Cash
           default: 100000
         benchmark_symbol:
           anyOf:
-          - type: string
-          - type: 'null'
+            - type: string
+            - type: 'null'
           title: Benchmark Symbol
         search_policy:
-          "$ref": "#/components/schemas/AdaptiveSearchPolicy"
+          $ref: '#/components/schemas/AdaptiveSearchPolicy'
         stop_policy:
-          "$ref": "#/components/schemas/ExperimentStopPolicy"
+          $ref: '#/components/schemas/ExperimentStopPolicy'
         initial_candidates:
           items:
-            "$ref": "#/components/schemas/AdaptiveCandidateProposal"
+            $ref: '#/components/schemas/AdaptiveCandidateProposal'
           type: array
           maxItems: 5
           minItems: 1
@@ -4158,9 +6092,10 @@ components:
           additionalProperties:
             items:
               anyOf:
-              - type: number
-              - type: boolean
-              - type: string
+                - type: integer
+                - type: number
+                - type: boolean
+                - type: string
             type: array
           type: object
           maxProperties: 30
@@ -4168,20 +6103,20 @@ components:
           title: Parameter Space
         sealed_holdout:
           anyOf:
-          - "$ref": "#/components/schemas/DateWindow"
-          - type: 'null'
+            - $ref: '#/components/schemas/DateWindow'
+            - type: 'null'
       additionalProperties: false
       type: object
       required:
-      - name
-      - hypothesis
-      - strategy_type
-      - in_sample
-      - out_of_sample
-      - cost_scenarios
-      - search_policy
-      - initial_candidates
-      - parameter_space
+        - name
+        - hypothesis
+        - strategy_type
+        - in_sample
+        - out_of_sample
+        - cost_scenarios
+        - search_policy
+        - initial_candidates
+        - parameter_space
       title: PlanDraft
     ResearchBudgetOut:
       properties:
@@ -4208,9 +6143,9 @@ components:
           title: Remaining
         deadline:
           anyOf:
-          - type: string
-            format: date-time
-          - type: 'null'
+            - type: string
+              format: date-time
+            - type: 'null'
           title: Deadline
         expired:
           type: boolean
@@ -4221,60 +6156,60 @@ components:
       additionalProperties: false
       type: object
       required:
-      - limit
-      - allocated
-      - completed
-      - failed
-      - cancelled
-      - holdout_reserved
-      - remaining
-      - deadline
-      - expired
-      - approved
+        - limit
+        - allocated
+        - completed
+        - failed
+        - cancelled
+        - holdout_reserved
+        - remaining
+        - deadline
+        - expired
+        - approved
       title: ResearchBudgetOut
     ParetoObjective:
       properties:
         metric:
           type: string
           enum:
-          - oos_total_return
-          - oos_annualized_return
-          - oos_sharpe
-          - oos_sortino
-          - oos_excess_return
-          - oos_max_drawdown
-          - oos_turnover
-          - pnl_concentration
-          - cost_decay
-          - is_oos_abs_gap
+            - oos_total_return
+            - oos_annualized_return
+            - oos_sharpe
+            - oos_sortino
+            - oos_excess_return
+            - oos_max_drawdown
+            - oos_turnover
+            - pnl_concentration
+            - cost_decay
+            - is_oos_abs_gap
           title: Metric
         direction:
           type: string
           enum:
-          - maximize
-          - minimize
+            - maximize
+            - minimize
           title: Direction
       additionalProperties: false
       type: object
       required:
-      - metric
-      - direction
+        - metric
+        - direction
       title: ParetoObjective
     TargetMetricCondition:
       properties:
         metric:
           type: string
           enum:
-          - total_return
-          - sharpe
-          - max_drawdown
-          - excess_return
+            - total_return
+            - sharpe
+            - max_drawdown
+            - excess_return
           title: Metric
         operator:
           type: string
           enum:
-          - gte
-          - lte
+            - gte
+            - lte
           title: Operator
           default: gte
         value:
@@ -4283,8 +6218,8 @@ components:
         sampleKind:
           type: string
           enum:
-          - in_sample
-          - out_of_sample
+            - in_sample
+            - out_of_sample
           title: Samplekind
           default: out_of_sample
         costScenario:
@@ -4296,8 +6231,8 @@ components:
       additionalProperties: false
       type: object
       required:
-      - metric
-      - value
+        - metric
+        - value
       title: TargetMetricCondition
     TopicDetailOut:
       properties:
@@ -5731,6 +7666,33 @@ components:
             - type: 'null'
           default: null
           title: Candidate Id
+        source_topic_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          default: null
+          title: Source Topic Id
+        source_topic_title:
+          anyOf:
+            - type: string
+            - type: 'null'
+          default: null
+          title: Source Topic Title
+        source_match:
+          default: none
+          enum:
+            - none
+            - matched
+            - historical
+            - unknown
+          title: Source Match
+          type: string
+        verification_run_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          default: null
+          title: Verification Run Id
         verification_status:
           anyOf:
             - enum:
@@ -7076,8 +9038,12 @@ components:
       allOf:
         - $ref: "#/components/schemas/BacktestRun"
         - type: object
-          required: [transaction_count]
+          required: [transaction_count, research_context]
           properties:
+            research_context:
+              anyOf:
+                - $ref: '#/components/schemas/BacktestResearchContextOut'
+                - type: 'null'
             latest_snapshot:
               allOf:
                 - $ref: "#/components/schemas/PortfolioSnapshotRecord"
@@ -7699,85 +9665,745 @@ components:
             oneOf:
               - $ref: "#/components/schemas/OrderResponse"
               - $ref: "#/components/schemas/FreeFormObject"
-  /api/backtests/{run_id}/summary:
-    get:
-      tags: [Backtests]
-      summary: Get compact backtest summary
-      operationId: getBacktestSummary
-      x-implementation-status: implemented
-      parameters:
-        - $ref: "#/components/parameters/RunIdPath"
-      responses:
-        "200":
-          description: Exact metrics, persistence availability, progress, and latest snapshot
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/BacktestSummary"}
-        "404": {$ref: "#/components/responses/NotFound"}
-
-  /api/backtests/{run_id}/equity:
-    get:
-      tags: [Backtests]
-      summary: Get a deterministic downsampled equity curve
-      operationId: getBacktestEquity
-      x-implementation-status: implemented
-      parameters:
-        - $ref: "#/components/parameters/RunIdPath"
-        - in: query
-          name: max_points
-          required: false
-          schema: {type: integer, minimum: 2, maximum: 5000, default: 1500}
-        - in: query
-          name: shape
-          required: false
-          description: Compact chart points omit positions and full metrics; snapshot preserves the legacy payload.
-          schema: {type: string, enum: [chart, snapshot], default: snapshot}
-      responses:
-        "200":
-          description: First/last preserving min/max bucket curve
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  oneOf:
-                    - {$ref: "#/components/schemas/BacktestEquityPoint"}
-                    - {$ref: "#/components/schemas/PortfolioSnapshotRecord"}
-        "404": {$ref: "#/components/responses/NotFound"}
-
-  /api/backtests/{run_id}/comparison-curves:
-    get:
-      tags: [Backtests]
-      summary: Get lightweight market comparison curves for the run's market
-      operationId: getBacktestComparisonCurves
-      x-implementation-status: implemented
-      parameters:
-        - $ref: "#/components/parameters/RunIdPath"
-        - in: query
-          name: max_points
-          required: false
-          schema: {type: integer, minimum: 2, maximum: 5000, default: 1500}
-      responses:
-        "200":
-          description: A-share runs return Shanghai Composite and Shenzhen Component curves; other runs return SPY and QQQ, with deterministic endpoint-preserving downsampling.
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/BacktestComparisonCurves"}
-        "404": {$ref: "#/components/responses/NotFound"}
-
-  /api/backtests/{run_id}/cancel:
-    post:
-      tags: [Backtests]
-      summary: Request cancellation of a queued or running backtest
-      operationId: cancelBacktest
-      x-implementation-status: implemented
-      parameters:
-        - $ref: "#/components/parameters/RunIdPath"
-      responses:
-        "202":
-          description: Cancellation accepted
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/BacktestRun"}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "409": {$ref: "#/components/responses/Conflict"}
+    MembershipInput:
+      properties:
+        project_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Project Id
+        previous_project_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Previous Project Id
+      additionalProperties: false
+      type: object
+      required:
+        - project_id
+        - previous_project_id
+      title: MembershipInput
+    ProjectPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ProjectOut'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        limit:
+          type: integer
+          title: Limit
+        offset:
+          type: integer
+          title: Offset
+      additionalProperties: false
+      type: object
+      required:
+        - items
+        - total
+        - limit
+        - offset
+      title: ProjectPage
+    ProjectOut:
+      properties:
+        name:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Name
+        goal:
+          type: string
+          maxLength: 4000
+          minLength: 1
+          title: Goal
+        background:
+          type: string
+          maxLength: 8000
+          title: Background
+          default: ''
+        scope:
+          type: string
+          maxLength: 4000
+          title: Scope
+          default: ''
+        id:
+          type: string
+          title: Id
+        revision:
+          type: integer
+          title: Revision
+        current_summary_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Current Summary Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+        archived_at:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+          title: Archived At
+        topic_count:
+          type: integer
+          title: Topic Count
+          default: 0
+        attention_count:
+          type: integer
+          title: Attention Count
+          default: 0
+        progressing_count:
+          type: integer
+          title: Progressing Count
+          default: 0
+      additionalProperties: false
+      type: object
+      required:
+        - name
+        - goal
+        - id
+        - revision
+        - current_summary_id
+        - created_at
+        - updated_at
+        - archived_at
+      title: ProjectOut
+    ProjectInput:
+      properties:
+        name:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Name
+        goal:
+          type: string
+          maxLength: 4000
+          minLength: 1
+          title: Goal
+        background:
+          type: string
+          maxLength: 8000
+          title: Background
+          default: ''
+        scope:
+          type: string
+          maxLength: 4000
+          title: Scope
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+        - name
+        - goal
+      title: ProjectInput
+    ProjectDetail:
+      properties:
+        project:
+          $ref: '#/components/schemas/ProjectOut'
+        current_summary:
+          anyOf:
+            - $ref: '#/components/schemas/SummaryOut'
+            - type: 'null'
+        counts:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Counts
+        previews:
+          additionalProperties:
+            items:
+              $ref: '#/components/schemas/WorkspaceTopicOut'
+            type: array
+          type: object
+          title: Previews
+      additionalProperties: false
+      type: object
+      required:
+        - project
+        - current_summary
+        - counts
+        - previews
+      title: ProjectDetail
+    SummaryOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        project_id:
+          type: string
+          title: Project Id
+        revision:
+          type: integer
+          title: Revision
+        project_revision:
+          type: integer
+          title: Project Revision
+        turn_id:
+          type: string
+          title: Turn Id
+        content:
+          anyOf:
+            - $ref: '#/components/schemas/SummaryInput'
+            - type: 'null'
+        sources:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Sources
+        evidence_fingerprint:
+          type: string
+          title: Evidence Fingerprint
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        stale:
+          type: boolean
+          title: Stale
+        unavailable_reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Unavailable Reason
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - project_id
+        - revision
+        - project_revision
+        - turn_id
+        - content
+        - sources
+        - evidence_fingerprint
+        - created_at
+        - stale
+        - unavailable_reason
+      title: SummaryOut
+    SummaryInput:
+      properties:
+        findings:
+          items:
+            $ref: '#/components/schemas/Finding'
+          type: array
+          maxItems: 20
+          title: Findings
+        uncertainties:
+          items:
+            type: string
+          type: array
+          maxItems: 20
+          title: Uncertainties
+        questions:
+          items:
+            type: string
+          type: array
+          maxItems: 20
+          title: Questions
+        next_steps:
+          items:
+            type: string
+          type: array
+          maxItems: 20
+          title: Next Steps
+        coverage_note:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Coverage Note
+      additionalProperties: false
+      type: object
+      required:
+        - coverage_note
+      title: SummaryInput
+    Finding:
+      properties:
+        text:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Text
+        evidence_refs:
+          items:
+            type: string
+          type: array
+          maxItems: 15
+          minItems: 1
+          title: Evidence Refs
+      additionalProperties: false
+      type: object
+      required:
+        - text
+        - evidence_refs
+      title: Finding
+    ProjectUpdate:
+      properties:
+        name:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Name
+        goal:
+          type: string
+          maxLength: 4000
+          minLength: 1
+          title: Goal
+        background:
+          type: string
+          maxLength: 8000
+          title: Background
+          default: ''
+        scope:
+          type: string
+          maxLength: 4000
+          title: Scope
+          default: ''
+        revision:
+          type: integer
+          minimum: 1
+          title: Revision
+        archived:
+          type: boolean
+          title: Archived
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+        - name
+        - goal
+        - revision
+      title: ProjectUpdate
+    SummaryPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SummaryOut'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        limit:
+          type: integer
+          title: Limit
+        offset:
+          type: integer
+          title: Offset
+      additionalProperties: false
+      type: object
+      required:
+        - items
+        - total
+        - limit
+        - offset
+      title: SummaryPage
+    SummarySelection:
+      properties:
+        summary_id:
+          type: string
+          format: uuid
+          title: Summary Id
+      additionalProperties: false
+      type: object
+      required:
+        - summary_id
+      title: SummarySelection
+    SummarizeInput:
+      properties:
+        config_id:
+          type: string
+          title: Config Id
+      additionalProperties: false
+      type: object
+      required:
+        - config_id
+      title: SummarizeInput
+    ProjectEvidencePage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ProjectEvidenceItem'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        limit:
+          type: integer
+          title: Limit
+        offset:
+          type: integer
+          title: Offset
+      additionalProperties: false
+      type: object
+      required:
+        - items
+        - total
+        - limit
+        - offset
+      title: ProjectEvidencePage
+    ProjectEvidenceItem:
+      properties:
+        topic_id:
+          type: string
+          title: Topic Id
+        title:
+          type: string
+          title: Title
+        source:
+          additionalProperties: true
+          type: object
+          title: Source
+        conclusion:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: 'null'
+          title: Conclusion
+        evidence:
+          items:
+            $ref: '#/components/schemas/WorkspaceEvidenceOut'
+          type: array
+          title: Evidence
+      additionalProperties: false
+      type: object
+      required:
+        - topic_id
+        - title
+        - source
+        - conclusion
+        - evidence
+      title: ProjectEvidenceItem
+    ReportSectionOut:
+      properties:
+        kind:
+          type: string
+          enum:
+            - object
+            - array
+            - text
+            - value
+          title: Kind
+        value:
+          anyOf:
+            - type: string
+            - type: integer
+            - type: number
+            - type: boolean
+            - type: 'null'
+          title: Value
+        items:
+          items:
+            $ref: '#/components/schemas/ReportEntry'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        offset:
+          type: integer
+          title: Offset
+        next_offset:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Next Offset
+      type: object
+      required:
+        - kind
+        - value
+        - items
+        - total
+        - offset
+        - next_offset
+      title: ReportSectionOut
+    ReportEntry:
+      properties:
+        key:
+          type: string
+          title: Key
+        kind:
+          type: string
+          enum:
+            - object
+            - array
+            - value
+          title: Kind
+        value:
+          anyOf:
+            - type: string
+            - type: integer
+            - type: number
+            - type: boolean
+            - type: 'null'
+          title: Value
+        total:
+          type: integer
+          title: Total
+        truncated:
+          type: boolean
+          title: Truncated
+        fields:
+          items:
+            $ref: '#/components/schemas/ReportField'
+          type: array
+          title: Fields
+      type: object
+      required:
+        - key
+        - kind
+        - value
+        - total
+        - truncated
+        - fields
+      title: ReportEntry
+    ReportField:
+      properties:
+        key:
+          type: string
+          title: Key
+        kind:
+          type: string
+          enum:
+            - object
+            - array
+            - value
+          title: Kind
+        value:
+          anyOf:
+            - type: string
+            - type: integer
+            - type: number
+            - type: boolean
+            - type: 'null'
+          title: Value
+        total:
+          type: integer
+          title: Total
+        truncated:
+          type: boolean
+          title: Truncated
+      type: object
+      required:
+        - key
+        - kind
+        - value
+        - total
+        - truncated
+      title: ReportField
+    ExperimentWorkspaceOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        status:
+          type: string
+          title: Status
+        topic_id:
+          type: string
+          title: Topic Id
+        topic_title:
+          type: string
+          title: Topic Title
+        project_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Project Id
+        project_name:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Project Name
+        plan_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Plan Id
+        plan_revision:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Plan Revision
+        is_current_plan:
+          type: boolean
+          title: Is Current Plan
+        summary:
+          $ref: '#/components/schemas/WorkspaceSummaryOut'
+        round_progress:
+          anyOf:
+            - $ref: '#/components/schemas/RoundProgressOut'
+            - type: 'null'
+        analysis:
+          anyOf:
+            - $ref: '#/components/schemas/AnalysisPageOut'
+            - type: 'null'
+        next_steps:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Next Steps
+        events:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Events
+        error_code:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Error Code
+        error_message:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Error Message
+        updated_at:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+          title: Updated At
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - name
+        - status
+        - topic_id
+        - topic_title
+        - project_id
+        - project_name
+        - plan_id
+        - plan_revision
+        - is_current_plan
+        - summary
+        - round_progress
+        - analysis
+        - next_steps
+        - events
+        - error_code
+        - error_message
+        - updated_at
+      title: ExperimentWorkspaceOut
+    RoundProgressOut:
+      properties:
+        round_id:
+          type: string
+          title: Round Id
+        ordinal:
+          type: integer
+          title: Ordinal
+        total:
+          type: integer
+          title: Total
+        queued:
+          type: integer
+          title: Queued
+        running:
+          type: integer
+          title: Running
+        completed:
+          type: integer
+          title: Completed
+        failed:
+          type: integer
+          title: Failed
+        cancelled:
+          type: integer
+          title: Cancelled
+      additionalProperties: false
+      type: object
+      required:
+        - round_id
+        - ordinal
+        - total
+        - queued
+        - running
+        - completed
+        - failed
+        - cancelled
+      title: RoundProgressOut
+    AnalysisPageOut:
+      properties:
+        is_final:
+          type: boolean
+          title: Is Final
+        task_id:
+          type: string
+          title: Task Id
+        topic_id:
+          type: string
+          title: Topic Id
+        step_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Step Id
+        outcome:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Outcome
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        text:
+          type: string
+          title: Text
+        total:
+          type: integer
+          title: Total
+        offset:
+          type: integer
+          title: Offset
+        next_offset:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Next Offset
+        evidence_refs:
+          items:
+            type: string
+          type: array
+          title: Evidence Refs
+        unavailable_reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Unavailable Reason
+      additionalProperties: false
+      type: object
+      required:
+        - is_final
+        - task_id
+        - topic_id
+        - step_id
+        - outcome
+        - created_at
+        - text
+        - total
+        - offset
+        - next_offset
+        - evidence_refs
+        - unavailable_reason
+      title: AnalysisPageOut

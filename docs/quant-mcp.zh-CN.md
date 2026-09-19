@@ -17,7 +17,7 @@ PAPER_TRADING_SCHEDULER_ENABLED = "false"
 PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS = "false"
 ```
 
-adapter 需要本地数据库访问，不需要 OpenAI API key。不要把凭据放在问题、方案、输出或日志中，使用现有私密环境配置。应用不会自动改写 Codex 配置；请显式注册此 MCP server。本次不启动自动 Codex worker。
+adapter 需要本地数据库访问，不需要 OpenAI API key。不要把凭据放在问题、方案、输出或日志中，使用现有私密环境配置。应用不会自动改写 Codex 配置；请显式注册此 MCP server。平台聊天由独立 codex_worker 管理受限的 Topic MCP，会自动分析已批准研究；参见 [平台聊天](codex-chat.zh-CN.md)。
 
 ## 工具范围
 

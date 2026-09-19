@@ -2,6 +2,7 @@
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import defer
 from src.models.tables import (AITask, ExperimentRound, ExperimentTrial,
     ResearchExperiment, ResearchPlan, ResearchStep, ResearchTopic, Strategy, StrategyRun)
 from src.research import service as s
@@ -21,17 +22,18 @@ def summaries(db, topics):
         .join(ExperimentTrial, ExperimentTrial.experiment_id == ResearchStep.experiment_id)
         .where(ResearchStep.plan_id.in_(plans)).group_by(ResearchStep.plan_id, ExperimentTrial.status)):
         counts.setdefault(plan_id, {})[status] = count
-    rounds = dict(db.execute(select(ResearchStep.plan_id, func.max(ExperimentRound.ordinal))
-        .join(ExperimentRound, ExperimentRound.experiment_id == ResearchStep.experiment_id)
-        .where(ResearchStep.plan_id.in_(plans)).group_by(ResearchStep.plan_id)).all())
     source_ids = [UUID(t.source['id']) for t in topics if t.source]
     strategies = {str(x.id): x for x in db.scalars(select(Strategy).where(Strategy.id.in_(source_ids)))}
     runs = {str(x.id): x for x in db.scalars(select(StrategyRun).where(StrategyRun.id.in_(source_ids)))}
+    from src.research.workbench import activity, round_progress
+    activities = activity(db, ids)
+    progress = round_progress(db, [x.experiment_id for x in steps if x.experiment_id])
     output = {}
     for topic in topics:
         plan = plans.get(topic.current_plan_id)
         own_steps = sorted((x for x in steps if x.plan_id == topic.current_plan_id), key=lambda x: x.sequence)
         step = next((x for x in own_steps if x.status in {'running','ready','waiting_external','blocked'}), None)
+        shown_step = step or next((x for x in reversed(own_steps) if x.experiment_id), None)
         task = tasks.get(topic.id)
         pending_task = task if task and task.status in {'waiting_external','blocked'} else None
         phase = 'planning'
@@ -61,12 +63,18 @@ def summaries(db, topics):
         if approved and approved.tzinfo is None:
             approved = approved.replace(tzinfo=UTC)
         deadline = approved + timedelta(seconds=duration) if approved and duration else None
+        block_reason = (pending_task.error or {}).get('message') if pending_task and pending_task.status == 'blocked' else step.error_detail if step and step.status == 'blocked' else None
+        if pending_task and pending_task.status == 'blocked':
+            from src.research.workbench import analysis_page
+            block_reason = analysis_page(db, topic.id, pending_task.id)['unavailable_reason'] or block_reason
         output[topic.id] = {
             'phase': phase, 'next_action': {'planning':'copy_planning','approval':'review_plan','experiment':'view_experiment','analysis':'copy_analysis','completed':'view_evidence','cancelled':'view_evidence','blocked':'resolve_blocker','engineering':'review_engineering','revision':'request_revision'}[phase], 'source': source, 'plan_revision': plan.revision if plan else None,
-            'step_id': step.id if step else None, 'experiment_id': str(step.experiment_id) if step and step.experiment_id else None,
-            'current_round': rounds.get(plan.id, 0) if plan else 0,
+            'step_id': step.id if step else None, 'experiment_id': str(shown_step.experiment_id) if shown_step and shown_step.experiment_id else None,
+            'current_round': (progress.get(str(shown_step.experiment_id), {}).get('ordinal', 0) if shown_step else 0),
+            'round_progress': progress.get(str(shown_step.experiment_id)) if shown_step else None,
+            **activities[topic.id],
             'task': {'id':pending_task.id, 'version':pending_task.version, 'type':pending_task.task_type} if pending_task else None,
-            'block_reason': (pending_task.error or {}).get('message') if pending_task and pending_task.status == 'blocked' else step.error_detail if step and step.status == 'blocked' else None,
+            'block_reason': block_reason[:500] if block_reason else None,
             'budget': {'limit':total,'allocated':allocated,'completed':status_counts.get('completed',0),
                 'failed':status_counts.get('failed',0),'cancelled':status_counts.get('cancelled',0),
                 'holdout_reserved':reserve,'remaining':max(0,total-allocated-reserve),
@@ -76,28 +84,39 @@ def summaries(db, topics):
     return output
 
 
-def list_workspace_topics(db, limit=50, offset=0, status=None, view='all', q=None, source_type=None, source_id=None):
+def list_workspace_topics(db, limit=50, offset=0, status=None, view='all', q=None, source_type=None, source_id=None, project_id=None, unassigned=False):
     stmt = select(ResearchTopic)
+    if project_id: stmt = stmt.where(ResearchTopic.project_id == project_id)
+    if unassigned: stmt = stmt.where(ResearchTopic.project_id.is_(None))
     if status:
         stmt = stmt.where(ResearchTopic.status == status)
-    groups = {'attention':['waiting_ai','waiting_user','draft','planning'], 'running':['running'], 'completed':['completed']}
-    if view in groups:
-        stmt = stmt.where(ResearchTopic.status.in_(groups[view]))
+    if view in ('attention', 'running'):
+        from src.research.workbench import activity_query
+        flags = activity_query().subquery()
+        stmt = stmt.join(flags, flags.c.topic_id == ResearchTopic.id).where(flags.c.needs_attention if view == 'attention' else flags.c.progressing)
+    elif view == 'completed':
+        stmt = stmt.where(ResearchTopic.status == 'completed')
     if q and q.strip():
         escaped = q.strip().replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
         stmt = stmt.where(or_(ResearchTopic.title.ilike(f'%{escaped}%',escape='\\'),ResearchTopic.question.ilike(f'%{escaped}%',escape='\\')))
     if source_type:
         stmt = stmt.where(ResearchTopic.source['type'].as_string() == source_type, ResearchTopic.source['id'].as_string() == str(source_id))
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+    if view == 'completed':
+        from src.models.tables import ResearchConclusion
+        stmt = stmt.outerjoin(ResearchConclusion, ResearchConclusion.topic_id == ResearchTopic.id).order_by(ResearchConclusion.created_at.desc().nulls_last())
     topics = list(db.scalars(stmt.order_by(ResearchTopic.updated_at.desc(),ResearchTopic.id).limit(limit).offset(offset)))
     projection = summaries(db, topics)
+    from src.services.research_read_service import conclusion_previews
+    conclusions = conclusion_previews(db, [t.id for t in topics])
+
     owner = None
     if source_type == 'backtest':
         linked = db.scalar(select(ResearchTopic).join(ResearchExperiment, ResearchExperiment.research_topic_id == ResearchTopic.id)
             .join(ExperimentTrial, ExperimentTrial.experiment_id == ResearchExperiment.id).where(ExperimentTrial.backtest_run_id == source_id).limit(1))
         if linked:
             owner = {'id':linked.id, 'title':linked.title}
-    return s.bounded({'items':[{**s.row(t),'question':t.question[:240] + ('…' if len(t.question)>240 else ''),'hypothesis':None,'summary':projection[t.id]} for t in topics], 'limit':limit,'offset':offset,'total':total,'owner_topic':owner})
+    return s.bounded({'items':[{**s.row(t),'creation_context': {'project': {k:v for k,v in t.creation_context.get('project', {}).items() if k in {'id','name','revision'}}, 'turn_id': t.creation_context.get('turn_id')} if t.creation_context else {},'question':t.question[:240] + ('…' if len(t.question)>240 else ''),'hypothesis':None,'summary':projection[t.id],'conclusion_preview':conclusions.get(t.id)} for t in topics], 'limit':limit,'offset':offset,'total':total,'owner_topic':owner})
 
 
 def plan_preview(plan):
@@ -141,16 +160,39 @@ def detail(db, topic_id):
     data = s.topic_detail(db, topic_id)
     topic = s.get(db, ResearchTopic, topic_id)
     data['summary'] = summaries(db, [topic])[topic_id]
+    from src.research.workbench import latest_analysis, analysis_page, read_experiment
+    data['latest_analysis'] = latest_analysis(db, topic_id)
+    data['conclusion_unavailable_reason'] = None
+    conclusion_refs = data['conclusion']['evidence_refs'] if data['conclusion'] else []
+    if data['conclusion']:
+        try:
+            s.validate_evidence(db, topic_id, data['conclusion']['evidence_refs'])
+            from src.services.research_read_service import ensure_experiments_visible
+            for uri in data['conclusion']['evidence_refs']:
+                if uri.startswith('quant://experiment/'):
+                    ensure_experiments_visible(db, [read_experiment(db, UUID(uri.split('/')[3]))])
+        except s.ResearchError as exc:
+            data['conclusion'] = None
+            data['conclusion_unavailable_reason'] = exc.code
+    for index, task in enumerate(data['ai_tasks']):
+        if task.get('result') or task.get('error'):
+            limit = 12000 if index == 0 and topic.status == 'waiting_user' and (task.get('result') or {}).get('outcome') == 'engineering' else 1000
+            checked = analysis_page(db, topic_id, task['id'], limit=limit)
+            if task.get('result'):
+                task['result']['analysis'] = checked['text']
+                task['result']['unavailable_reason'] = checked['unavailable_reason']
+            if task.get('error') and checked['unavailable_reason']:
+                task['error'] = {'error_code': checked['unavailable_reason'], 'message': checked['unavailable_reason']}
     data['source'] = data['summary']['source']
     data['events'] = activity_events(db, topic)
     if topic.current_plan_id:
         data['plan'] = plan_preview(s.get(db, ResearchPlan, topic.current_plan_id))
-    refs = list(dict.fromkeys([x['uri'] for x in data['evidence']] + (data['conclusion']['evidence_refs'] if data['conclusion'] else [])))
+    refs = list(dict.fromkeys([x['uri'] for x in data['evidence']] + conclusion_refs))
     evidence = []
     for uri in refs:
         kind, identity = uri.split('/')[2:4]
         model = ResearchExperiment if kind == 'experiment' else StrategyRun if kind == 'backtest' else Strategy
-        item = db.get(model, UUID(identity))
+        item = db.get(model, UUID(identity), options=[defer(ResearchExperiment.report), defer(ResearchExperiment.run_manifest)] if kind == 'experiment' else [])
         card = {'uri':uri, 'kind':kind, 'id':identity, 'available':item is not None,
             'name':identity,'status':'missing','start_date':None,'end_date':None,'sample_size':None, 'metrics':{}}
         if item is not None:

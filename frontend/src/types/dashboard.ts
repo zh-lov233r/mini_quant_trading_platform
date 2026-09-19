@@ -29,6 +29,10 @@ export interface DashboardStrategyEvidence {
   finished_at: string | null;
   experiment_id: string | null;
   candidate_id: string | null;
+  source_topic_id: string | null;
+  source_topic_title: string | null;
+  source_match: "none" | "matched" | "historical" | "unknown";
+  verification_run_id: string | null;
   verification_status: "queued" | "running" | "completed" | "failed" | "cancelled" | null;
   issues: string[];
 }

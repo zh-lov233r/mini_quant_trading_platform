@@ -1,0 +1,28 @@
+import type { ResearchPhase } from '@/types/research-topics';
+export const researchTabs = ['overview', 'plan', 'evidence', 'conclusion', 'activity'] as const;
+export type ResearchTab = typeof researchTabs[number];
+export function queryText(value: string | string[] | undefined): string { return typeof value === 'string' ? value : ''; }
+export function researchView(value: string | string[] | undefined) {
+  return value === 'all' || value === 'running' || value === 'completed' ? value : 'attention';
+}
+export function pageOffset(value: string | string[] | undefined) {
+  const text = queryText(value); return /^\d+$/.test(text) && Number.isSafeInteger(Number(text)) ? Math.floor(Number(text) / 20) * 20 : 0;
+}
+export function defaultResearchTab(phase?: ResearchPhase): ResearchTab {
+  if (phase === 'approval') return 'plan';
+  if (phase === 'experiment' || phase === 'analysis' || phase === 'cancelled') return 'evidence';
+  if (phase === 'completed') return 'conclusion';
+  return phase === 'engineering' ? 'activity' : 'overview';
+}
+export function selectedResearchTab(value: string | string[] | undefined, phase?: ResearchPhase): ResearchTab {
+  return researchTabs.find(tab => tab === value) ?? defaultResearchTab(phase);
+}
+export function defaultChatExpanded(phase?: ResearchPhase) { return phase === 'planning' || phase === 'revision' || phase === 'analysis'; }
+export function safeExperimentReturn(value: string | string[] | undefined, experimentId: string): string {
+  return safeResearchReturn(value, `/research/experiments/${encodeURIComponent(experimentId)}`);
+}
+export function safeResearchReturn(value: string | string[] | undefined, base: string): string {
+  if (typeof value !== 'string') return base;
+  // A return query can restore presentation, never change the persisted owner.
+  try { const url = new URL(value, 'https://quant.local'); return url.origin === 'https://quant.local' && url.pathname === base ? `${base}${url.search}` : base; } catch { return base; }
+}

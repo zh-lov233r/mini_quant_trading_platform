@@ -55,3 +55,24 @@ DATABASE_URL=postgresql+psycopg://localhost:5432/quant_ai_research_test RUN_RESE
 ```
 
 Run frontend tests, lint and an isolated production build as documented in the root README. Validate both languages, plan approval, waiting/blocked states, evidence, source loss and narrow screens in a rendered browser. Preserve verification logs and deletion/recovery manifests outside Git. See [research behavior](research-experiments.md) and [MCP profile](quant-mcp.md).
+
+- [Platform Codex chat, model selection and automatic analysis](codex-chat.md)
+
+## Research project schema upgrade
+
+Projects add `research_projects` and `research_project_summaries`, topic membership and creation context, and rename chat configuration/turn/event `topic_id` to `conversation_id` referencing the conversation. Conversations explicitly belong to exactly one project or topic; turns add background and evidence manifests. Summary versions reject in-place updates; a project pointer selects the current summary. There is no Alembic or startup migration.
+
+```bash
+make project-schema                         # Read only: target, counts, active calls and expected impact
+make project-schema PROJECT_SCHEMA_ARGS=--sql
+# Verify backup/restore rehearsal, then stop the Codex worker and its supervisor loop:
+make project-schema PROJECT_SCHEMA_ARGS=--apply
+```
+
+For a fresh installation, run the existing `research-schema` and `codex-schema` workflows before `project-schema`. Existing installations must use the project upgrade utility instead of just rerunning table-creation SQL. `--apply` locks the affected tables and worker ownership in one transaction; active calls or lock conflicts abort it. Repeated execution preserves existing records, IDs, configurations, messages, events and remote thread IDs without deleting topics, market data or backtests. Deploy the updated backend and Codex worker together after the schema change; old code cannot use the renamed columns.
+
+Before deployment, inspect the actual database/schema, table counts, research and AI activity, and disabled Paper scheduling; back up schema and research/chat data. Restore to a new isolated database in pre-data, data, post-data order, verify two upgrade runs and equality of every original field, avoiding circular-FK failures in data-only restores. Read-only `GET /api/research/projects` and topic listings should succeed. Database identity backups do not contain platform login credentials; separately retain the existing isolated `QUANT_CODEX_HOME`.
+
+The dry-run determines the current target; do not infer it from documentation. Record the actual target, backup path and verification results during deployment. Recovery should first restore the backup to an independent database with the old code. Obtain explicit authorization before replacing the current database; do not perform a destructive in-place restore. Start acceptance services with `PAPER_TRADING_SCHEDULER_ENABLED=false` and `PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false` explicitly set.
+
+Run `backend.tests.test_project_postgres` with `PROJECT_TEST_DATABASE_URL=postgresql+psycopg://localhost:5432/quant_projects_upgrade_<suffix>` for concurrency checks; only dedicated local upgrade-test databases are accepted. These tests create isolated records without dispatching real AI. Separately verify real project discussion, topic creation and summary saving, confirming that no experiments or backtest jobs were added.

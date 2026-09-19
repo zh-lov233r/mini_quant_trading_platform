@@ -30,6 +30,7 @@ export interface SelectControlProps {
   className?: string;
   placeholder?: string;
   style?: CSSProperties;
+  layer?: number;
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
@@ -48,6 +49,7 @@ export function SelectControl({
   className,
   placeholder,
   style,
+  layer,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
@@ -87,7 +89,7 @@ export function SelectControl({
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal>
-        <Select.Content className={styles.content} position="popper" sideOffset={6} collisionPadding={12}>
+        <Select.Content className={styles.content} style={layer === undefined ? undefined : {zIndex: layer}} position="popper" sideOffset={6} collisionPadding={12}>
           <Select.ScrollUpButton className={styles.scrollButton} aria-hidden="true">⌃</Select.ScrollUpButton>
           <Select.Viewport className={styles.viewport}>
             {options.map((option) => (

@@ -29,6 +29,7 @@ tmp/pdfs/
 
 # Frontend dependencies and build output
 frontend/node_modules/
+frontend/*.tsbuildinfo
 frontend/.next/
 frontend/.next-dev/
 frontend/.next-codex-*/
@@ -40,6 +41,7 @@ data/reports/
 
 # Isolated frontend validation outputs
 frontend/.next-signal-*/
+frontend/.next-report-build/
 
 # Immutable user report assets
 data/signal-reports/

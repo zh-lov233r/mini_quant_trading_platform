@@ -60,7 +60,7 @@ The formal catalog contains only implemented, tested, deployed, and natively reg
   - Includes `support_resistance` research with frozen support-bounce zones, channel/risk filters, and qualifying repeated entries after exit in the same zone
   - Separates immutable stock phases from four-regime classification; close breaks or structural conflicts reset the whole phase, and independent effectiveness studies use detector revision 14
 
-Research now uses Quant-owned Topics, approved immutable Plans, an independent research worker and external Codex analysis over STDIO MCP. Signal Center remains independent. See [Research](docs/research-experiments.md), [MCP](docs/quant-mcp.md), and [rollout](docs/research-operations.md).
+Research now uses Quant-owned Topics, approved immutable Plans, an independent research worker and platform or external Codex analysis over STDIO MCP. Signal Center remains independent. See [Research](docs/research-experiments.md), [MCP](docs/quant-mcp.md), and [rollout](docs/research-operations.md).
 
 ## Tech Stack
 
@@ -116,7 +116,7 @@ Research now uses Quant-owned Topics, approved immutable Plans, an independent r
 The frontend currently includes:
 
 - `/dashboard`
-- `/strategies`: category navigation, inventory counts, and type-specific visual accents
+- `/strategies`: category navigation, inventory counts, and type-specific visual accents; cards have equal widths and heights across rows, preserve their column width when filtered, and wrap actions on narrow screens. Descriptions show up to two lines with an ellipsis; previews and detail pages retain the full text.
 - `/strategies/new`
 - `/strategies/[strategyId]`
 - `/backtests`
@@ -244,7 +244,7 @@ This script runs all `create_*.sql` files in `backend/utils/` and creates the re
 
 ### 5. Start the development environment
 
-`make dev` starts backend, frontend, and the on-demand backtest manager. The full-platform target forces both paper scheduling and order submission off:
+`make dev` starts backend, frontend, research and Codex workers, the Signal Center worker, and the on-demand backtest manager. A lightweight Codex scheduling loop starts execution for login, account refresh, chat or approved analysis tasks, then closes the execution process after 60 idle seconds. The scheduling loop restarts two seconds after exit; partial-stack users can run `make codex-worker` separately. Worker startup and idle shutdown stay in the background; the Topic chat shows account and conversation controls without worker status. The full-platform target forces both paper scheduling and order submission off:
 
 ```bash
 make dev
@@ -550,11 +550,11 @@ This separation makes it easier to:
 
 The backend uses a fixed number of batch and window queries, without per-account overview calls or transaction, signal, or equity details. Current strategy parameters are still read and validated for parameter errors, so their cost grows with strategy count; fixed query counts do not imply constant latency. Database/program errors fail the request; malformed JSON affects only the associated evidence. No database schema, trading, or backtest semantics change, and no migration is required. Roll back through code versions rather than a parallel Dashboard implementation.
 
-## Agent Research Workspace
+## Research workspace
 
-`/strategies/new` first separates manual creation from Agent-assisted research. The manual path uses catalog defaults, human-readable percentage inputs, core/advanced parameter sections, and the read-only validation API before saving a Draft. The Agent path links to `/research?mode=category|algorithm&source=strategy-create`, where the requested mode is preselected and the user can return to the creation hub.
+Research starts from a project and follows question → plan → approval → multiple experiment/analysis rounds → saved conclusion → project understanding. Projects prioritize attention, progressing topics and latest conclusions; topics show the stage and primary action; experiments separate Progress, Results, Candidate comparison and Trial details. Round counts are separate from the overall plan budget. Browsing reads saved analysis without invoking models or computation.
 
-`/research` has two entry points. Existing engine category research lets the user choose a catalog handler, then creates a validated draft and runs up to 5 adaptive Pareto rounds / 100 actual backtests after experiment approval. New algorithm research ends at a Draft PR; it does not merge, deploy, or backtest the new handler. Historical finite-grid experiments remain readable, but the old create flow is retired. See [Research experiments](docs/research-experiments.md).
+Desktop topic/experiment pages share an AI sidebar; narrow layouts use a keyboard-accessible drawer and retain unsent input across navigation. Evidence links preserve filters/comparison, and full reports load by paginated chapter. This presentation/read-only API update requires no schema migration and changes no historical data, metrics or trading behavior; the earlier project feature still requires its explicit operations upgrade. See [Research experiments](docs/research-experiments.md) and [Codex chat](docs/codex-chat.md).
 
 ## Documentation
 
@@ -566,3 +566,9 @@ Start with the [documentation index](docs/README.md). The maintained guides cove
 - [Support and resistance strategy](docs/support-resistance-strategy.md)
 
 The dated delivery and validation reports under `docs/` are historical evidence. They are intentionally not part of the maintained documentation navigation and must not be used as substitutes for the guides above.
+
+- [Platform Codex chat, model selection and automatic analysis](docs/codex-chat.md)
+
+The platform opens the research project home at `/research`: projects organize topics, which manage plans, experiments, candidate comparison, backtest review and conclusions. The strategy library separates lifecycle from traceable evidence; operations overview remains at `/dashboard`. See the [research workspace guide](docs/research-experiments.md). Project functionality requires the explicit `project-schema` upgrade; browsing and topic creation start neither computation nor orders.
+
+The research workspace now organizes long-term goals, topics and traceable summaries into projects, with project-level AI discussion. Existing topics remain unassigned for manual organization; creating topics does not start computation. Deploy the explicit project schema upgrade; see [research projects](docs/research-experiments.md#research-projects) and [upgrade and recovery](docs/research-operations.md#research-project-schema-upgrade).

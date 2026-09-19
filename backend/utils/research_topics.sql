@@ -1,6 +1,22 @@
+CREATE TABLE IF NOT EXISTS research_projects (
+	id VARCHAR(64) NOT NULL,
+	name VARCHAR(160) NOT NULL,
+	goal TEXT NOT NULL,
+	background TEXT NOT NULL,
+	scope TEXT NOT NULL,
+	revision INTEGER NOT NULL,
+	current_summary_id VARCHAR(64),
+	created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+	updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+	archived_at TIMESTAMP WITH TIME ZONE,
+	PRIMARY KEY (id)
+);
+
 CREATE TABLE IF NOT EXISTS research_topics (
 	id VARCHAR(64) NOT NULL,
 	title VARCHAR(160) NOT NULL,
+	project_id VARCHAR(64),
+	creation_context JSONB NOT NULL,
 	question TEXT NOT NULL,
 	hypothesis TEXT,
 	status VARCHAR(24) NOT NULL,
@@ -10,8 +26,11 @@ CREATE TABLE IF NOT EXISTS research_topics (
 	updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
 	closed_at TIMESTAMP WITH TIME ZONE,
 	PRIMARY KEY (id),
-	CONSTRAINT ck_research_topic_status CHECK (status IN ('draft','planning','running','waiting_ai','waiting_user','completed','cancelled'))
+	CONSTRAINT ck_research_topic_status CHECK (status IN ('draft','planning','running','waiting_ai','waiting_user','completed','cancelled')),
+	FOREIGN KEY(project_id) REFERENCES research_projects (id)
 );
+
+CREATE INDEX IF NOT EXISTS ix_research_topics_project_id ON research_topics (project_id);
 
 CREATE INDEX IF NOT EXISTS ix_research_topics_status ON research_topics (status);
 

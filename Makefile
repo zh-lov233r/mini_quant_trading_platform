@@ -4,6 +4,7 @@ ROOT_DIR := $(CURDIR)
 BACKEND_DIR := $(ROOT_DIR)/backend
 FRONTEND_DIR := $(ROOT_DIR)/frontend
 PYTHON := $(ROOT_DIR)/.venv/bin/python
+SUPERVISE_CODEX_WORKER = while true; do (cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.codex_worker); exit_code=$$?; echo "Codex worker exited (code $$exit_code); restarting in 2 seconds." >&2; sleep 2; done
 SUPERVISE_SIGNAL_WORKER = while true; do (cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.signal_worker); sleep 2; done
 SUPERVISE_BACKTEST_MANAGER = while true; do (cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.backtest_worker_manager $(BACKTEST_WORKER_MANAGER_ARGS)); exit_code=$$?; echo "Backtest worker manager exited (code $$exit_code); restarting in 2 seconds." >&2; sleep 2; done
 
@@ -11,12 +12,14 @@ SUPERVISE_BACKTEST_MANAGER = while true; do (cd "$(BACKEND_DIR)" && PAPER_TRADIN
 
 help:
 	@echo "Available targets:"
-	@echo "  make dev          Start backend, frontend, research worker, Signal Center worker and backtest manager"
+	@echo "  make dev          Start backend, frontend, Codex/research workers, Signal Center worker and backtest manager"
 	@echo "  make dev-backend  Start FastAPI backend only (partial stack; no automatic backtest worker)"
 	@echo "  make dev-frontend Start Next.js frontend only (partial stack)"
 	@echo "  make research-worker Run the independent research controller and trial producer"
 	@echo "  make research-schema Review new research tables (RESEARCH_SCHEMA_ARGS=--apply after preflight)"
 	@echo "  make research-mcp Start the STDIO MCP adapter"
+	@echo "  make codex-worker Start and supervise local ChatGPT-backed Codex research chat"
+	@echo "  make codex-schema Review additive chat tables (CODEX_SCHEMA_ARGS=--apply after preflight)"
 	@echo "  make signal-worker Run the independent Signal Center worker"
 	@echo "  make signal-schema Preflight additive signal tables (SIGNAL_SCHEMA_ARGS=--apply after authorization)"
 	@echo "  make signal-cleanup Preview expired report cleanup (SIGNAL_CLEANUP_ARGS=--apply to delete)"
@@ -35,6 +38,7 @@ help:
 dev:
 	@trap 'kill 0' INT TERM EXIT; \
 		$(SUPERVISE_BACKTEST_MANAGER) & \
+		$(SUPERVISE_CODEX_WORKER) & \
 		(cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.research_worker) & \
 		$(SUPERVISE_SIGNAL_WORKER) & \
 		cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m uvicorn src.main:app --reload --port 8000 & \
@@ -95,3 +99,13 @@ research-mcp:
 	@cd "$(BACKEND_DIR)" && "$(PYTHON)" -m src.mcp.server
 research-schema:
 	@PYTHONPATH=backend "$(PYTHON)" backend/utils/research_schema.py $(RESEARCH_SCHEMA_ARGS)
+
+.PHONY: codex-worker codex-schema
+codex-worker:
+	@$(SUPERVISE_CODEX_WORKER)
+codex-schema:
+	@PYTHONPATH=backend "$(PYTHON)" backend/utils/codex_schema.py $(CODEX_SCHEMA_ARGS)
+
+.PHONY: project-schema
+project-schema:
+	@PYTHONPATH=backend "$(PYTHON)" backend/utils/project_schema.py $(PROJECT_SCHEMA_ARGS)

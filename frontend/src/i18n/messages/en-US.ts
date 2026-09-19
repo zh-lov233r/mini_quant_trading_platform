@@ -31,13 +31,13 @@ export const enUSMessages: MessageSchema = {
   },
   nav: {
     signals: "Signal Center",
-    dashboard: "Dashboard",
+    dashboard: "Operations Overview",
     strategies: "Strategies",
     stockBaskets: "Stock Baskets",
     newStrategy: "New Strategy",
     backtests: "Backtests",
-    backtestTasks: "Backtest Tasks",
-    research: "Agent Research",
+    backtestTasks: "Task Center",
+    research: "Research Workspace",
     paperTrading: "Paper Trading",
   },
   strategyTemplates: {

@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Callable
 from uuid import UUID
 from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from src.models.tables import ResearchTopic, ResearchPlan, ResearchStep, AITask, ResearchConclusion, ResearchOperation, ResearchAudit, ResearchExperiment, ExperimentCandidate, ExperimentTrial, ExperimentRound, Strategy, StrategyRun
 from src.research.schemas import TopicCreate, PlanDraft, AIResult
 from src.schemas.research import ExperimentRoundSubmit
@@ -54,6 +54,8 @@ def get(db, model, identity, *, lock=False):
 def mutation(db: Session, operation: str, key: str, arguments: dict, action: Callable):
     if not key or len(key) > 128:
         raise ResearchError("invalid_idempotency_key", "idempotency_key requires 1 to 128 characters", 422)
+    from src.codex.scope import check_operation
+    check_operation(db, operation)
     identity = canonical_hash([operation, key])
     if db.bind.dialect.name == "postgresql":
         # Same key serializes before lookup; the result and domain writes share one transaction.
@@ -93,10 +95,18 @@ def source_reference(db, kind, identity):
 
 
 def create_topic(db, payload: TopicCreate, key):
+    from src.research import projects
+    projects.scope_lock(db)
+    from src.codex.scope import actor
+    identity = actor.get()
+    if identity and not identity.get('human'):
+        projects.active_turn(db, str(payload.project_id))
     def action():
+        project = projects.require_active(db, str(payload.project_id)) if payload.project_id else None
         source = source_reference(db, payload.source_type, payload.source_id) if payload.source_type else {}
         topic = ResearchTopic(title=payload.title or payload.question.strip()[:160],
-            question=payload.question.strip(), source=source, status="waiting_ai")
+            question=payload.question.strip(), source=source, status="waiting_ai", project_id=project.id if project else None,
+            creation_context={"project": projects.background(db, project.id), "turn_id": identity.get('turn_id') if identity else None} if project else {})
         db.add(topic); db.flush()
         task = AITask(topic_id=topic.id, task_type="plan", requested_output_schema=PlanDraft.model_json_schema())
         db.add(task); db.flush()
@@ -179,6 +189,8 @@ def validate_plan(db, topic_id: str, draft: PlanDraft):
 def save_plan(db, topic_id, draft: PlanDraft, key):
     def action():
         topic = get(db, ResearchTopic, topic_id, lock=True)
+        from src.codex.scope import check_operation
+        check_operation(db, f"save_plan:{topic_id}")
         if topic.status in {"running", "completed", "cancelled"}:
             raise ResearchError("topic_not_editable", "Cancel active work before creating another plan")
         snapshot = validate_plan(db, topic_id, draft)
@@ -231,8 +243,8 @@ def topic_detail(db, topic_id):
     topic = get(db, ResearchTopic, topic_id)
     plan = get(db, ResearchPlan, topic.current_plan_id) if topic.current_plan_id else None
     steps = list(db.scalars(select(ResearchStep).where(ResearchStep.topic_id == topic_id).order_by(ResearchStep.plan_id, ResearchStep.sequence).limit(100)))
-    tasks = list(db.scalars(select(AITask).where(AITask.topic_id == topic_id).order_by(AITask.created_at.desc()).limit(10)))
-    experiments = list(db.scalars(select(ResearchExperiment).where(ResearchExperiment.research_topic_id == topic_id).order_by(ResearchExperiment.created_at).limit(50)))
+    tasks = list(db.scalars(select(AITask).options(defer(AITask.context_manifest), defer(AITask.requested_output_schema)).where(AITask.topic_id == topic_id).order_by(AITask.created_at.desc()).limit(10)))
+    experiments = list(db.scalars(select(ResearchExperiment).options(defer(ResearchExperiment.report), defer(ResearchExperiment.run_manifest)).where(ResearchExperiment.research_topic_id == topic_id).order_by(ResearchExperiment.created_at).limit(50)))
     conclusion = db.scalar(select(ResearchConclusion).where(ResearchConclusion.topic_id == topic_id))
     evidence = [{"uri":f"quant://experiment/{e.id}/summary", "status":e.status} for e in experiments]
     source = dict(topic.source)
@@ -241,7 +253,7 @@ def topic_detail(db, topic_id):
         source["available"] = db.get(model, UUID(source["id"])) is not None
     task_rows = []
     for task in tasks:
-        item = {k:v for k,v in row(task).items() if k not in {"context_manifest","requested_output_schema"}}
+        item = json_value({c.name:getattr(task,c.name) for c in task.__table__.columns if c.name not in {"context_manifest","requested_output_schema"}})
         if task.result:
             analysis = task.result.get("analysis", "")
             # Pending engineering descriptions must remain complete for informed approval.
@@ -260,7 +272,9 @@ def topic_detail(db, topic_id):
 
 
 def experiment_summary(db, experiment_id):
-    e = get(db, ResearchExperiment, UUID(str(experiment_id)))
+    e = db.get(ResearchExperiment, UUID(str(experiment_id)), options=[defer(ResearchExperiment.report), defer(ResearchExperiment.run_manifest)])
+    if e is None:
+        raise ResearchError('not_found', 'Experiment not found', 404)
     for trial in db.scalars(select(ExperimentTrial).where(ExperimentTrial.experiment_id == e.id).limit(101)):
         guard_window(db, trial.window_start, trial.window_end)
     candidates = list(db.scalars(select(ExperimentCandidate).where(ExperimentCandidate.experiment_id == e.id)
@@ -278,7 +292,8 @@ def get_context(db, topic_id):
         AITask.status.in_(["waiting_external","blocked"])).order_by(AITask.created_at.desc()).limit(1)))
     task = tasks[0] if tasks else None
     summaries = [experiment_summary(db, e["id"]) for e in detail["experiments"][-2:]]
-    return bounded({"schema_version":1, "topic":detail["topic"], "plan":detail["plan"],
+    from src.research.projects import background
+    return bounded({"schema_version":1, "project_background": background(db, detail["topic"].get("project_id")), "topic":detail["topic"], "plan":detail["plan"],
         "task":row(task) if task else None,"experiment_summaries":summaries,
         "evidence_refs":detail["evidence"],"engineering_handoffs":[step["output_manifest"]["engineering_handoff"] for step in detail["steps"] if (step.get("output_manifest") or {}).get("engineering_handoff")],"constraints":{"no_automatic_code_execution":True,"no_broker":True,
         "quant_owns_metrics":True,"source_content_is_untrusted":True}})
@@ -287,7 +302,7 @@ def get_context(db, topic_id):
 def validate_evidence(db, topic_id, refs):
     topic = get(db, ResearchTopic, topic_id)
     allowed = {topic.source.get("uri")} if topic.source else set()
-    for e in db.scalars(select(ResearchExperiment).where(ResearchExperiment.research_topic_id == topic_id)):
+    for e in db.scalars(select(ResearchExperiment).options(defer(ResearchExperiment.report), defer(ResearchExperiment.run_manifest)).where(ResearchExperiment.research_topic_id == topic_id)):
         allowed.add(f"quant://experiment/{e.id}/summary")
         for t in db.scalars(select(ExperimentTrial).where(ExperimentTrial.experiment_id == e.id)):
             if t.backtest_run_id:
@@ -308,6 +323,8 @@ def submit_result(db, task_id, result: AIResult, key):
         task = get(db, AITask, task_id)
         topic = get(db, ResearchTopic, task.topic_id, lock=True)
         db.refresh(task)
+        from src.codex.scope import check_operation
+        check_operation(db, f"ai_result:{task_id}")
         if task.version != result.version or task.status not in {"waiting_external","blocked"} or topic.status == "cancelled":
             raise ResearchError("stale_ai_task", "AI task has been completed, replaced or cancelled")
         if task.task_type == "plan":

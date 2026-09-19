@@ -9,7 +9,7 @@ This index contains the maintained documentation for developers and local operat
 - [Project README](../README.md): capabilities, setup, commands, and the main UI and API surfaces.
 - [Signal Center: manual scans, daily reports, immutable charts and operations](signal-center.md)
 - [System architecture](architecture.md): subsystem boundaries, data flow, execution timing, and safety invariants.
-- [Research experiments](research-experiments.md): experiment inputs, trial lifecycle, stop policies, reports, and recovery.
+- [Research experiments](research-experiments.md): research projects, project AI and summaries, research workspace, candidate comparison, evidence lineage, trial lifecycle, reports and recovery.
 - [Backtest performance and worker operations](backtest-performance.md): shared native-kernel boundaries, typed COPY persistence, durable jobs, benchmark gates, and recovery.
 - [Tushare A-share data](tushare-a-share-data.md): Shanghai, Shenzhen, and Beijing identities, daily bars, adjustments, features, backtest basket, and safe import workflow.
 - [Stock basket screening](stock-basket-screening.md): paginated selection, industry/market-cap filters, manual snapshots and approved database rollout.
@@ -29,3 +29,5 @@ This index contains the maintained documentation for developers and local operat
 - Agent contribution rules: `AGENTS.md`.
 
 If a guide disagrees with implementation or tests, treat implementation and tests as authoritative and update the guide in the same change.
+
+- [Platform Codex chat, model selection and automatic analysis](codex-chat.md)

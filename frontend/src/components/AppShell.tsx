@@ -2,7 +2,7 @@ import * as Dialog from "radix-ui/dialog";
 import * as Tooltip from "radix-ui/tooltip";
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 
 import { useI18n } from "@/i18n/provider";
@@ -99,11 +99,13 @@ export default function AppShell({
 
   const navContent = (mobile = false) => (
     <nav className={mobile ? styles.mobileNav : styles.primaryNav} aria-label={isZh ? "主导航" : "Primary navigation"}>
-      {WORKSPACE_NAV_ITEMS.map((item) => {
+      {WORKSPACE_NAV_ITEMS.map((item, index) => {
         const active = isWorkspaceRouteActive(router.pathname, item.href);
         const label = navLabels[item.key];
         return (
-          <Tooltip.Root key={item.href} delayDuration={350}>
+          <Fragment key={item.href}>
+          {(index === 0 || WORKSPACE_NAV_ITEMS[index - 1].group !== item.group) && <span className={cx(styles.navGroup, styles.navLabel)}>{({ research: isZh ? "研究" : "Research", observe: isZh ? "观察与执行" : "Observe & Execute", tools: isZh ? "工具" : "Tools" })[item.group]}</span>}
+          <Tooltip.Root delayDuration={350}>
             <Tooltip.Trigger asChild>
               <Link href={item.href} aria-current={active ? "page" : undefined} className={cx(styles.navLink, active && styles.navLinkActive)} onClick={() => mobile && setMobileNavOpen(false)}>
                 <NavIcon navKey={item.key} className={styles.navIcon} />
@@ -112,11 +114,12 @@ export default function AppShell({
             </Tooltip.Trigger>
             {!mobile ? <Tooltip.Portal><Tooltip.Content side="right" sideOffset={9} className={`workspace-tooltip ${motion.popover}`}>{label}</Tooltip.Content></Tooltip.Portal> : null}
           </Tooltip.Root>
+          </Fragment>
         );
       })}
-      <Link href="/strategies/new" className={styles.quickCreate} onClick={() => mobile && setMobileNavOpen(false)}>
+      <Link href="/research?create=1" className={styles.quickCreate} onClick={() => mobile && setMobileNavOpen(false)}>
         <span aria-hidden="true" style={{ fontSize: 20, lineHeight: 1 }}>+</span>
-        <span className={cx(styles.quickCreateLabel, styles.navLabel)}>{messages.nav.newStrategy}</span>
+        <span className={cx(styles.quickCreateLabel, styles.navLabel)}>{isZh ? "新建研究" : "New Research"}</span>
       </Link>
     </nav>
   );

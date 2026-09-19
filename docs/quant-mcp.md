@@ -17,7 +17,7 @@ PAPER_TRADING_SCHEDULER_ENABLED = "false"
 PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS = "false"
 ```
 
-The adapter requires local database access, not an OpenAI API key. Do not put credentials in questions, plans, outputs or logs. Configure secrets through your normal private environment. The application never rewrites Codex configuration automatically. Register this server explicitly in Codex; no automatic Codex worker is launched.
+The adapter requires local database access, not an OpenAI API key. Do not put credentials in questions, plans, outputs or logs. Configure secrets through your normal private environment. The application never rewrites Codex configuration automatically. Register this external server explicitly in Codex. Platform chat uses an independent codex_worker with a restricted Topic MCP profile; see [platform chat](codex-chat.md).
 
 ## Tool profile
 

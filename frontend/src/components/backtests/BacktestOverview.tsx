@@ -11,7 +11,7 @@ function formatCurrency(value: number | null | undefined, locale: string): strin
     : "-";
 }
 
-export default function BacktestOverview({ run, children }: { run: BacktestSummaryOut; children?: ReactNode }) {
+export default function BacktestOverview({ run, children }: { run: Omit<BacktestSummaryOut, "research_context">; children?: ReactNode }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   return (

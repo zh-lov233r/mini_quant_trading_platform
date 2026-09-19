@@ -1,0 +1,20 @@
+import Link from 'next/link';
+import { useRouter } from 'next/router';
+import { useI18n } from '@/i18n/provider';
+import { researchMessages, researchStatus, workspaceMessages } from '@/i18n/messages/research';
+import type { TopicDetail } from '@/types/research-topics';
+import { EvidenceCards } from './WorkspacePanels';
+import styles from '@/styles/Research.module.css';
+
+export function TopicConclusion({ data }: { data: TopicDetail }) {
+  const { locale } = useI18n(); const m = researchMessages[locale];
+  return <><h2>{m.conclusion}</h2>{data.conclusion_unavailable_reason&&<p role="alert">{data.conclusion_unavailable_reason}</p>}{data.conclusion ? <><p className={styles.prose}>{data.conclusion.text}</p><time>{new Date(data.conclusion.created_at).toLocaleString(locale)}</time><EvidenceCards items={data.evidence.filter(e => data.conclusion?.evidence_refs.includes(e.uri))} /></> : <><p>{locale === 'zh-CN' ? '尚未保存结论。计算状态不代表假设已获支持，请检查已有实验与证据。' : 'No conclusion has been saved. Computation status does not establish support for the hypothesis. Inspect the available experiments and evidence.'}</p><EvidenceCards items={data.evidence} /></>}</>;
+}
+export default function TopicEvidence({ data }: { data: TopicDetail }) {
+  const { locale } = useI18n(); const m = researchMessages[locale], w = workspaceMessages[locale]; const router = useRouter();
+  return <div className={styles.stack}><h2>{locale === 'zh-CN' ? '实验与比较' : 'Experiments & Comparison'}</h2>
+    {data.summary.phase === 'cancelled' && <p>{locale === 'zh-CN' ? '研究已取消，已保存的结果仍可复核。' : 'Research was cancelled. Saved results remain available for review.'}</p>}
+    {!data.experiments.length ? <p>{m.noExperiments}</p> : data.experiments.map((e, i) => <article className={styles.card} key={e.id} data-selected={router.query.experiment === e.id}><div><strong>{m.experiments} {i + 1}</strong><p>{researchStatus(e.status, locale)} · {e.progress.completed || 0} / {e.progress.total || 0}</p></div><Link href={{pathname:`/research/experiments/${e.id}`,query:{returnTo:router.asPath}}}>{w.viewExperiment} →</Link></article>)}
+    <h2>{m.evidence}</h2><EvidenceCards items={data.evidence} />
+  </div>;
+}

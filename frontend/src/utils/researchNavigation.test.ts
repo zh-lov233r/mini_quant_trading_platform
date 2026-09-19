@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest';
+import { defaultChatExpanded, defaultResearchTab, selectedResearchTab, researchView, pageOffset, safeExperimentReturn } from './researchNavigation';
+import { compareTrialGroups, selectedCandidates, toggleCandidate } from './researchComparison';
+import type { ExperimentCandidate, ExperimentTrial } from '@/types/research';
+describe('research navigation and comparison', () => {
+  it('uses phase defaults while preserving an explicit tab', () => {
+    expect(defaultResearchTab('approval')).toBe('plan'); expect(defaultResearchTab('completed')).toBe('conclusion');
+    expect(defaultResearchTab('cancelled')).toBe('evidence'); expect(defaultResearchTab('engineering')).toBe('activity');
+    expect(selectedResearchTab('activity', 'approval')).toBe('activity'); expect(selectedResearchTab('bad', 'analysis')).toBe('evidence');
+    expect(defaultChatExpanded('analysis')).toBe(true); expect(defaultChatExpanded('experiment')).toBe(false);
+    expect(researchView('bad')).toBe('attention'); expect(pageOffset('-20')).toBe(0); expect(pageOffset('41')).toBe(40);
+  });
+  it('restores only the persisted owning experiment', () => {
+    const base = '/research/experiments/e';
+    expect(safeExperimentReturn(`${base}?round=all&candidates=a,b&compare=1`, 'e')).toBe(`${base}?round=all&candidates=a,b&compare=1`);
+    for (const url of ['https://evil.test'+base, '//evil.test'+base, '/research/experiments/other', '/research/experiments/e/../other']) expect(safeExperimentReturn(url, 'e')).toBe(base);
+  });
+  it('bounds cross-round selection and ignores candidates from another experiment', () => {
+    const candidates = ['a','b','c','d','e'].map((id, i): ExperimentCandidate => ({id,experimentId:'x',roundId:`r${i}`,ordinal:i,overrides:{},params:{},paramsHash:id,rationale:null,aggregateMetrics:{},paretoRank:null,promotedStrategyId:null}));
+    expect(selectedCandidates('a,b,other,c,d,e', candidates).map(c => c.id)).toEqual(['a','b','c']);
+    expect(toggleCandidate(['a','b','c','d'], 'e')).toEqual(['a','b','c','d']); expect(toggleCandidate(['a','b'], 'a')).toEqual(['b']);
+  });
+  it('aligns actual windows and costs without conflating missing or failed results', () => {
+    const trial: ExperimentTrial = {id:'t',trialKey:'t',ordinal:1,status:'failed',sampleKind:'out_of_sample',costScenario:'base',params:{},paramsHash:'p',windowStart:'2024-01-01',windowEnd:'2024-12-31',costConfig:{slippageBps:5},backtestRunId:null,backtestDeletedAt:null,candidateId:'a',metrics:{total_return:null},attempt:1,errorCode:null,errorMessage:null,cancelRequestedAt:null};
+    const differentCost = {...trial,id:'u',candidateId:'b',costConfig:{slippageBps:10}};
+    const differentWindow = {...trial,id:'v',windowEnd:'2024-10-01'};
+    expect(compareTrialGroups([trial,differentCost,differentWindow], ['a','b'], '', '').length).toBe(3);
+    expect(compareTrialGroups([trial], ['a'], 'in_sample', '')).toEqual([]);
+    expect(compareTrialGroups([trial], ['a'], '', '')[0][1][0].metrics.total_return).toBeNull();
+  });
+});

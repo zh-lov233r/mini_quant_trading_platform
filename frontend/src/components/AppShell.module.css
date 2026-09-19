@@ -99,3 +99,6 @@
   .pageActions > * { min-height: 44px; }
   .dialogContent,.navDialogContent { width: 100vw; max-width: none; }
 }
+
+.navGroup { padding: 16px 12px 4px; font-size: 11px; color: #94a3b8; letter-spacing: .06em; }
+.shellCollapsed .primaryNav .navGroup { font-size: 0; height: 10px; padding: 0; border-top: 1px solid #263448; margin: 8px; }

@@ -60,7 +60,7 @@
   - 支持已注册的 `support_resistance` 研究：冻结支撑区反弹入场，保留通道与风险筛选；平仓后可在同一区域再次满足条件入场
   - 股票阶段身份与四状态分类独立；收盘破坏或区域冲突结束整个旧阶段，独立有效性研究采用检测器 revision 14
 
-研究现使用 Quant 持有的 Topic、批准后不可变的 Plan、独立 research worker 和 STDIO MCP 外部 Codex 分析。信号中心保持独立。参见[研究](docs/research-experiments.zh-CN.md)、[MCP](docs/quant-mcp.zh-CN.md)和[上线步骤](docs/research-operations.zh-CN.md)。
+研究现使用 Quant 持有的 Topic、批准后不可变的 Plan、独立 research worker 和 STDIO MCP 平台／外部 Codex 分析。信号中心保持独立。参见[研究](docs/research-experiments.zh-CN.md)、[MCP](docs/quant-mcp.zh-CN.md)和[上线步骤](docs/research-operations.zh-CN.md)。
 
 ## 技术栈
 
@@ -113,10 +113,12 @@
 
 ## 前端页面
 
+平台默认打开研究项目首页 `/research`，由项目组织课题，课题管理方案、实验、候选比较、回测复盘与结论；策略库分开呈现生命周期和可追溯证据，运行总览保留在 `/dashboard`。详情参见[研究工作台](docs/research-experiments.zh-CN.md)。项目功能需要显式执行 `project-schema` 升级；浏览页面和创建课题不启动研究计算或订单提交。
+
 当前前端页面主要包括：
 
 - `/dashboard`
-- `/strategies`：提供按策略大类导航、数量统计和类型色彩识别
+- `/strategies`：提供按策略大类导航、数量统计和类型色彩识别；卡片跨行等宽等高，筛选后保持列宽，窄屏操作按钮自动换行。说明最多显示两行，超出部分省略；预览和详情页保留完整内容。
 - `/strategies/new`
 - `/strategies/[strategyId]`
 - `/backtests`
@@ -244,7 +246,7 @@ ALPACA_BASE_URL=https://paper-api.alpaca.markets
 
 ### 5. 启动开发环境
 
-`make dev` 会启动 backend、frontend 和按需 backtest manager。该完整平台入口会强制关闭 paper 调度与订单提交：
+`make dev` 会启动 backend、frontend、research 与 Codex worker、Signal Center worker 和按需 backtest manager。Codex 轻量调度循环常驻，有登录、账号刷新、对话或已批准的分析任务时自动启动执行进程，空闲 60 秒后关闭执行进程；调度循环退出后在 2 秒后重启；使用部分启动方式时可单独运行 `make codex-worker`。worker 启动与空闲退出在后台完成，课题聊天区保留账号和对话操作，不展示 worker 状态。该完整平台入口会强制关闭 paper 调度与订单提交：
 
 ```bash
 make dev
@@ -541,11 +543,11 @@ PaperTradingAccount
 
 后端使用固定数量的批量查询与窗口查询，不逐账户调用 overview，不读取交易、信号或权益明细。需要检查当前策略参数是否合法，因此参数读取与校验成本仍随策略数量增长；查询次数固定不等同于耗时恒定。数据库或程序故障会暴露为请求失败，异常 JSON 仅影响对应证据。数据库结构、交易与回测语义均未改变，无需迁移。回滚使用代码版本，不保留第二套 Dashboard。
 
-## Agent 研究工作台
+## 研究工作台
 
-`/strategies/new` 会先区分手工创建和 Agent 辅助研究。手工路径读取 catalog 默认值，以人类可读百分比、核心/高级参数分层和只读校验接口完成五步创建，校验通过后只保存 Draft。Agent 路径跳转到 `/research?mode=category|algorithm&source=strategy-create`，预选对应研究模式并提供返回创建中心的入口。
+研究以项目为入口，按「问题 → 方案 → 审批 → 多轮实验与分析 → 保存结论 → 项目认识」推进。项目优先展示待办、推进中课题和最新结论；课题集中显示阶段及主要操作；实验分为进度、结果、候选比较和运行明细。本轮计算计数与整个方案预算分开，结果读取已保存分析，不因浏览触发模型或计算。
 
-`/research` 只保留两个入口。“已有引擎大类研究”让用户选择 catalog handler，自动创建经过校验的 draft，并在实验审批后执行最多 5 轮 / 100 个实际回测的自适应 Pareto 研究；“新算法研究”只交付 Draft PR，不自动合并、部署或回测。旧有限网格实验继续只读，但创建流程已下线。详见[研究实验](docs/research-experiments.zh-CN.md)。
+桌面课题／实验使用共享 AI 侧栏，窄屏使用可键盘操作的抽屉，往返保留未发送输入。证据导航保留筛选与比较，完整报告按章节分页读取。本次展示与只读接口更新无需 Schema 迁移，不修改历史数据、指标或交易行为；此前项目功能的显式升级仍见运维指南。详见[研究实验](docs/research-experiments.zh-CN.md)和 [Codex 聊天](docs/codex-chat.zh-CN.md)。
 
 ## 文档
 
@@ -557,3 +559,7 @@ PaperTradingAccount
 - [支撑线与压力线策略](docs/support-resistance-strategy.zh-CN.md)
 
 `docs/` 下带日期的交付和验证报告属于历史证据，不纳入当前文档导航，也不能替代上述长期指南。
+
+- [平台 Codex 对话、模型选择与自动分析](docs/codex-chat.zh-CN.md)
+
+研究工作台现以项目管理长期目标、课题和可追溯摘要，并提供项目级 AI 讨论。已有课题保留为未归属，可手动整理；新建课题不启动计算。部署需执行显式项目结构升级，详见[研究项目](docs/research-experiments.zh-CN.md#研究项目)及[升级与恢复](docs/research-operations.zh-CN.md#研究项目结构升级)。

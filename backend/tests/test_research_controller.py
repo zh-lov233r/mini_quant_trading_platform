@@ -133,6 +133,28 @@ class ResearchControllerTests(TestCase):
         payload=copy.deepcopy(self.payload);payload["parameter_space"]={"execution.order_type":[1]}
         with self.assertRaises(ValueError):s.validate_plan(self.db,self.topic["id"],PlanDraft.model_validate(payload))
 
+    def test_sr_integer_search_space_validates_and_survives_saved_plan(self):
+        payload=copy.deepcopy(self.payload)
+        payload.update(strategy_type='support_resistance',strategy_id=None,
+            parameter_space={f'signal.pivot_{side}_bars':[1,2,3,5,8] for side in ('left','right')},
+            initial_candidates=[{'overrides':{'signal.pivot_left_bars':3,'signal.pivot_right_bars':3}}])
+        draft=PlanDraft.model_validate(payload)
+        snapshot=s.validate_plan(self.db,self.topic['id'],draft)
+        self.assertEqual(snapshot['initial_trial_count'],4)
+        saved=s.save_plan(self.db,self.topic['id'],draft,'sr-integers');self.db.commit()
+        plan=self.db.get(ResearchPlan,saved['plan_id'])
+        restored=PlanDraft.model_validate(plan.spec)
+        for values in restored.parameter_space.values():
+            self.assertEqual(values,[1,2,3,5,8])
+            self.assertTrue(all(type(value) is int for value in values))
+        self.assertIsNone(plan.approved_at)
+        self.assertEqual(self.db.scalar(select(func.count()).select_from(BacktestJob)),0)
+        for invalid in (1.5,True,'1'):
+            with self.subTest(invalid=invalid):
+                payload['parameter_space']['signal.pivot_left_bars']=[invalid]
+                with self.assertRaisesRegex(ValueError,'must be an integer'):
+                    s.validate_plan(self.db,self.topic['id'],PlanDraft.model_validate(payload))
+
     def test_engineering_handoff_requires_user_approval_and_runs_no_code(self):
         step=self.start();task=self.finish_round(step)
         result=AIResult(version=1,outcome='engineering',analysis='Investigate a native implementation issue in an isolated worktree.',evidence_refs=[f'quant://experiment/{step.experiment_id}/summary'])

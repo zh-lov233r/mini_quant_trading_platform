@@ -157,7 +157,13 @@ export interface BacktestRunOut {
   updated_at?: string | null;
 }
 
+export interface BacktestResearchContext {
+  topic_id: string; topic_title: string; plan_revision: number | null;
+  experiment_id: string; experiment_name: string | null; round_ordinal: number | null;
+  candidate_id: string | null; candidate_ordinal: number | null; sample_kind: string | null; cost_scenario: string | null;
+}
 export interface BacktestSummaryOut extends BacktestRunOut {
+  research_context: BacktestResearchContext | null;
   latest_snapshot?: BacktestSnapshotPoint | null;
   transaction_count: number;
 }
@@ -247,6 +253,7 @@ export interface BacktestComparisonCurvesOut {
 }
 
 export interface BacktestDetailOut extends BacktestRunOut {
+  research_context?: BacktestResearchContext | null;
   latest_snapshot?: BacktestSnapshotPoint | null;
   transaction_count: number;
   equity_curve: BacktestEquityPoint[];

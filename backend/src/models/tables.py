@@ -1212,11 +1212,42 @@ class SignalDataReady(Base):
 
 
 # Research is owned by Quant; external AI sessions are never workflow identity.
+class ResearchProject(Base):
+    __tablename__ = "research_projects"
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String(160), nullable=False)
+    goal = Column(Text, nullable=False)
+    background = Column(Text, nullable=False, default="")
+    scope = Column(Text, nullable=False, default="")
+    revision = Column(Integer, nullable=False, default=1)
+    current_summary_id = Column(String(64))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc, onupdate=datetime_utc)
+    archived_at = Column(DateTime(timezone=True))
+
+
+class ResearchProjectSummary(Base):
+    __tablename__ = "research_project_summaries"
+    __table_args__ = (UniqueConstraint("project_id", "revision", name="uq_project_summary_revision"),
+                     UniqueConstraint("turn_id", name="uq_project_summary_turn"))
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(64), ForeignKey("research_projects.id"), nullable=False, index=True)
+    revision = Column(Integer, nullable=False)
+    project_revision = Column(Integer, nullable=False)
+    turn_id = Column(String(64), ForeignKey("codex_turns.id"), nullable=False)
+    content = Column(JSON_VARIANT, nullable=False)
+    sources = Column(JSON_VARIANT, nullable=False)
+    evidence_fingerprint = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+
 class ResearchTopic(Base):
     __tablename__ = "research_topics"
     __table_args__ = (CheckConstraint("status IN ('draft','planning','running','waiting_ai','waiting_user','completed','cancelled')", name="ck_research_topic_status"),)
     id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
     title = Column(String(160), nullable=False)
+    project_id = Column(String(64), ForeignKey("research_projects.id"), index=True)
+    creation_context = Column(JSON_VARIANT, nullable=False, default=dict)
     question = Column(Text, nullable=False)
     hypothesis = Column(Text)
     status = Column(String(24), nullable=False, default="planning", index=True)
@@ -1315,3 +1346,90 @@ class ResearchWorkerHeartbeat(Base):
     id = Column(Integer, primary_key=True)
     updated_at = Column(DateTime(timezone=True), nullable=False)
     snapshot = Column(JSON_VARIANT, nullable=False)
+
+
+class CodexConversation(Base):
+    __tablename__ = "codex_conversations"
+    __table_args__ = (CheckConstraint("(topic_id IS NOT NULL AND project_id IS NULL AND id = topic_id) OR (project_id IS NOT NULL AND topic_id IS NULL AND id = project_id)", name="ck_codex_conversation_owner"),)
+    id = Column(String(64), primary_key=True)
+    topic_id = Column(String(64), ForeignKey("research_topics.id"), unique=True)
+    project_id = Column(String(64), ForeignKey("research_projects.id"), unique=True)
+    context_fingerprint = Column(String(64))
+    thread_id = Column(String(128), unique=True)
+    driver = Column(String(24), nullable=False, default="platform_codex")
+    generation = Column(Integer, nullable=False, default=1)
+    config_id = Column(String(64))
+    approved_config_id = Column(String(64))
+    approved_plan_id = Column(String(64), ForeignKey("research_plans.id"))
+    paused = Column(Boolean, nullable=False, default=True)
+    block_reason = Column(String(80))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+
+class CodexConfiguration(Base):
+    __tablename__ = "codex_configurations"
+    __table_args__ = (UniqueConstraint("conversation_id", "revision", name="uq_codex_config_revision"),)
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_id = Column(String(64), ForeignKey("codex_conversations.id"), nullable=False, index=True)
+    revision = Column(Integer, nullable=False)
+    model = Column(String(128), nullable=False)
+    effort = Column(String(24), nullable=False)
+    max_auto_turns = Column(Integer, nullable=False)
+    timeout_seconds = Column(Integer, nullable=False, default=900)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+
+class CodexTurn(Base):
+    __tablename__ = "codex_turns"
+    __table_args__ = (
+        UniqueConstraint("ai_task_id", "task_version", name="uq_codex_task_attempt"),
+        CheckConstraint("status IN ('queued','dispatching','running','completed','failed','interrupted','uncertain','cancelled')", name="ck_codex_turn_status"),
+    )
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_id = Column(String(64), ForeignKey("codex_conversations.id"), nullable=False, index=True)
+    config_id = Column(String(64), ForeignKey("codex_configurations.id"), nullable=False)
+    plan_id = Column(String(64), ForeignKey("research_plans.id"))
+    ai_task_id = Column(String(64), ForeignKey("ai_tasks.id"))
+    task_version = Column(Integer)
+    generation = Column(Integer, nullable=False)
+    kind = Column(String(16), nullable=False, default="chat")
+    status = Column(String(24), nullable=False, default="queued", index=True)
+    context_manifest = Column(JSON_VARIANT, nullable=False, default=dict)
+    user_text = Column(Text, nullable=False)
+    assistant_text = Column(Text, nullable=False, default="")
+    remote_turn_id = Column(String(128))
+    effective_model = Column(String(128))
+    effective_effort = Column(String(24))
+    usage = Column(JSON_VARIANT)
+    error_code = Column(String(80))
+    interrupt_requested = Column(Boolean, nullable=False, default=False)
+    lease_until = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+    started_at = Column(DateTime(timezone=True))
+    completed_at = Column(DateTime(timezone=True))
+
+
+class CodexEvent(Base):
+    __tablename__ = "codex_events"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    conversation_id = Column(String(64), ForeignKey("codex_conversations.id"), nullable=False, index=True)
+    turn_id = Column(String(64), ForeignKey("codex_turns.id"))
+    kind = Column(String(48), nullable=False)
+    payload = Column(JSON_VARIANT, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+
+class CodexRuntime(Base):
+    __tablename__ = "codex_runtime"
+    id = Column(Integer, primary_key=True)
+    snapshot = Column(JSON_VARIANT, nullable=False, default=dict)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+
+class CodexCommand(Base):
+    __tablename__ = "codex_commands"
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    method = Column(String(32), nullable=False)
+    status = Column(String(24), nullable=False, default="queued")
+    result = Column(JSON_VARIANT)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)

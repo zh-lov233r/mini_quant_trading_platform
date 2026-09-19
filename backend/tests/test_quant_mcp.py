@@ -14,7 +14,8 @@ class QuantMCPTests(unittest.TestCase):
         self.patcher=patch('src.mcp.server.SessionLocal',self.factory);self.patcher.start()
     def tearDown(self):self.patcher.stop();self.engine.dispose()
     def test_allowlist_and_import_have_no_application_or_scheduler_side_effect(self):
-        self.assertEqual(len(TOOLS),16)
+        self.assertEqual(len(TOOLS),20)
+        self.assertTrue({'get_project_context','list_project_topics','get_project_evidence','save_project_summary'}.issubset(TOOLS))
         completed=subprocess.run([sys.executable,'-c',"import sys; import src.mcp.server; assert 'src.main' not in sys.modules; assert not any('signal_center' in m or 'paper_trading_scheduler' in m or 'agentops' in m for m in sys.modules)"],capture_output=True,text=True)
         self.assertEqual(completed.returncode,0,completed.stderr)
         result,error=invoke('approve_research_plan',{})

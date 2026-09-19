@@ -425,7 +425,7 @@ class ExperimentOut(BaseModel):
     spec: dict[str, Any]
     run_manifest: dict[str, Any] = Field(alias="runManifest")
     progress: dict[str, Any]
-    report: dict[str, Any]
+    report: dict[str, Any] = Field(description="Execution summary only. Read full saved evidence via /report/sections or the /report export.")
     error_code: str | None = Field(default=None, alias="errorCode")
     error_message: str | None = Field(default=None, alias="errorMessage")
     started_at: datetime | None = Field(default=None, alias="startedAt")
@@ -451,3 +451,24 @@ ExperimentStatus = Literal[
     "cancel_requested",
     "cancelled",
 ]
+
+
+class ReportField(BaseModel):
+    key: str
+    kind: Literal['object', 'array', 'value']
+    value: str | int | float | bool | None
+    total: int
+    truncated: bool
+
+
+class ReportEntry(ReportField):
+    fields: list[ReportField]
+
+
+class ReportSectionOut(BaseModel):
+    kind: Literal['object', 'array', 'text', 'value']
+    value: str | int | float | bool | None
+    items: list[ReportEntry]
+    total: int
+    offset: int
+    next_offset: int | None

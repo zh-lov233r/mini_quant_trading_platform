@@ -1,3 +1,4 @@
+import {useRouter} from 'next/router';
 import Link from 'next/link';
 import { useI18n } from '@/i18n/provider';
 import { researchMessages, researchStatus, workspaceMessages } from '@/i18n/messages/research';
@@ -10,8 +11,9 @@ export function SourceIdentity({ source }: { source: ResearchSource }) {
   if (!source.id) return null;
   return <p className={styles.small}>{m.source}: {source.available ? <Link href={`/${source.type === 'strategy' ? 'strategies' : 'backtests'}/${source.id}`}>{source.name || source.id} · v{source.version}</Link> : <>{source.name || source.id} · v{source.version}<br /><span className={styles.error}>{workspaceMessages[locale].sourceMissing}</span></>}</p>;
 }
-export function BudgetSummary({ budget }: { budget: ResearchBudget }) {
+export function BudgetSummary({ budget, compact = false }: { budget: ResearchBudget; compact?: boolean }) {
   const { locale } = useI18n(); const m = researchMessages[locale], w = workspaceMessages[locale];
+  if (compact) return <><div className={styles.contextBar}><span>{w.allocated}: {budget.allocated} / {budget.limit}</span><span>{w.finished}: {budget.completed}</span><span>{w.failed}: {budget.failed}</span><span>{w.cancelled}: {budget.cancelled}</span><span>{w.reserved}: {budget.holdout_reserved}</span><span>{w.remaining}: {budget.remaining}</span></div><p className={styles.small}>{w.deadline}: {budget.deadline ? new Date(budget.deadline).toLocaleString(locale) : w.noDeadline}{budget.expired && <span className={styles.error}> · {w.expired}</span>}</p></>;
   return <><dl className={styles.metrics}>{[[m.trialBudget, budget.limit], [w.allocated, budget.allocated], [w.finished, budget.completed], [w.failed, budget.failed], [w.cancelled, budget.cancelled], [w.reserved, budget.holdout_reserved], [w.remaining, budget.remaining]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className={styles.small}>{budget.approved ? w.frozen : w.proposal} · {w.deadline}: {budget.deadline ? new Date(budget.deadline).toLocaleString(locale) : budget.approved ? w.noDeadline : w.deadlinePending}</p><p className={styles.muted}>{w.timeNote}</p>{budget.expired && <p className={styles.error}>{w.expired}</p>}</>;
 }
 export function Parameters({ values }: { values: Record<string, unknown> }) {
@@ -38,6 +40,7 @@ export function PlanReview({ plan, previous }: { plan: ResearchPlan; previous: R
   </div>;
 }
 export function EvidenceCards({ items }: { items: ResearchEvidence[] }) {
+  const router=useRouter();
   const { locale } = useI18n(); const m = researchMessages[locale], w = workspaceMessages[locale];
-  return !items.length ? <p className={styles.muted}>{m.noEvidence}</p> : <div className={styles.cards}>{items.map((e, i) => { const href = evidenceHref(e); return <article key={e.uri} className={styles.evidence} id={`evidence-${e.id}`}><div className={styles.toolbar}><strong>{i + 1}. {e.kind === 'experiment' ? m.experiments : e.kind === 'backtest' ? w.backtestEvidence : w.strategyLabel} · {e.name}</strong><span className={styles.badge}>{!e.available ? w.missing : e.status === 'sealed' ? w.sealed : researchStatus(e.status, locale)}</span></div>{e.start_date && <p>{e.start_date} — {e.end_date}</p>}{e.sample_size !== null && <p>{e.kind === 'backtest' ? w.trades : w.sample}: {e.sample_size}</p>}<dl className={styles.metrics}>{Object.entries(e.metrics).map(([key, value]) => <div key={key}><dt>{metricName(key, locale)}</dt><dd>{metricValue(key, value, locale)}</dd></div>)}</dl>{href && <Link className={styles.button} href={href}>{w.viewEvidence}</Link>}<details><summary>{w.technical}</summary><code className={styles.instruction}>{e.uri}</code></details></article>; })}</div>;
+  return !items.length ? <p className={styles.muted}>{m.noEvidence}</p> : <div className={styles.cards}>{items.map((e, i) => { const href = evidenceHref(e); return <article key={e.uri} className={styles.evidence} id={`evidence-${e.id}`}><div className={styles.toolbar}><strong>{i + 1}. {e.kind === 'experiment' ? m.experiments : e.kind === 'backtest' ? w.backtestEvidence : w.strategyLabel} · {e.name}</strong><span className={styles.badge}>{!e.available ? w.missing : e.status === 'sealed' ? w.sealed : researchStatus(e.status, locale)}</span></div>{e.start_date && <p>{e.start_date} — {e.end_date}</p>}{e.sample_size !== null && <p>{e.kind === 'backtest' ? w.trades : w.sample}: {e.sample_size}</p>}<dl className={styles.metrics}>{Object.entries(e.metrics).map(([key, value]) => <div key={key}><dt>{metricName(key, locale)}</dt><dd>{metricValue(key, value, locale)}</dd></div>)}</dl>{href && <Link className={styles.button} href={{pathname:href,query:{returnTo:router.asPath}}}>{w.viewEvidence}</Link>}<details><summary>{w.technical}</summary><code className={styles.instruction}>{e.uri}</code></details></article>; })}</div>;
 }

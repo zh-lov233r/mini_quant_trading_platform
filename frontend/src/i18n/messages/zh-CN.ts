@@ -30,13 +30,13 @@ export const zhCNMessages = {
   },
   nav: {
     signals: "信号中心",
-    dashboard: "总览",
+    dashboard: "运行总览",
     strategies: "策略库",
     stockBaskets: "股票池",
     newStrategy: "创建策略",
-    backtests: "回测",
-    backtestTasks: "回测任务",
-    research: "Agent 研究",
+    backtests: "回测工作台",
+    backtestTasks: "任务中心",
+    research: "研究工作台",
     paperTrading: "Paper Trading",
   },
   strategyTemplates: {

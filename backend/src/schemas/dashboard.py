@@ -59,6 +59,10 @@ class DashboardStrategyEvidence(BaseModel):
     finished_at: datetime | None = None
     experiment_id: str | None = None
     candidate_id: str | None = None
+    source_topic_id: str | None = None
+    source_topic_title: str | None = None
+    source_match: Literal["none", "matched", "historical", "unknown"] = "none"
+    verification_run_id: str | None = None
     verification_status: Literal["queued", "running", "completed", "failed", "cancelled"] | None = None
     issues: list[str] = Field(default_factory=list)
 

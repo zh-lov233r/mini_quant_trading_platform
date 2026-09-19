@@ -1,3 +1,5 @@
+import StrategyEvidencePanel from '@/components/research/StrategyEvidence';
+import researchStyles from '@/styles/Research.module.css';
 import RelatedResearch from "@/components/research/RelatedResearch";
 import ResearchLaunchButton from "@/components/research/ResearchLaunchButton";
 import type { CSSProperties, FormEvent } from "react";
@@ -408,6 +410,8 @@ export default function StrategyDetailPage() {
         </>
       }
     >
+      {strategy && <section className={researchStyles.panel}><strong>{strategy.name} · v{strategy.version}</strong><p>{strategy.strategy_type} · {strategy.status}</p><p>{getStrategyDescription(strategy)}</p></section>}
+      {strategy && <StrategyEvidencePanel strategyId={strategy.id} />}
       {strategy ? <RelatedResearch sourceType="strategy" sourceId={strategy.id} /> : null}
       {loading ? <p>{isZh ? "加载中..." : "Loading..."}</p> : null}
       {error ? <p style={{ color: "#fda4af" }}>{error}</p> : null}
@@ -436,6 +440,283 @@ export default function StrategyDetailPage() {
 
       {!loading && !error && strategy ? (
         <>
+
+
+          {sectionCard(
+            isZh ? "与之相关的运行与回测" : "Relevant Runs & Backtests",
+            isZh ? "" : "",
+            <div
+              style={{
+                display: "grid",
+                gap: 14,
+                fontFamily:
+                  "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
+              }}
+            >
+              {recentRuns.length === 0 && !runsLoading ? (
+                <div
+                  style={{
+                    padding: 16,
+                    borderRadius: 18,
+                    background: "rgba(15, 23, 42, 0.76)",
+                    color: "rgba(148, 163, 184, 0.88)",
+                    lineHeight: 1.7,
+                  }}
+                >
+                  {isZh
+                    ? "这个策略还没有回测记录。你可以直接点上面的“用它回测”，把最近一次运行结果回挂到这里。"
+                    : "This strategy does not have any backtest records yet. Use the backtest action above and the latest run will show up here."}
+                </div>
+              ) : null}
+
+              {recentRuns.length > 0 ? (
+                <>
+                  <div
+                    style={{
+                      padding: 16,
+                      borderRadius: 20,
+                      background:
+                        "linear-gradient(135deg, rgba(8,15,24,0.95), rgba(15,23,42,0.9))",
+                      border: "1px solid rgba(94, 234, 212, 0.18)",
+                      display: "grid",
+                      gap: 12,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: 12,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ display: "grid", gap: 6 }}>
+                        <div style={{ fontSize: 18, fontWeight: 500, color: "#f8fafc" }}>
+                          {isZh ? "最近一次运行" : "Latest Run"}
+                        </div>
+                        <div style={{ color: "rgba(148, 163, 184, 0.88)", lineHeight: 1.6, fontWeight: 400 }}>
+                          {formatDateTime(recentRuns[0].finished_at || recentRuns[0].updated_at, locale)}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        <Badge tone={getRunTone(recentRuns[0].status)}>{recentRuns[0].status}</Badge>
+                        <Badge tone="info">v{recentRuns[0].strategy_version}</Badge>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))",
+                        gap: 10,
+                      }}
+                    >
+                      <div style={miniCardStyle}>
+                        <div style={miniLabelStyle}>{isZh ? "总收益" : "Total Return"}</div>
+                        <div style={miniValueStyle}>
+                          {formatPercent(getMetric(recentRuns[0].summary_metrics, "total_return"), 2)}
+                        </div>
+                      </div>
+                      <div style={miniCardStyle}>
+                        <div style={miniLabelStyle}>{isZh ? "最大回撤" : "Max Drawdown"}</div>
+                        <div style={miniValueStyle}>
+                          {formatPercent(getMetric(recentRuns[0].summary_metrics, "max_drawdown"), 2)}
+                        </div>
+                      </div>
+                      <div style={miniCardStyle}>
+                        <div style={miniLabelStyle}>{isZh ? "终点权益" : "Final Equity"}</div>
+                        <div style={miniValueStyle}>{formatCurrency(recentRuns[0].final_equity, locale)}</div>
+                      </div>
+                      <div style={miniCardStyle}>
+                        <div style={miniLabelStyle}>{isZh ? "交易数" : "Trade Count"}</div>
+                        <div style={miniValueStyle}>
+                          {String(getMetric(recentRuns[0].summary_metrics, "trade_count") ?? "-")}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "grid",
+                        gap: 8,
+                        color: "rgba(148, 163, 184, 0.88)",
+                        lineHeight: 1.6,
+                      }}
+                    >
+                      <div>
+                        {isZh ? "区间" : "Window"}: {recentRuns[0].window_start || "-"} {isZh ? "到" : "to"} {recentRuns[0].window_end || "-"}
+                      </div>
+                      <div>
+                        {isZh ? "基准" : "Benchmark"}: {recentRuns[0].benchmark_symbol || (isZh ? "未设置" : "Not set")}，{isZh ? "初始资金" : "Initial Cash"}{" "}
+                        {formatCurrency(recentRuns[0].initial_cash, locale)}
+                      </div>
+                      {recentRuns[0].basket_name ? <div>{isZh ? "股票组合" : "Basket"}: {recentRuns[0].basket_name}</div> : null}
+                    </div>
+
+                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                      <PageActionLink href={`/backtests/${encodeURIComponent(recentRuns[0].id)}`}>
+                        {isZh ? "查看本次回测" : "View This Backtest"}
+                      </PageActionLink>
+                      <PageActionLink href={`/backtests?strategyId=${encodeURIComponent(strategy.id)}`} primary>
+                        {isZh ? "查看全部记录" : "View All Runs"}
+                      </PageActionLink>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "grid", gap: 10 }}>
+                    <div style={{ fontSize: 16, fontWeight: 700, color: "#f8fafc" }}>
+                      {isZh ? "最近运行记录" : "Recent Runs"}
+                    </div>
+                    {recentRuns.map((run) => (
+                      <Link
+                        key={run.id}
+                        href={`/backtests/${encodeURIComponent(run.id)}`}
+                        style={{
+                          textDecoration: "none",
+                          color: "inherit",
+                          padding: 14,
+                          borderRadius: 18,
+                          border: "1px solid rgba(71, 85, 105, 0.28)",
+                          background: "rgba(15, 23, 42, 0.74)",
+                          display: "grid",
+                          gap: 8,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: 12,
+                            flexWrap: "wrap",
+                            alignItems: "center",
+                          }}
+                        >
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                            <Badge tone={getRunTone(run.status)}>{run.status}</Badge>
+                            <span style={{ fontWeight: 700, color: "#f8fafc" }}>
+                              {run.window_start || "-"} {"->"} {run.window_end || "-"}
+                            </span>
+                          </div>
+                          <span style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13 }}>
+                            {formatDateTime(run.finished_at || run.updated_at, locale)}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))",
+                            gap: 8,
+                            color: "rgba(148, 163, 184, 0.88)",
+                            fontSize: 14,
+                          }}
+                        >
+                          <div>{isZh ? "收益" : "Return"} {formatPercent(getMetric(run.summary_metrics, "total_return"), 2)}</div>
+                          <div>{isZh ? "回撤" : "Drawdown"} {formatPercent(getMetric(run.summary_metrics, "max_drawdown"), 2)}</div>
+                          <div>{isZh ? "终点" : "Final"} {formatCurrency(run.final_equity, locale)}</div>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+
+                  <div style={{ display: "grid", gap: 12 }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 12,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ fontSize: 16, fontWeight: 700, color: "#f8fafc" }}>
+                        {isZh ? "最近信号与成交" : "Recent Signals & Transactions"}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleToggleLatestEvents}
+                        style={{
+                          padding: "10px 14px",
+                          borderRadius: 14,
+                          border: "1px solid rgba(15, 118, 110, 0.2)",
+                          background: showLatestEvents ? "rgba(15, 118, 110, 0.14)" : "#0f766e",
+                          color: showLatestEvents ? "#99f6e4" : "#ffffff",
+                          fontWeight: 700,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {showLatestEvents
+                          ? isZh
+                            ? "收起详情"
+                            : "Collapse"
+                          : isZh
+                            ? "展开查看"
+                            : "Expand"}
+                      </button>
+                    </div>
+                    {!showLatestEvents ? (
+                      <div style={emptyRunBlockStyle}>
+                        {isZh
+                          ? "默认先不加载最近信号与成交，点“展开查看”后再请求最近一次回测详情。"
+                          : "Recent signals and transactions stay collapsed by default. Expand this section to fetch the latest backtest detail."}
+                      </div>
+                    ) : null}
+                    {showLatestEvents && runsLoading ? (
+                      <div style={emptyRunBlockStyle}>{isZh ? "正在加载最近一次回测详情..." : "Loading the latest backtest detail..."}</div>
+                    ) : null}
+                    {showLatestEvents && !runsLoading && runsError ? <div style={errorBlockStyle}>{runsError}</div> : null}
+                    {showLatestEvents && !runsLoading && !runsError && latestRunDetail ? (
+                      <div className={responsiveGridStyles.strategyEventGrid}>
+                        <div style={eventPanelStyle}>
+                          <div style={eventPanelTitleStyle}>{isZh ? "最近信号" : "Recent Signals"}</div>
+                          {latestSignalPreview.length === 0 ? (
+                            <div style={eventEmptyStyle}>{isZh ? "这次运行还没有可展示的 BUY / SELL 信号。" : "This run does not have any visible BUY / SELL signals yet."}</div>
+                          ) : (
+                            latestSignalPreview.map((signal) => (
+                              <div key={signal.id} style={eventRowStyle}>
+                                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                                  <Badge tone={signal.signal === "BUY" ? "info" : "warning"}>
+                                    {signal.signal}
+                                  </Badge>
+                                  <strong style={{ color: "#f8fafc" }}>{signal.symbol}</strong>
+                                </div>
+                                <div style={eventMetaStyle}>
+                                  {formatDateTime(signal.ts, locale)}{signal.reason ? ` · ${signal.reason}` : ""}
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+
+                        <div style={eventPanelStyle}>
+                          <div style={eventPanelTitleStyle}>{isZh ? "最近成交" : "Recent Transactions"}</div>
+                          {latestTransactionPreview.length === 0 ? (
+                            <div style={eventEmptyStyle}>{isZh ? "这次运行还没有成交记录。" : "This run does not have any transactions yet."}</div>
+                          ) : (
+                            latestTransactionPreview.map((txn) => (
+                              <div key={txn.id} style={eventRowStyle}>
+                                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                                  <Badge tone={txn.side === "BUY" ? "success" : "warning"}>
+                                    {txn.side}
+                                  </Badge>
+                                  <strong style={{ color: "#f8fafc" }}>{txn.symbol}</strong>
+                                </div>
+                                <div style={eventMetaStyle}>
+                                  {formatDateTime(txn.ts, locale)} · {txn.qty} @ {formatCurrency(txn.price, locale)}
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          )}
+
+          <details className={researchStyles.panel}><summary>{isZh ? '配置、身份与管理' : 'Configuration, identity & management'}</summary>
           <section
             style={{
               display: "grid",
@@ -761,281 +1042,8 @@ export default function StrategyDetailPage() {
               </div>
             )}
           </section>
-
-          {sectionCard(
-            isZh ? "与之相关的运行与回测" : "Relevant Runs & Backtests",
-            isZh ? "" : "",
-            <div
-              style={{
-                display: "grid",
-                gap: 14,
-                fontFamily:
-                  "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-              }}
-            >
-              {recentRuns.length === 0 && !runsLoading ? (
-                <div
-                  style={{
-                    padding: 16,
-                    borderRadius: 18,
-                    background: "rgba(15, 23, 42, 0.76)",
-                    color: "rgba(148, 163, 184, 0.88)",
-                    lineHeight: 1.7,
-                  }}
-                >
-                  {isZh
-                    ? "这个策略还没有回测记录。你可以直接点上面的“用它回测”，把最近一次运行结果回挂到这里。"
-                    : "This strategy does not have any backtest records yet. Use the backtest action above and the latest run will show up here."}
-                </div>
-              ) : null}
-
-              {recentRuns.length > 0 ? (
-                <>
-                  <div
-                    style={{
-                      padding: 16,
-                      borderRadius: 20,
-                      background:
-                        "linear-gradient(135deg, rgba(8,15,24,0.95), rgba(15,23,42,0.9))",
-                      border: "1px solid rgba(94, 234, 212, 0.18)",
-                      display: "grid",
-                      gap: 12,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "flex-start",
-                        gap: 12,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <div style={{ display: "grid", gap: 6 }}>
-                        <div style={{ fontSize: 18, fontWeight: 500, color: "#f8fafc" }}>
-                          {isZh ? "最近一次运行" : "Latest Run"}
-                        </div>
-                        <div style={{ color: "rgba(148, 163, 184, 0.88)", lineHeight: 1.6, fontWeight: 400 }}>
-                          {formatDateTime(recentRuns[0].finished_at || recentRuns[0].updated_at, locale)}
-                        </div>
-                      </div>
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        <Badge tone={getRunTone(recentRuns[0].status)}>{recentRuns[0].status}</Badge>
-                        <Badge tone="info">v{recentRuns[0].strategy_version}</Badge>
-                      </div>
-                    </div>
-
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))",
-                        gap: 10,
-                      }}
-                    >
-                      <div style={miniCardStyle}>
-                        <div style={miniLabelStyle}>{isZh ? "总收益" : "Total Return"}</div>
-                        <div style={miniValueStyle}>
-                          {formatPercent(getMetric(recentRuns[0].summary_metrics, "total_return"), 2)}
-                        </div>
-                      </div>
-                      <div style={miniCardStyle}>
-                        <div style={miniLabelStyle}>{isZh ? "最大回撤" : "Max Drawdown"}</div>
-                        <div style={miniValueStyle}>
-                          {formatPercent(getMetric(recentRuns[0].summary_metrics, "max_drawdown"), 2)}
-                        </div>
-                      </div>
-                      <div style={miniCardStyle}>
-                        <div style={miniLabelStyle}>{isZh ? "终点权益" : "Final Equity"}</div>
-                        <div style={miniValueStyle}>{formatCurrency(recentRuns[0].final_equity, locale)}</div>
-                      </div>
-                      <div style={miniCardStyle}>
-                        <div style={miniLabelStyle}>{isZh ? "交易数" : "Trade Count"}</div>
-                        <div style={miniValueStyle}>
-                          {String(getMetric(recentRuns[0].summary_metrics, "trade_count") ?? "-")}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div
-                      style={{
-                        display: "grid",
-                        gap: 8,
-                        color: "rgba(148, 163, 184, 0.88)",
-                        lineHeight: 1.6,
-                      }}
-                    >
-                      <div>
-                        {isZh ? "区间" : "Window"}: {recentRuns[0].window_start || "-"} {isZh ? "到" : "to"} {recentRuns[0].window_end || "-"}
-                      </div>
-                      <div>
-                        {isZh ? "基准" : "Benchmark"}: {recentRuns[0].benchmark_symbol || (isZh ? "未设置" : "Not set")}，{isZh ? "初始资金" : "Initial Cash"}{" "}
-                        {formatCurrency(recentRuns[0].initial_cash, locale)}
-                      </div>
-                      {recentRuns[0].basket_name ? <div>{isZh ? "股票组合" : "Basket"}: {recentRuns[0].basket_name}</div> : null}
-                    </div>
-
-                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                      <PageActionLink href={`/backtests/${encodeURIComponent(recentRuns[0].id)}`}>
-                        {isZh ? "查看本次回测" : "View This Backtest"}
-                      </PageActionLink>
-                      <PageActionLink href={`/backtests?strategyId=${encodeURIComponent(strategy.id)}`} primary>
-                        {isZh ? "查看全部记录" : "View All Runs"}
-                      </PageActionLink>
-                    </div>
-                  </div>
-
-                  <div style={{ display: "grid", gap: 10 }}>
-                    <div style={{ fontSize: 16, fontWeight: 700, color: "#f8fafc" }}>
-                      {isZh ? "最近运行记录" : "Recent Runs"}
-                    </div>
-                    {recentRuns.map((run) => (
-                      <Link
-                        key={run.id}
-                        href={`/backtests/${encodeURIComponent(run.id)}`}
-                        style={{
-                          textDecoration: "none",
-                          color: "inherit",
-                          padding: 14,
-                          borderRadius: 18,
-                          border: "1px solid rgba(71, 85, 105, 0.28)",
-                          background: "rgba(15, 23, 42, 0.74)",
-                          display: "grid",
-                          gap: 8,
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            gap: 12,
-                            flexWrap: "wrap",
-                            alignItems: "center",
-                          }}
-                        >
-                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                            <Badge tone={getRunTone(run.status)}>{run.status}</Badge>
-                            <span style={{ fontWeight: 700, color: "#f8fafc" }}>
-                              {run.window_start || "-"} {"->"} {run.window_end || "-"}
-                            </span>
-                          </div>
-                          <span style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13 }}>
-                            {formatDateTime(run.finished_at || run.updated_at, locale)}
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            display: "grid",
-                            gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))",
-                            gap: 8,
-                            color: "rgba(148, 163, 184, 0.88)",
-                            fontSize: 14,
-                          }}
-                        >
-                          <div>{isZh ? "收益" : "Return"} {formatPercent(getMetric(run.summary_metrics, "total_return"), 2)}</div>
-                          <div>{isZh ? "回撤" : "Drawdown"} {formatPercent(getMetric(run.summary_metrics, "max_drawdown"), 2)}</div>
-                          <div>{isZh ? "终点" : "Final"} {formatCurrency(run.final_equity, locale)}</div>
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-
-                  <div style={{ display: "grid", gap: 12 }}>
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 12,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <div style={{ fontSize: 16, fontWeight: 700, color: "#f8fafc" }}>
-                        {isZh ? "最近信号与成交" : "Recent Signals & Transactions"}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleToggleLatestEvents}
-                        style={{
-                          padding: "10px 14px",
-                          borderRadius: 14,
-                          border: "1px solid rgba(15, 118, 110, 0.2)",
-                          background: showLatestEvents ? "rgba(15, 118, 110, 0.14)" : "#0f766e",
-                          color: showLatestEvents ? "#99f6e4" : "#ffffff",
-                          fontWeight: 700,
-                          cursor: "pointer",
-                        }}
-                      >
-                        {showLatestEvents
-                          ? isZh
-                            ? "收起详情"
-                            : "Collapse"
-                          : isZh
-                            ? "展开查看"
-                            : "Expand"}
-                      </button>
-                    </div>
-                    {!showLatestEvents ? (
-                      <div style={emptyRunBlockStyle}>
-                        {isZh
-                          ? "默认先不加载最近信号与成交，点“展开查看”后再请求最近一次回测详情。"
-                          : "Recent signals and transactions stay collapsed by default. Expand this section to fetch the latest backtest detail."}
-                      </div>
-                    ) : null}
-                    {showLatestEvents && runsLoading ? (
-                      <div style={emptyRunBlockStyle}>{isZh ? "正在加载最近一次回测详情..." : "Loading the latest backtest detail..."}</div>
-                    ) : null}
-                    {showLatestEvents && !runsLoading && runsError ? <div style={errorBlockStyle}>{runsError}</div> : null}
-                    {showLatestEvents && !runsLoading && !runsError && latestRunDetail ? (
-                      <div className={responsiveGridStyles.strategyEventGrid}>
-                        <div style={eventPanelStyle}>
-                          <div style={eventPanelTitleStyle}>{isZh ? "最近信号" : "Recent Signals"}</div>
-                          {latestSignalPreview.length === 0 ? (
-                            <div style={eventEmptyStyle}>{isZh ? "这次运行还没有可展示的 BUY / SELL 信号。" : "This run does not have any visible BUY / SELL signals yet."}</div>
-                          ) : (
-                            latestSignalPreview.map((signal) => (
-                              <div key={signal.id} style={eventRowStyle}>
-                                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                                  <Badge tone={signal.signal === "BUY" ? "info" : "warning"}>
-                                    {signal.signal}
-                                  </Badge>
-                                  <strong style={{ color: "#f8fafc" }}>{signal.symbol}</strong>
-                                </div>
-                                <div style={eventMetaStyle}>
-                                  {formatDateTime(signal.ts, locale)}{signal.reason ? ` · ${signal.reason}` : ""}
-                                </div>
-                              </div>
-                            ))
-                          )}
-                        </div>
-
-                        <div style={eventPanelStyle}>
-                          <div style={eventPanelTitleStyle}>{isZh ? "最近成交" : "Recent Transactions"}</div>
-                          {latestTransactionPreview.length === 0 ? (
-                            <div style={eventEmptyStyle}>{isZh ? "这次运行还没有成交记录。" : "This run does not have any transactions yet."}</div>
-                          ) : (
-                            latestTransactionPreview.map((txn) => (
-                              <div key={txn.id} style={eventRowStyle}>
-                                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                                  <Badge tone={txn.side === "BUY" ? "success" : "warning"}>
-                                    {txn.side}
-                                  </Badge>
-                                  <strong style={{ color: "#f8fafc" }}>{txn.symbol}</strong>
-                                </div>
-                                <div style={eventMetaStyle}>
-                                  {formatDateTime(txn.ts, locale)} · {txn.qty} @ {formatCurrency(txn.price, locale)}
-                                </div>
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-                </>
-              ) : null}
-            </div>
-          )}
-
+          </details>
+          <details className={researchStyles.panel}><summary>{isZh ? '高级参数与技术检查' : 'Advanced parameters & technical inspection'}</summary>
           <section className={responsiveGridStyles.strategyPayloadGrid}>
             {sectionCard(
               isZh ? "标准化参数" : "Normalized Params",
@@ -1111,6 +1119,7 @@ export default function StrategyDetailPage() {
               </div>
             )}
           </section>
+          </details>
         </>
       ) : null}
     </AppShell>

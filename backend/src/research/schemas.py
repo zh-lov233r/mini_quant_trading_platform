@@ -12,6 +12,7 @@ class StrictModel(BaseModel):
 
 
 class TopicCreate(StrictModel):
+    project_id: UUID | None = None
     question: str = Field(min_length=1, max_length=4000)
     title: str | None = Field(default=None, min_length=1, max_length=160)
     source_type: Literal["strategy", "backtest"] | None = None
@@ -42,7 +43,7 @@ class PlanDraft(StrictModel):
     search_policy: AdaptiveSearchPolicy
     stop_policy: ExperimentStopPolicy = Field(default_factory=lambda: ExperimentStopPolicy(maxDurationSeconds=3600))
     initial_candidates: list[AdaptiveCandidateProposal] = Field(min_length=1, max_length=5)
-    parameter_space: dict[str, list[float | bool | str]] = Field(min_length=1, max_length=30)
+    parameter_space: dict[str, list[int | float | bool | str]] = Field(min_length=1, max_length=30)
     sealed_holdout: DateWindow | None = None
 
     @model_validator(mode="after")
@@ -82,6 +83,8 @@ class AIResult(StrictModel):
 
 
 class TopicOut(StrictModel):
+    project_id: str | None
+    creation_context: dict[str, Any]
     id: str
     title: str
     question: str
@@ -147,6 +150,32 @@ class ResearchBudgetOut(StrictModel):
     approved: bool
 
 
+class RoundProgressOut(StrictModel):
+    round_id: str
+    ordinal: int
+    total: int
+    queued: int
+    running: int
+    completed: int
+    failed: int
+    cancelled: int
+
+
+class AnalysisPageOut(StrictModel):
+    is_final: bool
+    task_id: str
+    topic_id: str
+    step_id: str | None
+    outcome: str | None
+    created_at: datetime
+    text: str
+    total: int
+    offset: int
+    next_offset: int | None
+    evidence_refs: list[str]
+    unavailable_reason: str | None
+
+
 class WorkspaceSummaryOut(StrictModel):
     next_action: Literal["copy_planning","review_plan","view_experiment","copy_analysis","view_evidence","resolve_blocker","review_engineering","request_revision"]
     phase: Literal['planning','approval','experiment','analysis','completed','cancelled','blocked','engineering','revision']
@@ -158,10 +187,20 @@ class WorkspaceSummaryOut(StrictModel):
     task: dict[str, Any] | None
     block_reason: str | None
     budget: ResearchBudgetOut
+    round_progress: RoundProgressOut | None
+    ai_state: str
+    needs_attention: bool
+    progressing: bool
+
+
+class ConclusionPreviewOut(StrictModel):
+    text: str = Field(max_length=240)
+    created_at: datetime
 
 
 class WorkspaceTopicOut(TopicOut):
     summary: WorkspaceSummaryOut
+    conclusion_preview: ConclusionPreviewOut | None
 
 
 class WorkspacePageOut(StrictModel):
@@ -195,6 +234,8 @@ class WorkspaceEvidenceOut(StrictModel):
 
 
 class WorkspaceDetailOut(TopicDetailOut):
+    latest_analysis: AnalysisPageOut | None
+    conclusion_unavailable_reason: str | None
     summary: WorkspaceSummaryOut
     events: list[WorkspaceEventOut]
     evidence: list[WorkspaceEvidenceOut]
@@ -206,3 +247,24 @@ class PlanHistoryOut(StrictModel):
     total: int
     limit: int
     offset: int
+
+
+class ExperimentWorkspaceOut(StrictModel):
+    id: str
+    name: str
+    status: str
+    topic_id: str
+    topic_title: str
+    project_id: str | None
+    project_name: str | None
+    plan_id: str | None
+    plan_revision: int | None
+    is_current_plan: bool
+    summary: WorkspaceSummaryOut
+    round_progress: RoundProgressOut | None
+    analysis: AnalysisPageOut | None
+    next_steps: list[dict[str, Any]]
+    events: list[dict[str, Any]]
+    error_code: str | None
+    error_message: str | None
+    updated_at: datetime | None

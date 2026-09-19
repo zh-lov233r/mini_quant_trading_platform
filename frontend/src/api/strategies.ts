@@ -145,3 +145,8 @@ export function extractStrategyDeleteConflictMessage(detail?: string | null): st
   }
   return raw;
 }
+
+export function getStrategyEvidence(ids: string[]) {
+  const query = new URLSearchParams(); ids.forEach(id => query.append('strategy_id', id));
+  return http<{ items: import('@/types/dashboard').DashboardStrategyEvidence[] }>(`/api/strategies/evidence?${query}`, { method: 'GET' });
+}

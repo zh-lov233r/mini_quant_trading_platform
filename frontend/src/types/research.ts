@@ -108,6 +108,7 @@ export interface ExperimentReport extends Record<string, unknown> {
   counts?: Record<string, number>;
   bestOutOfSampleTrial?: {
     trialId: string;
+    costScenario?: string | null;
     backtestRunId?: string | null;
     metrics?: Record<string, unknown>;
   } | null;
@@ -122,6 +123,7 @@ export interface ResearchExperiment {
   spec: ExperimentSpec & Record<string, unknown>;
   runManifest: Record<string, unknown>;
   progress: Record<string, number | string | null>;
+  /** Execution summary; full saved evidence is read through getReportSection. */
   report: ExperimentReport;
   errorCode: string | null;
   errorMessage: string | null;
@@ -161,4 +163,21 @@ export interface ResearchWorkerStatus {
   available_slots: number;
   queued_trials: number;
   checked_at: string;
+}
+
+export type ReportSource = 'report' | 'spec' | 'manifest';
+export interface ReportField {
+  key: string;
+  kind: 'object' | 'array' | 'value';
+  value: string | number | boolean | null;
+  total: number;
+  truncated: boolean;
+}
+export interface ReportSection {
+  kind: 'object' | 'array' | 'text' | 'value';
+  value: string | number | boolean | null;
+  items: (ReportField & { fields: ReportField[] })[];
+  total: number;
+  offset: number;
+  next_offset: number | null;
 }
