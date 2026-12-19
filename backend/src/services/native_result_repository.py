@@ -126,6 +126,7 @@ def _prepared_rows(
     strategy_id: UUID,
     result: Any,
     persist_level: PersistLevel,
+    snapshot_metrics: dict[int, dict[str, Any]] | None = None,
 ) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]]]:
     symbols = list(result.symbols)
     signals = result.signals
@@ -247,6 +248,8 @@ def _prepared_rows(
     for index in indices:
         positions = _strict_json(equity["positions_json"][index], "equity.positions_json")
         metrics = _strict_json(equity["metrics_json"][index], "equity.metrics_json")
+        if snapshot_metrics:
+            metrics = {**metrics, **snapshot_metrics[int(equity["timestamp_us"][index])]}
         if persist_level != "full":
             positions = {}
             metrics = {**metrics, "downsampled": True}
@@ -298,6 +301,7 @@ def persist_native_result(
     persist_level: PersistLevel,
     cancel_check: Callable[[], bool] | None = None,
     performance: dict[str, Any] | None = None,
+    snapshot_metrics: dict[int, dict[str, Any]] | None = None,
 ) -> NativePersistStats:
     """Validate the complete typed result, then replace one run's details atomically."""
     validation_started = perf_counter()
@@ -307,6 +311,7 @@ def persist_native_result(
         strategy_id=strategy_id,
         result=result,
         persist_level=persist_level,
+        snapshot_metrics=snapshot_metrics,
     )
     if performance is not None:
         performance["native_detail_validation_ms"] = round(

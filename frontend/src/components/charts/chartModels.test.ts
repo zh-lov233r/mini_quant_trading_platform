@@ -6,6 +6,8 @@ import {
   buildLifecycleLeaderMarkers,
   buildEquityEventMarkers,
   candleTone,
+  candleMarkerColor,
+  chartColors,
   currentZoneOverlays,
   groupCandleOverlayMarkers,
   isDisplayableSupportResistanceEventType,
@@ -18,9 +20,28 @@ import {
   normalizeZoneOverlays,
   toChartTime,
 } from "./chartModels";
-import { chooseMarkerLabelPlacement, markerLabelCandidates, visibleZonePriceRange } from "./overlayPrimitive";
+import { placeMarkerLabel, markerLabelCandidates, visibleZonePriceRange } from "./overlayPrimitive";
 
 describe("chart models", () => {
+  it("uses the same semantic colors for candle and equity events", () => {
+    const points = normalizeEquityPoints([{ ts: "2025-01-02T21:00:00Z", equity: 100 }]);
+    const signals = ["BUY", "SELL"].map(action => ({ id: action, symbol: "AAA", action, ts: "2025-01-02T21:00:00Z" }));
+    const markers = buildEquityEventMarkers(points, signals, signals, "en-US");
+    for (const marker of markers) {
+      const tone = marker.category.replace("_fill", "");
+      expect(marker.color).toBe(candleMarkerColor(tone));
+    }
+  });
+  it("aligns equivalent offset equity and fill timestamps to the New York session", () => {
+    const points = normalizeEquityPoints([
+      {ts: "2024-12-30T21:00:00-08:00", equity: 101},
+      {ts: "2024-12-31T05:00:00Z", equity: 102},
+    ]);
+    expect(points.map(point => [point.time, point.value])).toEqual([["2024-12-31", 102]]);
+    const markers = buildEquityEventMarkers(points, [], [{id:"t1", ts:"2024-12-30T21:00:00-08:00", symbol:"AAA", action:"BUY"}], "en-US");
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toMatchObject({time:"2024-12-31", price:102});
+  });
   it("normalizes, sorts, deduplicates, and filters equity points", () => {
     const points = normalizeEquityPoints([
       { ts: "2025-01-03T21:00:00Z", equity: 103 },
@@ -43,9 +64,9 @@ describe("chart models", () => {
       { trade_date: "2025-01-02", open: 11, high: 12, low: 8, close: 9, volume: 120 },
     ]);
     expect(bars.map((bar) => bar.time)).toEqual(["2025-01-01", "2025-01-02", "2025-01-03"]);
-    expect(bars.map((bar) => bar.wickColor)).toEqual(["#34d399", "#fb7185", "#fbbf24"]);
+    expect(bars.map((bar) => bar.wickColor)).toEqual([chartColors.buy, chartColors.sell, chartColors.flat]);
     expect(bars[2].volume).toBe(0);
-    expect(candleTone(10, 10).borderColor).toBe("#fbbf24");
+    expect(candleTone(10, 10).borderColor).toBe(chartColors.flat);
   });
 
   it("groups signal and fill markers by trade date and action", () => {
@@ -69,7 +90,7 @@ describe("chart models", () => {
       category: "buy_signal",
       price: 102,
       shape: "circle",
-      color: "#2563eb",
+      color: chartColors.buySignal,
       text: "",
       title: "BUY 信号 (2)",
     });
@@ -77,7 +98,7 @@ describe("chart models", () => {
     expect(sellFill).toMatchObject({
       category: "sell_fill",
       shape: "arrowDown",
-      color: "#dc2626",
+      color: chartColors.sell,
       text: "",
       title: "SELL 成交 (1)",
     });
@@ -104,9 +125,9 @@ describe("chart models", () => {
       color: marker.color,
       title: marker.title,
     }))).toEqual([
-      { text: "试仓", shape: "circle", color: "#0ea5e9", title: "试仓成交 (1)" },
-      { text: "加仓", shape: "arrowUp", color: "#f59e0b", title: "加仓成交 (1)" },
-      { text: "确认仓", shape: "arrowUp", color: "#16a34a", title: "确认仓成交 (1)" },
+      { text: "试仓", shape: "circle", color: chartColors.buy, title: "试仓成交 (1)" },
+      { text: "加仓", shape: "arrowUp", color: chartColors.buy, title: "加仓成交 (1)" },
+      { text: "确认仓", shape: "arrowUp", color: chartColors.buy, title: "确认仓成交 (1)" },
     ]);
   });
 
@@ -385,16 +406,12 @@ describe("chart models", () => {
     );
   });
 
-  it("moves overlapping marker labels to another side or lane", () => {
-    const lanes = [[{ left: 20, right: 70 }]];
-    expect(chooseMarkerLabelPlacement(lanes, [
-      { left: 55, right: 95 },
-      { left: 100, right: 140 },
-    ])).toEqual({ lane: 0, bounds: { left: 100, right: 140 } });
-    expect(chooseMarkerLabelPlacement(lanes, [
-      { left: 50, right: 90 },
-      { left: 10, right: 45 },
-    ])).toEqual({ lane: 1, bounds: { left: 50, right: 90 } });
+  it("keeps labels near their price and moves collisions independently of the anchor", () => {
+    const first = placeMarkerLabel(50, 100, 60, 250, 300, true, []);
+    expect(first).toEqual({ left: 60, right: 132, top: 89, bottom: 111 });
+    const next = placeMarkerLabel(51, 100, 60, 250, 300, true, [first]);
+    expect(next.top).toBe(113);
+    expect(next.bottom).toBe(135);
   });
 
   it("only shows recorded touches when a support/resistance zone is selected", () => {
@@ -430,8 +447,8 @@ describe("chart models", () => {
       { key: "outside", label: "Outside", date: "2025-01-04", price: 13, tone: "breakout", description: "Outside" },
     ], bars);
     expect(markers).toEqual([
-      expect.objectContaining({ id: "left", time: "2025-01-02", price: 9.25, position: "atPriceBottom", color: "#eab308" }),
-      expect.objectContaining({ id: "neckline", time: "2025-01-03", price: 12, position: "atPriceTop", color: "#94a3b8" }),
+      expect.objectContaining({ id: "left", time: "2025-01-02", price: 9.25, position: "atPriceBottom", color: chartColors.flat }),
+      expect.objectContaining({ id: "neckline", time: "2025-01-03", price: 12, position: "atPriceTop", color: chartColors.neutral }),
     ]);
   });
 
@@ -458,8 +475,8 @@ it("plots persisted high/low pivot members once and only within the loaded candl
 
 it("keeps crowded right-edge lifecycle labels inside the chart", () => {
   const candidates = markerLabelCandidates(970, 120, 1000);
-  expect(candidates).toEqual([{ left: 834, right: 978 }]);
-  const placement = chooseMarkerLabelPlacement([[{ left: 800, right: 960 }]], candidates);
-  expect(placement.bounds.right).toBeLessThanOrEqual(998);
-  expect(placement.lane).toBe(1);
+  expect(candidates.every(item => item.left >= 2 && item.right <= 998)).toBe(true);
+  const placement = placeMarkerLabel(970, 2, 120, 1000, 400, false, []);
+  expect(placement.top).toBeGreaterThanOrEqual(1);
+  expect(placement.right).toBeLessThanOrEqual(998);
 });

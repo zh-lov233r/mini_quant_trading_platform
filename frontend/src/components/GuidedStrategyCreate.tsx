@@ -1,6 +1,10 @@
+import { useWorkspaceTab, useWorkspaceDirty } from "@/components/workspace/WorkspaceTabContext";
+import surface from "./GuidedStrategyCreate.module.css";
+import { Button } from "@/components/workspace/Button";
+import { useWorkspaceConfirm } from "@/components/workspace/ConfirmProvider";
 import type { CSSProperties } from "react";
-import Link from "next/link";
-import { useRouter } from "next/router";
+import Link from "@/components/workspace/WorkspaceLink";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -43,9 +47,6 @@ function interpolate(template: string, values: Record<string, string | number>):
   );
 }
 
-function fieldId(path: string): string {
-  return `strategy-create-${path.replaceAll(".", "-")}`;
-}
 
 function formatValue(value: unknown, field?: GuidedFieldDefinition): string {
   if (field?.kind === "percent" && typeof value === "number") return `${Number((value * 100).toFixed(4))}%`;
@@ -55,11 +56,15 @@ function formatValue(value: unknown, field?: GuidedFieldDefinition): string {
 }
 
 interface GuidedStrategyCreateProps {
+  projectId?: string;
   cloneSource?: StrategyOut | null;
 }
 
-export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrategyCreateProps) {
+export default function GuidedStrategyCreate({ cloneSource = null, projectId }: GuidedStrategyCreateProps) {
+  const confirm = useWorkspaceConfirm();
   const router = useRouter();
+  const workspaceTab = useWorkspaceTab();
+  const fieldId = (path: string) => `${workspaceTab ? `${workspaceTab.id}-` : ""}strategy-create-${path.replaceAll(".", "-")}`;
   const { locale, messages } = useI18n();
   const copy = messages.strategyCreate;
   const isZh = locale === "zh-CN";
@@ -78,6 +83,7 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [dirty, setDirty] = useState(false);
+  useWorkspaceDirty("strategy-wizard", dirty);
   const [showAdvancedSignal, setShowAdvancedSignal] = useState(false);
   const [showAdvancedRisk, setShowAdvancedRisk] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -140,9 +146,9 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
     setValidationError(null);
   };
 
-  const chooseType = (strategyType: StrategyType) => {
+  const chooseType = async (strategyType: StrategyType) => {
     if (strategyType === selectedType) return;
-    if (selectedType && dirty && typeof window !== "undefined" && !window.confirm(copy.wizard.changeWarning)) return;
+    if (selectedType && dirty && typeof window !== "undefined" && !(await confirm(copy.wizard.changeWarning))) return;
     const template = catalog.find((item) => item.strategy_type === strategyType);
     if (!template) return;
     const defaults = cloneRecord(template.defaults);
@@ -192,6 +198,7 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
   const buildPayload = (): StrategyCreate => {
     if (!selectedType) throw new Error(copy.errors.validateFailed);
     return {
+      ...(projectId ? {project_id:projectId} : {}),
       name: name.trim(),
       description: description.trim(),
       strategy_type: selectedType,
@@ -303,7 +310,9 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
             idempotencyKey,
           )
         : await createStrategy(payload, idempotencyKey);
-      await router.push(`/strategies/${encodeURIComponent(created.id)}?created=1${cloneSource ? "&cloned=1" : ""}`);
+      setDirty(false);
+      const href = `/strategies/${encodeURIComponent(created.id)}?created=1${cloneSource ? "&cloned=1" : ""}`;
+      await (workspaceTab ? workspaceTab.replacePage(href) : router.push(href));
     } catch (error) {
       setValidationError(error instanceof Error ? error.message : copy.errors.createFailed);
       setSaving(false);
@@ -319,26 +328,26 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
   ];
 
   const renderHub = () => (
-    <div style={{ display: "grid", gap: 18 }}>
-      <section style={panelStyle}>
-        <h2 style={sectionTitleStyle}>{copy.hub.title}</h2>
-        <p style={sectionSubtitleStyle}>{copy.hub.subtitle}</p>
-        <div style={pathGridStyle}>
-          <article style={{ ...pathCardStyle, borderColor: "rgba(8,145,178,.65)" }}>
-            <div style={pathIconStyle}>01</div>
-            <h3 style={cardTitleStyle}>{copy.hub.manualTitle}</h3>
-            <p style={cardTextStyle}>{copy.hub.manualDescription}</p>
-            <button type="button" onClick={() => setView("manual")} style={primaryButtonStyle}>
+    <div className={surface.surface1}>
+      <section className={surface.panel}>
+        <h2 className={surface.sectionTitle}>{copy.hub.title}</h2>
+        <p className={surface.sectionSubtitleStatic}>{copy.hub.subtitle}</p>
+        <div className={surface.pathGrid}>
+          <article className={surface.surface2}>
+            <div className={surface.pathIconStatic}>01</div>
+            <h3 className={surface.cardTitle}>{copy.hub.manualTitle}</h3>
+            <p className={surface.cardTextStatic}>{copy.hub.manualDescription}</p>
+            <Button variant="primary" type="button" onClick={() => setView("manual")} className={surface.primaryButtonStatic}>
               {copy.hub.manualAction}
-            </button>
+            </Button>
           </article>
-          <article style={pathCardStyle}>
-            <div style={pathIconStyle}>02</div>
-            <h3 style={cardTitleStyle}>{copy.hub.agentTitle}</h3>
-            <p style={cardTextStyle}>{copy.hub.agentDescription}</p>
-            <div style={{ display: "grid", gap: 10, marginTop: 16 }}>
+          <article className={surface.pathCard}>
+            <div className={surface.pathIconStatic}>02</div>
+            <h3 className={surface.cardTitle}>{copy.hub.agentTitle}</h3>
+            <p className={surface.cardTextStatic}>{copy.hub.agentDescription}</p>
+            <div className={surface.surface3}>
               <ResearchLink
-                href="/research"
+                href={projectId?`/research/new?project_id=${encodeURIComponent(projectId)}`:"/research"}
                 title={copy.hub.categoryTitle}
                 description={copy.hub.categoryDescription}
                 action={copy.hub.categoryAction}
@@ -347,58 +356,58 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
           </article>
         </div>
       </section>
-      <div style={safetyStyle}>{copy.hub.safety}</div>
+      <div className={surface.safetyStatic}>{copy.hub.safety}</div>
     </div>
   );
 
   const renderTypeStep = () => {
-    if (catalogLoading) return <section style={panelStyle}><p>{copy.catalog.loading}</p></section>;
+    if (catalogLoading) return <section className={surface.panel}><p>{copy.catalog.loading}</p></section>;
     if (catalogError) return (
-      <section style={panelStyle}>
-        <p style={{ color: "#fda4af" }}>{copy.catalog.failed}</p>
-        <p style={mutedStyle}>{catalogError}</p>
-        <button type="button" onClick={() => void loadCatalog()} style={secondaryButtonStyle}>{copy.catalog.retry}</button>
+      <section className={surface.panel}>
+        <p className={surface.surface4}>{copy.catalog.failed}</p>
+        <p className={surface.mutedStatic}>{catalogError}</p>
+        <Button variant="secondary" type="button" onClick={() => void loadCatalog()} className={surface.secondaryButtonStatic}>{copy.catalog.retry}</Button>
       </section>
     );
     return (
-      <section style={panelStyle}>
-        <h2 style={sectionTitleStyle}>{copy.wizard.stepType}</h2>
-        <p style={sectionSubtitleStyle}>{copy.catalog.execution}</p>
-        <div style={templateGridStyle}>
+      <section className={surface.panel}>
+        <h2 className={surface.sectionTitle}>{copy.wizard.stepType}</h2>
+        <p className={surface.sectionSubtitleStatic}>{copy.catalog.execution}</p>
+        <div className={surface.templateGrid}>
           {catalog.map(({ strategy_type: strategyType }) => {
             const guidance = typeCopy[strategyType];
             const selected = selectedType === strategyType;
             const presentation = getStrategyCategoryPresentation(strategyType, locale);
             return (
-              <button
+              <Button variant="secondary"
                 key={strategyType}
                 type="button"
                 aria-pressed={selected}
                 onClick={() => chooseType(strategyType)}
-                style={templateCardStyle(presentation.accent, presentation.accentRgb, selected)}
+                className={surface.templateCardBase} style={templateCardStyle(presentation.accent, presentation.accentRgb, selected)}
               >
-                <div style={cardHeaderStyle}>
-                  <strong style={{ fontSize: 18, color: presentation.accent }}>{guidance.title}</strong>
+                <div className={surface.cardHeader}>
+                  <strong className={surface.inline1} style={{ color: presentation.accent }}>{guidance.title}</strong>
                 </div>
-                <code style={codeStyle(presentation.accent)}>{strategyType}</code>
-                <p style={cardTextStyle}>{guidance.summary}</p>
-                <p style={miniTextStyle}><strong>{isZh ? "适用：" : "Suitable: "}</strong>{guidance.suitable}</p>
-                <p style={miniTextStyle}><strong>{isZh ? "数据：" : "Data: "}</strong>{guidance.data}</p>
-                {selected ? <span style={selectedPillStyle(presentation.accent, presentation.accentRgb)}>{copy.wizard.selected}</span> : null}
-              </button>
+                <code className={surface.codeBase} style={codeStyle(presentation.accent)}>{strategyType}</code>
+                <p className={surface.cardTextStatic}>{guidance.summary}</p>
+                <p className={surface.miniTextStatic}><strong>{isZh ? "适用：" : "Suitable: "}</strong>{guidance.suitable}</p>
+                <p className={surface.miniTextStatic}><strong>{isZh ? "数据：" : "Data: "}</strong>{guidance.data}</p>
+                {selected ? <span className={surface.selectedPillBase} style={selectedPillStyle(presentation.accent, presentation.accentRgb)}>{copy.wizard.selected}</span> : null}
+              </Button>
             );
           })}
         </div>
-        {errors.strategyType ? <p role="alert" style={errorStyle}>{errors.strategyType}</p> : null}
+        {errors.strategyType ? <p role="alert" className={surface.errorStatic}>{errors.strategyType}</p> : null}
       </section>
     );
   };
 
   const renderBasicsStep = () => (
-    <section style={panelStyle}>
-      <h2 style={sectionTitleStyle}>{copy.basics.title}</h2>
-      <p style={sectionSubtitleStyle}>{copy.basics.subtitle}</p>
-      <div style={formGridStyle}>
+    <section className={surface.panel}>
+      <h2 className={surface.sectionTitle}>{copy.basics.title}</h2>
+      <p className={surface.sectionSubtitleStatic}>{copy.basics.subtitle}</p>
+      <div className={surface.formGrid}>
         <FieldShell label={copy.basics.name} error={errors.name} inputId={fieldId("name")} full>
           <input
             id={fieldId("name")}
@@ -406,7 +415,7 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
             maxLength={128}
             onChange={(event) => { setName(event.target.value); invalidate(); setErrors((current) => ({ ...current, name: "" })); }}
             placeholder={copy.basics.namePlaceholder}
-            style={inputStyle(Boolean(errors.name))}
+            className={surface.inputBase} style={inputStyle(Boolean(errors.name))}
           />
         </FieldShell>
         <FieldShell label={copy.basics.description} error={errors.description} inputId={fieldId("description")} full>
@@ -417,9 +426,9 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
             rows={4}
             onChange={(event) => { setDescription(event.target.value); invalidate(); setErrors((current) => ({ ...current, description: "" })); }}
             placeholder={copy.basics.descriptionPlaceholder}
-            style={{ ...inputStyle(Boolean(errors.description)), resize: "vertical" }}
+            className={surface.inputBase} style={{ ...inputStyle(Boolean(errors.description)), resize: "vertical" }}
           />
-          <span style={counterStyle}>{description.length}/500</span>
+          <span className={surface.counter}>{description.length}/500</span>
         </FieldShell>
       </div>
     </section>
@@ -427,7 +436,7 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
 
   const renderFields = (fields: GuidedFieldDefinition[], showAdvanced: boolean) => {
     const visible = fields.filter((field) => !field.advanced || showAdvanced);
-    return <div style={fieldGridStyle}>{visible.map((field) => renderField(field))}</div>;
+    return <div className={surface.fieldGrid}>{visible.map((field) => renderField(field))}</div>;
   };
 
   const renderField = (field: GuidedFieldDefinition) => {
@@ -444,7 +453,7 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
     return (
       <FieldShell key={field.path} label={copyForField?.label ?? field.path} hint={hints.filter(Boolean).join(" · ")} error={error} inputId={fieldId(field.path)}>
         {field.kind === "boolean" ? (
-          <label style={switchStyle}>
+          <label className={surface.switchStatic}>
             <input
               id={fieldId(field.path)}
               type="checkbox"
@@ -465,10 +474,10 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
             options={options.map((option) => ({ value: String(option.value), label: option.label }))}
           />
         ) : field.kind === "text" ? (
-          <input id={fieldId(field.path)} value={String(value ?? "")} style={inputStyle(Boolean(error))}
+          <input id={fieldId(field.path)} value={String(value ?? "")} className={surface.inputBase} style={inputStyle(Boolean(error))}
             onChange={(event) => updateField(field, event.target.value)} />
         ) : (
-          <div style={{ position: "relative" }}>
+          <div className={surface.surface5}>
             <input
               id={fieldId(field.path)}
               type="number"
@@ -480,9 +489,9 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
                 const rawValue = event.target.value;
                 updateField(field, parseGuidedNumberInput(rawValue, field.kind === "percent"));
               }}
-              style={{ ...inputStyle(Boolean(error)), paddingRight: field.kind === "percent" ? 38 : 12 }}
+              className={surface.inputBase} style={{ ...inputStyle(Boolean(error)), paddingRight: field.kind === "percent" ? 38 : 12 }}
             />
-            {field.kind === "percent" ? <span style={unitStyle}>{copy.parameters.percentageUnit}</span> : null}
+            {field.kind === "percent" ? <span className={surface.unit}>{copy.parameters.percentageUnit}</span> : null}
           </div>
         )}
       </FieldShell>
@@ -502,32 +511,32 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
     const fields = STRATEGY_GUIDANCE[selectedType].signal;
     const hasAdvanced = fields.some((field) => field.advanced);
     return (
-      <section style={panelStyle}>
-        <h2 style={sectionTitleStyle}>{copy.parameters.signalTitle}</h2>
-        <p style={sectionSubtitleStyle}>{copy.parameters.signalSubtitle}</p>
+      <section className={surface.panel}>
+        <h2 className={surface.sectionTitle}>{copy.parameters.signalTitle}</h2>
+        <p className={surface.sectionSubtitleStatic}>{copy.parameters.signalSubtitle}</p>
         {selectedType === "support_resistance" ? (
-          <div style={{ ...readonlyCardStyle, marginBottom: 18 }}>
+          <div className={surface.surface6}>
             <div>
               <strong>{isZh ? "固定四状态规则" : "Fixed Four-Regime Policy"}</strong>
-              <p style={{ ...mutedStyle, margin: "8px 0 0" }}>
+              <p className={surface.static1}>
                 {isZh
                   ? "v3 将每个交易日唯一归入上行、下行、震荡或过渡。上行允许反弹和回踩，直接突破仅审计，震荡仅允许支撑反弹，下行与过渡保留候选审计但暂停买入；确认下行触发下一有效交易日开盘退出。状态规则没有额外可调参数。"
                   : "V3 assigns every session to exactly one uptrend, downtrend, range, or transition. Uptrends admit bounces and retests; direct breakouts are audit-only, ranges admit support bounces only, and downtrend/transition keep rejected candidates for audit; a confirmed downtrend exits at the next valid open. The regime policy adds no tunable parameter."}
               </p>
             </div>
-            <p style={{ ...mutedStyle, margin: 0 }}>
+            <p className={surface.static2}>
               {isZh
                 ? "同日可准入候选由 signal strength 排序；Beta posterior 仅作为形态统计证据。"
                 : "Signal strength ranks eligible same-day candidates; the Beta posterior is setup evidence only."}
             </p>
           </div>
         ) : null}
-        <h3 style={groupTitleStyle}>{copy.parameters.core}</h3>
+        <h3 className={surface.groupTitle}>{copy.parameters.core}</h3>
         {renderFields(fields.filter((field) => !field.advanced), true)}
         {hasAdvanced ? (
-          <details open={showAdvancedSignal} onToggle={(event) => setShowAdvancedSignal((event.currentTarget as HTMLDetailsElement).open)} style={detailsStyle}>
-            <summary style={summaryStyle}>{showAdvancedSignal ? copy.parameters.hideAdvanced : copy.parameters.showAdvanced}</summary>
-            <div style={{ marginTop: 16 }}>{renderFields(fields.filter((field) => field.advanced), true)}</div>
+          <details open={showAdvancedSignal} onToggle={(event) => setShowAdvancedSignal((event.currentTarget as HTMLDetailsElement).open)} className={surface.details}>
+            <summary className={surface.summaryStatic}>{showAdvancedSignal ? copy.parameters.hideAdvanced : copy.parameters.showAdvanced}</summary>
+            <div className={surface.surface7}>{renderFields(fields.filter((field) => field.advanced), true)}</div>
           </details>
         ) : null}
       </section>
@@ -539,15 +548,15 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
     const fields = STRATEGY_GUIDANCE[selectedType].risk;
     const hasAdvanced = fields.some((field) => field.advanced);
     return (
-      <section style={panelStyle}>
-        <h2 style={sectionTitleStyle}>{copy.parameters.riskTitle}</h2>
-        <p style={sectionSubtitleStyle}>{copy.parameters.riskSubtitle}</p>
-        <h3 style={groupTitleStyle}>{copy.parameters.core}</h3>
+      <section className={surface.panel}>
+        <h2 className={surface.sectionTitle}>{copy.parameters.riskTitle}</h2>
+        <p className={surface.sectionSubtitleStatic}>{copy.parameters.riskSubtitle}</p>
+        <h3 className={surface.groupTitle}>{copy.parameters.core}</h3>
         {renderFields(fields.filter((field) => !field.advanced), true)}
         {hasAdvanced ? (
-          <details open={showAdvancedRisk} onToggle={(event) => setShowAdvancedRisk((event.currentTarget as HTMLDetailsElement).open)} style={detailsStyle}>
-            <summary style={summaryStyle}>{showAdvancedRisk ? copy.parameters.hideAdvanced : copy.parameters.showAdvanced}</summary>
-            <div style={{ marginTop: 16 }}>{renderFields(fields.filter((field) => field.advanced), true)}</div>
+          <details open={showAdvancedRisk} onToggle={(event) => setShowAdvancedRisk((event.currentTarget as HTMLDetailsElement).open)} className={surface.details}>
+            <summary className={surface.summaryStatic}>{showAdvancedRisk ? copy.parameters.hideAdvanced : copy.parameters.showAdvanced}</summary>
+            <div className={surface.surface7}>{renderFields(fields.filter((field) => field.advanced), true)}</div>
           </details>
         ) : null}
         <ExecutionSummary copy={copy.parameters} params={params} />
@@ -558,36 +567,36 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
   const renderReviewStep = () => {
     const payload = (() => { try { return buildPayload(); } catch { return null; } })();
     return (
-      <section style={panelStyle}>
-        <h2 style={sectionTitleStyle}>{copy.review.title}</h2>
-        <p style={sectionSubtitleStyle}>{copy.review.subtitle}</p>
-        <div style={reviewGridStyle}>
+      <section className={surface.panel}>
+        <h2 className={surface.sectionTitle}>{copy.review.title}</h2>
+        <p className={surface.sectionSubtitleStatic}>{copy.review.subtitle}</p>
+        <div className={surface.reviewGrid}>
           <ReviewItem label={copy.review.type} value={selectedType ? `${typeCopy[selectedType].title} · ${selectedType}` : "—"} />
           <ReviewItem label={copy.review.name} value={name || "—"} />
           <ReviewItem label={copy.review.execution} value={copy.review.executionValue} wide />
         </div>
-        <div style={{ ...validationStyle, borderColor: validation ? "rgba(34,197,94,.52)" : validationError ? "rgba(244,63,94,.5)" : "rgba(14,165,233,.4)" }}>
+        <div className={surface.inline2} style={{ borderColor: validation ? "var(--line)" : validationError ? "var(--line)" : "var(--line)" }}>
           <strong>{validation ? copy.review.validationPassed : validationError ? copy.review.validationFailed : copy.review.validationPending}</strong>
-          {validationError ? <p style={{ margin: "8px 0 0", color: "#fda4af" }}>{validationError}</p> : null}
+          {validationError ? <p className={surface.surface8}>{validationError}</p> : null}
         </div>
-        <div style={reviewActionsStyle}>
-          <button type="button" disabled={validating || saving} onClick={() => void runValidation()} style={secondaryButtonStyle}>
+        <div className={surface.reviewActions}>
+          <Button variant="secondary" type="button" disabled={validating || saving} onClick={() => void runValidation()} className={surface.secondaryButtonStatic}>
             {validating ? copy.wizard.validating : copy.wizard.validate}
-          </button>
-          <button type="button" disabled={!validation || saving || validating} onClick={() => void save()} style={primaryButtonStyle}>
+          </Button>
+          <Button variant="primary" type="button" disabled={!validation || saving || validating} onClick={() => void save()} className={surface.primaryButtonStatic}>
             {saving ? copy.wizard.saving : copy.wizard.save}
-          </button>
+          </Button>
         </div>
-        {payload ? <details style={detailsStyle}><summary style={summaryStyle}>{copy.review.payload}</summary><pre style={jsonStyle}>{JSON.stringify(payload, null, 2)}</pre></details> : null}
-        {validation ? <details style={detailsStyle}><summary style={summaryStyle}>{copy.review.normalized}</summary><pre style={jsonStyle}>{JSON.stringify(validation.normalized_params, null, 2)}</pre></details> : null}
+        {payload ? <details className={surface.details}><summary className={surface.summaryStatic}>{copy.review.payload}</summary><pre className={surface.json}>{JSON.stringify(payload, null, 2)}</pre></details> : null}
+        {validation ? <details className={surface.details}><summary className={surface.summaryStatic}>{copy.review.normalized}</summary><pre className={surface.json}>{JSON.stringify(validation.normalized_params, null, 2)}</pre></details> : null}
       </section>
     );
   };
 
   const renderManual = () => (
     <div>
-      <div style={wizardTopStyle}>
-        <button
+      <div className={surface.wizardTop}>
+        <Button variant="ghost"
           type="button"
           onClick={() => {
             if (cloneSource) {
@@ -597,65 +606,65 @@ export default function GuidedStrategyCreate({ cloneSource = null }: GuidedStrat
             setView("hub");
             setStep(0);
           }}
-          style={textButtonStyle}
+          className={surface.textButtonStatic}
         >
           {isCloneMode ? copy.clone.cancel : copy.wizard.exit}
-        </button>
-        <span style={mutedStyle}>{selectedCatalog ? `${typeCopy[selectedCatalog.strategy_type].title} · ${selectedCatalog.strategy_type}` : copy.wizard.stepType}</span>
+        </Button>
+        <span className={surface.mutedStatic}>{selectedCatalog ? `${typeCopy[selectedCatalog.strategy_type].title} · ${selectedCatalog.strategy_type}` : copy.wizard.stepType}</span>
       </div>
       {cloneSource ? (
-        <div style={cloneSourceStyle}>
+        <div className={surface.cloneSourceStatic}>
           <strong>{copy.clone.title}</strong>
           <span>{interpolate(copy.clone.sourceSummary, { name: cloneSource.name, version: cloneSource.version, type: cloneSource.strategy_type })}</span>
           <small>{copy.clone.independentDraft}</small>
         </div>
       ) : null}
-      <ol aria-label={isZh ? "创建策略步骤" : "Strategy creation steps"} style={stepperStyle}>
+      <ol aria-label={isZh ? "创建策略步骤" : "Strategy creation steps"} className={surface.stepper}>
         {stepLabels.map((label, index) => (
-          <li key={label} aria-current={index === step ? "step" : undefined} style={stepStyle(index, step)}>
-            <span style={stepNumberStyle(index, step)}>{index + 1}</span><span>{label}</span>
+          <li key={label} aria-current={index === step ? "step" : undefined} className={surface.stepBase} style={stepStyle(index, step)}>
+            <span className={surface.stepNumberBase} style={stepNumberStyle(index, step)}>{index + 1}</span><span>{label}</span>
           </li>
         ))}
       </ol>
       {step === 0 ? renderTypeStep() : step === 1 ? renderBasicsStep() : step === 2 ? renderSignalStep() : step === 3 ? renderRiskStep() : renderReviewStep()}
-      <div style={footerStyle}>
-        <button type="button" disabled={step === 0 || (isCloneMode && step === 1) || saving || validating} onClick={() => { setErrors({}); setStep((current) => Math.max(0, current - 1)); }} style={secondaryButtonStyle}>{copy.wizard.back}</button>
-        {step < STEP_COUNT - 1 ? <button type="button" disabled={catalogLoading || Boolean(catalogError)} onClick={nextStep} style={primaryButtonStyle}>{copy.wizard.next}</button> : null}
+      <div className={surface.footer}>
+        <Button variant="secondary" type="button" disabled={step === 0 || (isCloneMode && step === 1) || saving || validating} onClick={() => { setErrors({}); setStep((current) => Math.max(0, current - 1)); }} className={surface.secondaryButtonStatic}>{copy.wizard.back}</Button>
+        {step < STEP_COUNT - 1 ? <Button variant="primary" type="button" disabled={catalogLoading || Boolean(catalogError)} onClick={nextStep} className={surface.primaryButtonStatic}>{copy.wizard.next}</Button> : null}
       </div>
     </div>
   );
 
   if (isCloneMode && catalogError) {
     return (
-      <section style={panelStyle}>
-        <h2 style={sectionTitleStyle}>{copy.clone.loadFailed}</h2>
-        <p style={{ color: "#fda4af" }}>{catalogError}</p>
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <button type="button" onClick={() => void loadCatalog()} style={secondaryButtonStyle}>{copy.catalog.retry}</button>
-          {cloneSource ? <Link href={`/strategies/${encodeURIComponent(cloneSource.id)}`} style={{ ...secondaryButtonStyle, textDecoration: "none" }}>{copy.clone.cancel}</Link> : null}
+      <section className={surface.panel}>
+        <h2 className={surface.sectionTitle}>{copy.clone.loadFailed}</h2>
+        <p className={surface.surface4}>{catalogError}</p>
+        <div className={surface.surface9}>
+          <Button variant="secondary" type="button" onClick={() => void loadCatalog()} className={surface.secondaryButtonStatic}>{copy.catalog.retry}</Button>
+          {cloneSource ? <Link href={`/strategies/${encodeURIComponent(cloneSource.id)}`} className={surface.static3}>{copy.clone.cancel}</Link> : null}
         </div>
       </section>
     );
   }
 
-  return view === "hub" ? renderHub() : renderManual();
+  return <>{projectId&&<p>{isZh?'新策略将以研究成果用途关联当前项目。':'The new strategy will be linked to this project as a research outcome.'} <Link href={`/research/projects/${projectId}?project_tab=strategies`}>{isZh?'返回项目策略':'Back to project strategies'}</Link></p>}{view === "hub" ? renderHub() : renderManual()}</>;
 }
 
 function ResearchLink({ href, title, description, action }: { href: string; title: string; description: string; action: string }) {
   return (
-    <Link href={href} style={agentLinkStyle}>
-      <span><strong>{title}</strong><small style={{ display: "block", marginTop: 5, color: "#94a3b8", lineHeight: 1.45 }}>{description}</small></span>
-      <span style={{ marginLeft: "auto", color: "#67e8f9", fontWeight: 800, textAlign: "right" }}>{action} →</span>
+    <Link href={href} className={surface.agentLinkStatic}>
+      <span><strong>{title}</strong><small className={surface.surface10}>{description}</small></span>
+      <span className={surface.surface11}>{action} →</span>
     </Link>
   );
 }
 
 function FieldShell({ label, hint, error, inputId, full = false, children }: { label: string; hint?: string; error?: string; inputId: string; full?: boolean; children: React.ReactNode }) {
   return (
-    <div style={{ ...fieldShellStyle, gridColumn: full ? "1 / -1" : undefined }}>
-      <label htmlFor={inputId} style={labelStyle}>{label}</label>
+    <div className={surface.inline3} style={{ gridColumn: full ? "1 / -1" : undefined }}>
+      <label htmlFor={inputId} className={surface.labelStatic}>{label}</label>
       {children}
-      {error ? <span role="alert" style={errorStyle}>{error}</span> : hint ? <span style={hintStyle}>{hint}</span> : null}
+      {error ? <span role="alert" className={surface.errorStatic}>{error}</span> : hint ? <span className={surface.hintStatic}>{hint}</span> : null}
     </div>
   );
 }
@@ -663,9 +672,9 @@ function FieldShell({ label, hint, error, inputId, full = false, children }: { l
 function ExecutionSummary({ copy, params }: { copy: Record<string, string>; params: Record<string, unknown> }) {
   const rebalance = String(getPathValue(params, "execution.rebalance") ?? "daily");
   return (
-    <div style={{ marginTop: 20 }}>
-      <h3 style={groupTitleStyle}>{copy.executionTitle}</h3>
-      <div style={executionGridStyle}>
+    <div className={surface.surface7}>
+      <h3 className={surface.groupTitle}>{copy.executionTitle}</h3>
+      <div className={surface.executionGrid}>
         <ReviewItem label={copy.timeframe} value={copy.timeframeValue} />
         <ReviewItem label={copy.signalTiming} value={copy.signalTimingValue} />
         <ReviewItem label={copy.fillTiming} value={copy.fillTimingValue} />
@@ -676,53 +685,15 @@ function ExecutionSummary({ copy, params }: { copy: Record<string, string>; para
 }
 
 function ReviewItem({ label, value, wide = false }: { label: string; value: string; wide?: boolean }) {
-  return <div style={{ ...reviewItemStyle, gridColumn: wide ? "1 / -1" : undefined }}><span style={hintStyle}>{label}</span><strong>{value}</strong></div>;
+  return <div className={surface.inline4} style={{ gridColumn: wide ? "1 / -1" : undefined }}><span className={surface.hintStatic}>{label}</span><strong>{value}</strong></div>;
 }
 
-const font = '"Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif';
-const panelStyle: CSSProperties = { padding: 22, borderRadius: 24, border: "1px solid rgba(71,85,105,.32)", background: "linear-gradient(180deg,rgba(8,15,24,.94),rgba(15,23,42,.88))", color: "#e2e8f0", boxShadow: "0 18px 44px rgba(2,6,23,.2)" };
-const sectionTitleStyle: CSSProperties = { margin: "0 0 8px", fontSize: 26 };
-const sectionSubtitleStyle: CSSProperties = { margin: "0 0 20px", color: "#94a3b8", lineHeight: 1.65, fontFamily: font };
-const pathGridStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(300px,1fr))", gap: 16 };
-const pathCardStyle: CSSProperties = { padding: 20, borderRadius: 20, border: "1px solid rgba(71,85,105,.38)", background: "rgba(2,6,23,.46)" };
-const pathIconStyle: CSSProperties = { display: "grid", placeItems: "center", width: 38, height: 38, marginBottom: 14, borderRadius: 12, color: "#a5f3fc", background: "rgba(8,145,178,.18)", fontWeight: 900, fontFamily: font };
-const cardTitleStyle: CSSProperties = { margin: 0, fontSize: 20 };
-const cardTextStyle: CSSProperties = { color: "#a8b4c5", lineHeight: 1.6, fontFamily: font };
-const miniTextStyle: CSSProperties = { margin: "7px 0", color: "#94a3b8", fontSize: 13, lineHeight: 1.45, fontFamily: font };
-const primaryButtonStyle: CSSProperties = { padding: "11px 16px", border: 0, borderRadius: 12, background: "linear-gradient(135deg,#0891b2,#0e7490)", color: "white", fontWeight: 800, cursor: "pointer", fontFamily: font };
-const secondaryButtonStyle: CSSProperties = { padding: "10px 15px", border: "1px solid rgba(100,116,139,.46)", borderRadius: 12, background: "rgba(15,23,42,.8)", color: "#e2e8f0", fontWeight: 750, cursor: "pointer", fontFamily: font };
-const textButtonStyle: CSSProperties = { padding: 0, border: 0, background: "transparent", color: "#67e8f9", cursor: "pointer", fontWeight: 750, fontFamily: font };
-const safetyStyle: CSSProperties = { padding: "14px 18px", borderRadius: 16, border: "1px solid rgba(34,197,94,.28)", color: "#bbf7d0", background: "rgba(22,101,52,.12)", lineHeight: 1.55, fontFamily: font };
-const agentLinkStyle: CSSProperties = { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, padding: 14, borderRadius: 14, border: "1px solid rgba(71,85,105,.32)", color: "#e2e8f0", background: "rgba(15,23,42,.66)", textDecoration: "none", fontFamily: font };
-const wizardTopStyle: CSSProperties = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" };
-const cloneSourceStyle: CSSProperties = { display: "grid", gap: 5, marginBottom: 16, padding: 15, borderRadius: 15, border: "1px solid rgba(45,212,191,.42)", background: "rgba(13,148,136,.12)", color: "#ccfbf1", fontFamily: font };
-const stepperStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(5,minmax(130px,1fr))", gap: 8, padding: 0, margin: "0 0 18px", listStyle: "none", overflowX: "auto" };
-const stepStyle = (index: number, current: number): CSSProperties => ({ display: "flex", alignItems: "center", gap: 8, minWidth: 130, padding: "11px 12px", borderRadius: 13, border: `1px solid ${index === current ? "rgba(34,211,238,.58)" : "rgba(71,85,105,.3)"}`, color: index <= current ? "#e2e8f0" : "#64748b", background: index === current ? "rgba(8,145,178,.15)" : "rgba(2,6,23,.28)", fontSize: 13, fontWeight: 750, fontFamily: font });
-const stepNumberStyle = (index: number, current: number): CSSProperties => ({ display: "grid", placeItems: "center", width: 24, height: 24, flex: "0 0 auto", borderRadius: 999, color: index <= current ? "#ecfeff" : "#64748b", background: index <= current ? "#0e7490" : "#1e293b" });
-const templateGridStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(250px,1fr))", gap: 13 };
-const templateCardStyle = (accent: string, accentRgb: string, selected: boolean): CSSProperties => ({ position: "relative", padding: 17, textAlign: "left", borderRadius: 17, border: `1px solid ${selected ? accent : `rgba(${accentRgb},.34)`}`, color: "#e2e8f0", background: selected ? `rgba(${accentRgb},.18)` : `linear-gradient(180deg,rgba(${accentRgb},.09),rgba(2,6,23,.4))`, boxShadow: selected ? `0 0 0 3px rgba(${accentRgb},.13), 0 18px 36px rgba(2,6,23,.24)` : undefined, cursor: "pointer", fontFamily: font });
-const cardHeaderStyle: CSSProperties = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 };
-const codeStyle = (accent: string): CSSProperties => ({ display: "inline-block", marginTop: 8, color: accent, fontSize: 12 });
-const selectedPillStyle = (accent: string, accentRgb: string): CSSProperties => ({ display: "inline-block", marginTop: 10, marginLeft: 8, padding: "5px 9px", borderRadius: 999, border: `1px solid rgba(${accentRgb},.52)`, color: accent, background: `rgba(${accentRgb},.2)`, fontSize: 12, fontWeight: 800 });
-const detailsStyle: CSSProperties = { padding: 15, borderRadius: 15, border: "1px solid rgba(71,85,105,.32)", background: "rgba(2,6,23,.32)" };
-const summaryStyle: CSSProperties = { cursor: "pointer", color: "#bae6fd", fontWeight: 800, fontFamily: font };
-const formGridStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(250px,1fr))", gap: 16 };
-const fieldGridStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 14 };
-const fieldShellStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 7 };
-const labelStyle: CSSProperties = { color: "#e2e8f0", fontWeight: 750, fontFamily: font };
-const inputStyle = (error: boolean): CSSProperties => ({ boxSizing: "border-box", width: "100%", padding: 12, border: `1px solid ${error ? "#fb7185" : "rgba(71,85,105,.58)"}`, borderRadius: 12, color: "#e2e8f0", background: "#07111c", font: "inherit", lineHeight: 1.4 });
-const hintStyle: CSSProperties = { color: "#8291a5", fontSize: 12, lineHeight: 1.5, fontFamily: font };
-const errorStyle: CSSProperties = { color: "#fda4af", fontSize: 12, lineHeight: 1.5, fontFamily: font };
-const counterStyle: CSSProperties = { alignSelf: "flex-end", color: "#64748b", fontSize: 12 };
-const readonlyCardStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 18, alignItems: "center", padding: 16, borderRadius: 14, border: "1px solid rgba(245,158,11,.28)", background: "rgba(120,53,15,.1)" };
-const mutedStyle: CSSProperties = { color: "#94a3b8", fontFamily: font };
-const switchStyle: CSSProperties = { display: "flex", alignItems: "center", gap: 9, minHeight: 44, padding: "0 12px", borderRadius: 12, border: "1px solid rgba(71,85,105,.5)", background: "#07111c", cursor: "pointer", fontFamily: font };
-const unitStyle: CSSProperties = { position: "absolute", top: "50%", right: 13, transform: "translateY(-50%)", color: "#67e8f9", pointerEvents: "none", fontWeight: 800 };
-const groupTitleStyle: CSSProperties = { margin: "20px 0 12px", fontSize: 15, color: "#bae6fd", textTransform: "uppercase", letterSpacing: ".06em" };
-const executionGridStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 10 };
-const reviewGridStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 10 };
-const reviewItemStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 6, padding: 14, borderRadius: 13, border: "1px solid rgba(71,85,105,.3)", background: "rgba(2,6,23,.34)", fontFamily: font };
-const validationStyle: CSSProperties = { marginTop: 18, padding: 15, borderRadius: 14, border: "1px solid", background: "rgba(15,23,42,.6)", lineHeight: 1.55, fontFamily: font };
-const reviewActionsStyle: CSSProperties = { display: "flex", justifyContent: "flex-end", gap: 10, margin: "16px 0", flexWrap: "wrap" };
-const jsonStyle: CSSProperties = { maxHeight: 360, overflow: "auto", marginBottom: 0, padding: 14, borderRadius: 12, background: "#020617", color: "#bae6fd", fontSize: 11, lineHeight: 1.5 };
-const footerStyle: CSSProperties = { display: "flex", justifyContent: "space-between", gap: 12, marginTop: 16 };
+const stepStyle = (index: number, current: number): CSSProperties => ({ border: `1px solid ${index === current ? "var(--accent)" : "var(--line)"}`, color: index <= current ? "var(--ink)" : "var(--muted)", background: index === current ? "var(--selected)" : "var(--panel)" });
+const stepNumberStyle = (index: number, current: number): CSSProperties => ({ color: index <= current ? "var(--ink)" : "var(--muted)", background: index <= current ? "var(--selected)" : "var(--panel)" });
+
+const templateCardStyle = (_accent: string, _accentRgb: string, selected: boolean): CSSProperties => ({ border: `1px solid ${selected ? "var(--accent)" : "var(--line)"}`, background: selected ? "var(--selected)" : "var(--panel)" });
+
+const codeStyle = (accent: string): CSSProperties => ({ color: accent });
+const selectedPillStyle = (accent: string, accentRgb: string): CSSProperties => ({ border: `1px solid rgba(${accentRgb},.52)`, color: accent, background: `rgba(${accentRgb},.2)` });
+
+const inputStyle = (error: boolean): CSSProperties => ({ border: `1px solid ${error ? "var(--danger)" : "var(--control-line)"}` });

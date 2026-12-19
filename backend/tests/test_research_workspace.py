@@ -18,21 +18,21 @@ class WorkspaceTests(TestCase):
 
     def test_search_pagination_source_and_constant_queries(self):
         for i in range(12):
-            s.create_topic(self.db, TopicCreate(question=f'Literal 10%_ {i}',source_type='strategy',source_id=self.strategy.id),f'create{i}')
+            s.create_topic(self.db, TopicCreate(project_id=self.project_id, research_kind='new_strategy',question=f'Literal 10%_ {i}',source_type='strategy',source_id=self.strategy.id),f'create{i}')
         self.db.commit()
         counts=[]
         def count(*args): counts.append(1)
         event.listen(self.engine,'before_cursor_execute',count)
-        page=w.list_workspace_topics(self.db,limit=1,q='10%_',source_type='strategy',source_id=self.strategy.id)
+        page=w.list_workspace_topics(self.db,project_id=self.project_id,limit=1,q='10%_',source_type='strategy',source_id=self.strategy.id)
         one=len(counts);counts.clear()
-        full=w.list_workspace_topics(self.db,limit=10,q='10%_',source_type='strategy',source_id=self.strategy.id)
+        full=w.list_workspace_topics(self.db,project_id=self.project_id,limit=10,q='10%_',source_type='strategy',source_id=self.strategy.id)
         self.assertEqual(len(counts),one)
         self.assertEqual(page['total'],12)
         self.assertEqual(len(full['items']),10)
-        self.assertEqual(len(w.list_workspace_topics(self.db,limit=10,offset=10,q='10%_')['items']),2)
+        self.assertEqual(len(w.list_workspace_topics(self.db,project_id=self.project_id,limit=10,offset=10,q='10%_')['items']),2)
         WorkspacePageOut.model_validate(full)
-        self.assertEqual(w.list_workspace_topics(self.db,view='running')['total'],0)
-        self.assertEqual(w.list_workspace_topics(self.db,q='10xx')['total'],0)
+        self.assertEqual(w.list_workspace_topics(self.db,project_id=self.project_id,view='running')['total'],0)
+        self.assertEqual(w.list_workspace_topics(self.db,project_id=self.project_id,q='10xx')['total'],0)
 
     def test_budget_and_stage_follow_current_approved_plan(self):
         self.payload['stop_policy']={'maxDurationSeconds':3600}
@@ -43,7 +43,8 @@ class WorkspaceTests(TestCase):
         self.assertEqual(data['summary']['phase'],'experiment')
         self.assertEqual(budget['allocated'],4)
         self.assertEqual(budget['holdout_reserved'],2)
-        self.assertEqual(budget['remaining'],6)
+        self.assertEqual(budget['verification_reserved'],1)
+        self.assertEqual(budget['remaining'],5)
         task=self.finish_round(step)
         self.assertEqual(w.detail(self.db,self.topic['id'])['summary']['phase'],'analysis')
         plan=self.db.get(ResearchPlan,step.plan_id)
@@ -60,9 +61,15 @@ class WorkspaceTests(TestCase):
         history=w.plan_history(self.db,self.topic['id'],limit=1)
         self.assertEqual(history['total'],2);self.assertEqual(history['previous_approved']['revision'],1)
         self.assertEqual(history['items'][0]['revision'],2)
+        exact = w.plan_history(self.db, self.topic['id'], plan_id=step.plan_id)
+        self.assertEqual([p['revision'] for p in exact['items']], [1])
+        self.assertIsNone(exact['previous_approved'])
+        other = s.create_topic(self.db, TopicCreate(project_id=self.project_id, research_kind='new_strategy',
+            question='Independent topic'), 'other-plan-owner')
+        self.assertEqual(w.plan_history(self.db, other['id'], plan_id=step.plan_id)['total'], 0)
 
     def test_source_identity_is_saved_and_missing_source_remains_explicit(self):
-        topic=s.create_topic(self.db,TopicCreate(question='Source study',source_type='strategy',source_id=self.strategy.id),'source');self.db.commit()
+        topic=s.create_topic(self.db,TopicCreate(project_id=self.project_id, research_kind='new_strategy',question='Source study',source_type='strategy',source_id=self.strategy.id),'source');self.db.commit()
         original=self.strategy.name
         self.strategy.name='Renamed';self.db.commit()
         self.assertEqual(w.detail(self.db,topic['id'])['source']['name'],original)
@@ -87,16 +94,16 @@ class WorkspaceTests(TestCase):
         trial=self.db.scalar(select(ExperimentTrial).where(ExperimentTrial.experiment_id==step.experiment_id));trial.backtest_run_id=run.id
         uri=f'quant://backtest/{run.id}/summary';missing=f'quant://backtest/{uuid4()}/summary'
         self.db.add(ResearchConclusion(topic_id=self.topic['id'],task_id=self.db.scalar(select(AITask.id)),text='Fixture references',evidence_refs=[uri,missing]));self.db.commit()
-        page=w.list_workspace_topics(self.db,source_type='backtest',source_id=run.id)
+        page=w.list_workspace_topics(self.db,project_id=self.project_id,source_type='backtest',source_id=run.id)
         self.assertEqual(page['owner_topic']['id'],self.topic['id']);self.assertEqual(page['total'],0)
-        cards={x['uri']:x for x in w.detail(self.db,self.topic['id'])['evidence']}
+        cards={x['uri']:x for x in w.panel(self.db,self.topic['id'],'evidence')['evidence']}
         self.assertEqual(cards[uri]['status'],'sealed');self.assertEqual(cards[uri]['metrics'],{});self.assertIsNone(cards[uri]['sample_size'])
         self.assertFalse(cards[missing]['available'])
         run.window_start=date(2024,7,1);run.window_end=date(2024,12,31);self.db.commit()
         data=w.detail(self.db,self.topic['id']);WorkspaceDetailOut.model_validate(data)
-        card=next(x for x in data['evidence'] if x['uri']==uri)
+        card=next(x for x in w.panel(self.db,self.topic['id'],'evidence')['evidence'] if x['uri']==uri)
         self.assertEqual(card['sample_size'],3);self.assertEqual(card['metrics']['total_return'],.12)
-        self.assertEqual(next(x for x in data['events'] if x['kind']=='plan_approved')['revision'],1)
+        self.assertEqual(next(x for x in w.panel(self.db,self.topic['id'],'activity')['events'] if x['kind']=='plan_approved')['revision'],1)
 
     def test_stale_approval_and_same_size_universe_change(self):
         first=self.save()

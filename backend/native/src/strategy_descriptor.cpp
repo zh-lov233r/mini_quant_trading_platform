@@ -78,9 +78,9 @@ const std::vector<Descriptor>& descriptors() {
         },
         {
             "support_resistance", "Support / Resistance Zones",
-            "使用已确认 Pivot 与 ATR 聚类识别冻结支撑/压力区，并交易符合条件的支撑反弹。", 11, 163,
+            "根据已确认的同类枢轴拟合支撑/压力区，并交易符合条件的支撑反弹。", 12, 163,
             {"open", "high", "low", "close", "volume", "volume_sma_20", "atr_14"},
-            R"json({"execution":{"rebalance":"daily","run_at":"close","timeframe":"1d"},"metadata":{"algorithm_version":"pivot-slope-regime-v3","description":"","price_semantics":"forward_adjusted_preferred_unadjusted_fallback","schema_version":1},"risk":{"break_even_at_r":1.0,"market_filter_enabled":false,"market_filter_symbol":"SPY","max_holding_days":40,"max_loss_pct":0.08,"max_positions":6,"min_reward_risk":1.5,"position_size_pct":0.15,"risk_per_trade_pct":0.005,"stop_cooldown_sessions":5,"stop_loss_atr":1.5,"take_profit_atr":3.0},"signal":{"bounce_confirmation_atr":0.25,"decay_half_life":60,"detection_window":120,"line_inlier_tolerance_atr":0.75,"max_abs_slope_atr_per_session":0.25,"max_zones_per_kind":3,"min_line_pivots":2,"min_line_span_sessions":10,"min_strength_score":50.0,"pivot_left_bars":3,"pivot_right_bars":3,"pivot_tolerance_atr":0.05,"support_bounce_enabled":true,"zone_half_width_atr":0.5},"universe":{"selection_mode":"all_common_stock","symbols":[]}})json"
+            R"json({"execution":{"rebalance":"daily","run_at":"close","timeframe":"1d"},"metadata":{"algorithm_version":"pivot-slope-regime-v3","description":"","price_semantics":"forward_adjusted_preferred_unadjusted_fallback","schema_version":1},"risk":{"break_even_at_r":1.0,"market_filter_enabled":false,"market_filter_symbol":"SPY","max_holding_days":40,"max_loss_pct":0.08,"max_positions":6,"min_reward_risk":1.5,"position_size_pct":0.15,"risk_per_trade_pct":0.005,"stop_cooldown_sessions":5,"stop_loss_atr":1.5,"take_profit_atr":3.0},"signal":{"bounce_confirmation_atr":0.25,"decay_half_life":60,"detection_window":120,"line_inlier_tolerance_atr":0.75,"max_abs_slope_atr_per_session":0.25,"max_zones_per_kind":3,"min_line_pivots":2,"min_strength_score":50.0,"pivot_left_bars":3,"pivot_right_bars":3,"pivot_tolerance_atr":0.05,"support_bounce_enabled":true,"zone_half_width_atr":0.5},"universe":{"selection_mode":"all_common_stock","symbols":[]}})json"
         },
     };
     return values;
@@ -201,6 +201,7 @@ py::dict schema_for(const py::dict& defaults, const std::string& path = "", bool
         } else if (field == "risk.max_positions" || field == "metadata.schema_version") {
             property["minimum"] = 1;
         }
+        if (field == "signal.min_line_pivots") property["minimum"] = 2;
         if (field == "signal.max_zones_per_kind") { property["minimum"] = 1; property["maximum"] = 5; }
         if (field == "signal.pivot_tolerance_atr") { property["minimum"] = 0.0; property["maximum"] = 0.1; }
         if (field == "risk.risk_per_trade_pct") { property["exclusiveMinimum"] = 0.0; property["maximum"] = 1.0; }
@@ -323,7 +324,13 @@ void validate_common(const std::string& type, py::dict& normalized, const py::di
         }
     }
     if (type == "support_resistance") {
-        for (const char* key : {"min_line_pivots", "min_line_span_sessions", "decay_half_life"}) {
+        const auto declared_signal = py::cast<py::dict>(defaults["signal"]);
+        for (const auto& [key, value] : signal) {
+            if (!declared_signal.contains(key)) {
+                throw std::invalid_argument("unknown signal parameter: " + py::cast<std::string>(py::str(key)));
+            }
+        }
+        for (const char* key : {"min_line_pivots", "decay_half_life"}) {
             positive_integer(signal, key, std::string("signal.") + key);
         }
         if (py::cast<int>(signal["min_line_pivots"]) < 2) throw std::invalid_argument("signal.min_line_pivots must be at least 2");

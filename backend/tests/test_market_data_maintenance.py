@@ -26,6 +26,7 @@ from src.services.market_data_maintenance_service import (
     finish_market_data_maintenance,
     invalidate_support_resistance_materializations,
     load_market_data_maintenance_state,
+    compact_quality_report,
 )
 
 
@@ -121,7 +122,8 @@ class MarketDataMaintenanceTests(unittest.TestCase):
         second_owner = uuid.uuid4()
         begin_market_data_draining(self.db, second_owner)
         begin_market_data_update(self.db, second_owner, market="US")
-        finish_market_data_maintenance(self.db, second_owner)
+        finish_market_data_maintenance(self.db, second_owner,
+            quality_report={'validation_scope':'full','status':'PASS','global_full':{'status':'PASS'}})
         self.db.commit()
         assert_market_data_submission_allowed(self.db)
 
@@ -150,6 +152,50 @@ class MarketDataMaintenanceTests(unittest.TestCase):
         )
         self.db.refresh(first)
         self.assertIsNotNone(first.invalidated_at)
+
+    def test_forward_only_ready_requires_explicit_consumer_scope_and_retains_full_failure(self):
+        owner = uuid.uuid4()
+        begin_market_data_draining(self.db, owner)
+        begin_market_data_update(self.db, owner, market='US')
+        report = {'status': 'PASS', 'validation_scope': 'forward_only', 'global_full': {'status': 'FAIL'}}
+        with self.assertRaisesRegex(MarketDataMaintenanceError, 'successful quality report'):
+            finish_market_data_maintenance(self.db, owner, validation_scope='forward_only')
+        state = finish_market_data_maintenance(self.db, owner, validation_scope='forward_only', quality_report=report)
+        self.db.commit()
+        self.assertEqual((state.status, state.validation_scope), ('ready', 'forward_only'))
+        self.assertEqual(state.quality_report['global_full']['status'], 'FAIL')
+        for gate in (assert_market_data_submission_allowed, acquire_market_data_read_lock):
+            with self.subTest(gate=gate.__name__):
+                with self.assertRaisesRegex(MarketDataMaintenanceError, 'full validation'):
+                    gate(self.db)
+                gate(self.db, required_scope='forward_only')
+        next_owner = uuid.uuid4()
+        begin_market_data_draining(self.db, next_owner)
+        self.assertEqual(state.validation_scope, 'forward_only')
+        acquire_market_data_read_lock(self.db, allow_draining=True, required_scope='forward_only')
+        begin_market_data_update(self.db, next_owner, market='US')
+        finish_market_data_maintenance(self.db, next_owner, error=RuntimeError('FA quality failed'),
+            validation_scope='forward_only', quality_report={'status': 'FAIL'})
+        with self.assertRaisesRegex(MarketDataMaintenanceError, 'failed'):
+            acquire_market_data_read_lock(self.db, required_scope='forward_only')
+
+    def test_quality_summary_is_bounded_json_safe_and_preserves_full_failure(self):
+        report={'checked_at':date(2026,10,4),'status':'PASS','validation_scope':'forward_only',
+            'corporate_action_issues':[], 'unsupported_legacy':[{'id':i} for i in range(24)],
+            'global_full':{'status':'FAIL','corporate_action_issues':[{'id':i} for i in range(27)],
+                'unsupported_legacy':[{'id':i} for i in range(24)]},
+            'excluded_non_dependency':{'count':30,'source_fingerprint':'source','items':[{'id':i} for i in range(30)]}}
+        summary=compact_quality_report(report)
+        self.assertEqual(summary['checked_at'],'2026-10-04');self.assertEqual(summary['global_full']['status'],'FAIL')
+        self.assertEqual(len(summary['global_full']['corporate_action_issues']),20)
+        self.assertEqual(summary['excluded_non_dependency']['count'],30)
+        self.assertEqual(summary['truncated']['global_corporate_action_issues'],7)
+        self.assertEqual(summary['truncated']['excluded_non_dependency'],10)
+        self.assertEqual(len(summary['unsupported_legacy']),20)
+        self.assertEqual(summary['truncated']['unsupported_legacy'],4)
+        self.assertEqual(summary['global_full']['unsupported_legacy'],summary['unsupported_legacy'])
+        self.assertEqual(compact_quality_report(summary), summary)
+        self.assertEqual(len(report['global_full']['corporate_action_issues']), 27)
 
 
 if __name__ == "__main__":

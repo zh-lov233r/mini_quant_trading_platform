@@ -1,8 +1,11 @@
+import { useWorkspaceDomId } from "@/components/workspace/WorkspaceTabContext";
+import surface from "./[runId].module.css";
+import { Button } from "@/components/workspace/Button";
 import BacktestResearchContext from '@/components/research/BacktestResearchContext';
 import RelatedResearch from "@/components/research/RelatedResearch";
 import ResearchLaunchButton from "@/components/research/ResearchLaunchButton";
 import dynamic from "next/dynamic";
-import { useRouter } from "next/router";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
@@ -19,9 +22,10 @@ import { getCandleSeries } from "@/api/quotes";
 import AppShell, { PageActionLink } from "@/components/AppShell";
 import Badge from "@/components/Badge";
 import BacktestWorkerCapacity from "@/components/BacktestWorkerCapacity";
+import BacktestProgressBar from "@/components/BacktestProgressBar";
 import BacktestPerformanceProbe from "@/components/charts/BacktestPerformanceProbe";
-import MetricCard from "@/components/MetricCard";
 import BacktestOverview from "@/components/backtests/BacktestOverview";
+import BacktestEventRiskPanel from "@/components/backtests/BacktestEventRiskPanel";
 import styles from "@/styles/BacktestDetail.module.css";
 import { DialogGroup as ContextGroup, DialogLink as ContextLink, DialogLinks as ContextLinks, DialogNote as ContextNote, DialogStack as ContextStack, DialogStat as ContextStat, DialogStats as ContextStats, WorkspaceDialog } from "@/components/workspace/WorkspaceDialog";
 import type { BacktestTransactionDenseRow } from "@/components/workspace/BacktestTransactionsDenseTable";
@@ -41,6 +45,7 @@ import type { CandleBarOut, CandleSeriesOut } from "@/types/quote";
 import { formatDateTime, formatDurationMs, formatPercent } from "@/utils/strategy";
 import { compactBacktestPositions } from "@/utils/backtestPositions";
 import { lifecycleChartDisplayState } from "@/utils/backtestLifecycleView";
+import { lifecycleSignalClose, lifecycleRiskMarkers, largestLifecycleOpeningGap, lifecyclePhaseEndNotes } from "@/utils/lifecycleChartEvidence";
 import { lifecycleSignalFeatures, lifecycleTradeZoneKeys, lifecycleZoneBands } from "@/utils/supportResistanceLifecycle";
 import { comparisonCurveLabel, comparisonCurveReturn } from "@/utils/comparisonCurves";
 import { shouldLoadBacktestDetails } from "@/utils/backtestProgress";
@@ -59,11 +64,13 @@ import {
 } from "@/utils/signalStrength";
 import {
   BacktestTransactionPageError,
-  INITIAL_LIFECYCLE_TRANSACTION_LIMIT,
   INITIAL_TRANSACTION_PAGE_SIZE,
   LIFECYCLE_ROW_BATCH_SIZE,
-  LIFECYCLE_TRANSACTION_BATCH_SIZE,
   mergeBacktestTransactions,
+  formatBacktestQuantity,
+  matchBacktestPositionLifecycles,
+  remainingBacktestQuantity,
+  sortTransactionsChronologically,
   nextVisibleItemCount,
   streamBacktestTransactionPages,
   TRANSACTION_TABLE_BATCH_SIZE,
@@ -76,7 +83,6 @@ import {
   isDisplayableSupportResistanceEventType,
   latestVisibleZoneOverlaysByRole,
   normalizeEquityPoints,
-  toChartTime,
 } from "@/components/charts/chartModels";
 import type {
   ChartGapOverlay,
@@ -103,7 +109,6 @@ const BacktestTransactionsDenseTable = dynamic(
   { ssr: false }
 );
 
-
 function metricNumber(summary: Record<string, unknown>, key: string): number | null {
   const value = summary[key];
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -118,23 +123,24 @@ function BacktestReviewWindow({
   onTabChange: (tab: BacktestReviewTab) => void;
   children: ReactNode;
 }) {
+  const domId=useWorkspaceDomId();
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
 
   const moveFocus = (nextTab: BacktestReviewTab) => {
     onTabChange(nextTab);
     requestAnimationFrame(() => {
-      document.getElementById(`backtest-review-tab-${nextTab}`)?.focus();
+      document.getElementById(domId(`backtest-review-tab-${nextTab}`))?.focus();
     });
   };
 
   return (
     <section className={styles.section}>
-      <div style={{ marginBottom: 14 }}>
-        <h2 style={{ margin: "0 0 8px", fontSize: 24 }}>
+      <div className={surface.surface1}>
+        <h2 className={surface.surface2}>
           {isZh ? "回测复盘工作台" : "Backtest Review Workbench"}
         </h2>
-        <p style={sectionSubtitleStyle}>
+        <p className={surface.sectionSubtitleStatic}>
           {isZh
             ? "在一个窗口内切换个股结果、信号、持仓生命周期、成交和期末持仓。"
             : "Switch between symbol results, signals, position lifecycles, fills, and ending positions in one window."}
@@ -150,13 +156,13 @@ function BacktestReviewWindow({
           {BACKTEST_REVIEW_TABS.map((tab) => {
             const active = tab === activeTab;
             return (
-              <button
+              <Button variant="secondary"
                 key={tab}
-                id={`backtest-review-tab-${tab}`}
+                id={domId(`backtest-review-tab-${tab}`)}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                aria-controls="backtest-review-panel"
+                aria-controls={domId("backtest-review-panel")}
                 tabIndex={active ? 0 : -1}
                 onClick={() => onTabChange(tab)}
                 onKeyDown={(event) => {
@@ -164,18 +170,18 @@ function BacktestReviewWindow({
                   event.preventDefault();
                   moveFocus(nextBacktestReviewTab(activeTab, event.key as BacktestReviewTabKey));
                 }}
-                style={reviewTabButtonStyle(active)}
+                className={surface.reviewTabButtonBase} style={reviewTabButtonStyle(active)}
               >
                 {backtestReviewTabLabel(tab, locale)}
-              </button>
+              </Button>
             );
           })}
         </div>
 
         <div
-          id="backtest-review-panel"
+          id={domId("backtest-review-panel")}
           role="tabpanel"
-          aria-labelledby={`backtest-review-tab-${activeTab}`}
+          aria-labelledby={domId(`backtest-review-tab-${activeTab}`)}
           tabIndex={0}
           className={styles.reviewPanel}
         >
@@ -199,7 +205,7 @@ function BuySignalStrengthPanel({
   const rows = sortBuySignalsByStrength(signals);
   if (rows.length === 0) {
     return (
-      <div style={emptyStateStyle}>
+      <div className={surface.emptyStateStatic}>
         {isZh ? "这次回测没有可排名的 BUY 信号" : "This backtest has no BUY signals to rank"}
       </div>
     );
@@ -212,14 +218,14 @@ function BuySignalStrengthPanel({
   );
   return (
     <div>
-      <h2 style={{ margin: "0 0 6px", fontSize: 20 }}>{isZh ? "BUY 信号强度排名" : "BUY Signal Strength Ranking"}</h2>
-      <p style={{ margin: "0 0 14px", color: "#94a3b8", fontSize: 13 }}>
+      <h2 className={surface.surface3}>{isZh ? "BUY 信号强度排名" : "BUY Signal Strength Ranking"}</h2>
+      <p className={surface.surface4}>
         {isZh
           ? "排名在 T 日收盘冻结；低于阈值的信号保留审计记录，但不会进入 T+1 开盘选仓。"
           : "Ranks are frozen at the T-day close. Signals below threshold remain auditable but cannot enter T+1 open selection."}
       </p>
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+      <div className={surface.surface5}>
+        <table className={surface.surface6}>
           <thead><tr>{[
             isZh ? "信号时间" : "Signal Time",
             isZh ? "股票" : "Symbol",
@@ -228,18 +234,18 @@ function BuySignalStrengthPanel({
             isZh ? "排名" : "Rank",
             isZh ? "阈值" : "Threshold",
             isZh ? "结果" : "Result",
-          ].map((label) => <th key={label} style={{ padding: "9px 10px", textAlign: "left", color: "#94a3b8", borderBottom: "1px solid rgba(148,163,184,.18)" }}>{label}</th>)}</tr></thead>
+          ].map((label) => <th key={label} className={surface.surface7}>{label}</th>)}</tr></thead>
           <tbody>{rows.map((signal) => {
             const strength = signal.strength;
             const filled = filledSignalKeys.has(`${signal.symbol.toUpperCase()}|${String(signal.ts || "")}`);
             return <tr key={signal.id}>
-              <td style={{ padding: "9px 10px", borderBottom: "1px solid rgba(148,163,184,.1)" }}>{formatDateTime(signal.ts, locale)}</td>
-              <td style={{ padding: "9px 10px", borderBottom: "1px solid rgba(148,163,184,.1)", fontWeight: 700 }}>{signal.symbol}</td>
-              <td style={{ padding: "9px 10px", borderBottom: "1px solid rgba(148,163,184,.1)" }}>{strength ? strength.score.toFixed(2) : "-"}</td>
-              <td style={{ padding: "9px 10px", borderBottom: "1px solid rgba(148,163,184,.1)" }}>{signalStrengthLevelLabel(strength?.level, locale)}</td>
-              <td style={{ padding: "9px 10px", borderBottom: "1px solid rgba(148,163,184,.1)" }}>{strength?.rank ?? "-"}</td>
-              <td style={{ padding: "9px 10px", borderBottom: "1px solid rgba(148,163,184,.1)" }}>{strength?.threshold ?? "-"}</td>
-              <td style={{ padding: "9px 10px", borderBottom: "1px solid rgba(148,163,184,.1)", color: filled ? "#5eead4" : strength?.passes_threshold === false ? "#fca5a5" : "#cbd5e1" }}>
+              <td className={surface.surface8}>{formatDateTime(signal.ts, locale)}</td>
+              <td className={surface.surface9}>{signal.symbol}</td>
+              <td className={surface.surface8}>{strength ? strength.score.toFixed(2) : "-"}</td>
+              <td className={surface.surface8}>{signalStrengthLevelLabel(strength?.level, locale)}</td>
+              <td className={surface.surface8}>{strength?.rank ?? "-"}</td>
+              <td className={surface.surface8}>{strength?.threshold ?? "-"}</td>
+              <td className={surface.inline1} style={{ color: filled ? "var(--accent)" : strength?.passes_threshold === false ? "var(--danger)" : "var(--ink)" }}>
                 {signalStrengthResultLabel(strength, filled, locale)}
               </td>
             </tr>;
@@ -533,19 +539,6 @@ type LifecycleGapOverlay = {
   description: string;
 };
 
-type OpenLifecycleLot = {
-  symbol: string;
-  qty: number;
-  entryTs: string | null;
-  entrySignalTs: string | null;
-  entrySignalFeatures: Record<string, unknown> | null;
-  entryTradeDate: string | null;
-  entrySignalTradeDate: string | null;
-  entryPrice: number;
-  entryFee: number;
-  entryReason: string | null;
-  txId: string;
-};
 
 type CurveVisibility = Record<string, boolean> & { strategy: boolean };
 
@@ -610,16 +603,6 @@ function normalizePositionPayload(value: unknown): { qty: number; close: number;
   return { qty, close, marketValue };
 }
 
-function sortTransactionsChronologically(transactions: BacktestTransactionOut[]) {
-  return [...transactions].sort((left, right) => {
-    const leftTs = toTimeValue(left.ts) || 0;
-    const rightTs = toTimeValue(right.ts) || 0;
-    if (leftTs !== rightTs) {
-      return leftTs - rightTs;
-    }
-    return left.id.localeCompare(right.id);
-  });
-}
 
 function holdingDaysBetween(startTradeDate: string | null, endTradeDate: string | null): number | null {
   if (!startTradeDate || !endTradeDate) {
@@ -698,146 +681,49 @@ function estimateLifecycleFetchBufferDays(lookbackTradingDays: number) {
 }
 
 function buildPositionLifecycleRows(run: BacktestDetailOut): PositionLifecycleRow[] {
-  const orderedTransactions = sortTransactionsChronologically(run.transactions);
   const latestSnapshotTs = run.latest_snapshot?.ts || run.finished_at || run.window_end || null;
   const latestSnapshotTradeDate = toTradeDateKey(latestSnapshotTs);
   const latestPositions = run.latest_snapshot?.positions || {};
-  const openLotsBySymbol = new Map<string, OpenLifecycleLot[]>();
   const cycleCountBySymbol = new Map<string, number>();
-  const rows: PositionLifecycleRow[] = [];
-
-  orderedTransactions.forEach((txn) => {
-    const symbol = txn.symbol.toUpperCase();
-    const fee = typeof txn.fee === "number" ? txn.fee : 0;
-    const tradeDate = getMetaText(txn.meta, "execution_trade_date") || toTradeDateKey(txn.ts);
-    const signalTs = getMetaText(txn.meta, "signal_ts");
-    const signalTradeDate = toTradeDateKey(signalTs);
-    const reason = getMetaText(txn.meta, "reason");
-
-    if (txn.side === "BUY") {
-      const lots = openLotsBySymbol.get(symbol) || [];
-      lots.push({
-        symbol,
-        qty: txn.qty,
-        entryTs: txn.ts || null,
-        entrySignalTs: signalTs,
-        entrySignalFeatures: getObjectValue(txn.meta?.entry_signal_features),
-        entryTradeDate: tradeDate,
-        entrySignalTradeDate: signalTradeDate,
-        entryPrice: txn.price,
-        entryFee: fee,
-        entryReason: reason,
-        txId: txn.id,
-      });
-      openLotsBySymbol.set(symbol, lots);
-      return;
-    }
-
-    if (txn.side !== "SELL") {
-      return;
-    }
-
-    let remainingQty = txn.qty;
-    const lots = openLotsBySymbol.get(symbol) || [];
-
-    while (remainingQty > 1e-9 && lots.length > 0) {
-      const lot = lots[0];
-      const lotQtyBeforeMatch = lot.qty;
-      const matchedQty = Math.min(remainingQty, lotQtyBeforeMatch);
-      const entryFeeAllocated =
-        lotQtyBeforeMatch > 0 ? lot.entryFee * (matchedQty / lotQtyBeforeMatch) : 0;
-      const exitFeeAllocated = txn.qty > 0 ? fee * (matchedQty / txn.qty) : 0;
-      const entryCost = matchedQty * lot.entryPrice + entryFeeAllocated;
-      const exitProceeds = matchedQty * txn.price - exitFeeAllocated;
-      const pnl = exitProceeds - entryCost;
-      const sequence = (cycleCountBySymbol.get(symbol) || 0) + 1;
-      cycleCountBySymbol.set(symbol, sequence);
-
-      rows.push({
-        key: `${symbol}-${sequence}-${lot.txId}-${txn.id}`,
-        symbol,
-        sequence,
-        status: "closed",
-        qty: matchedQty,
-        entryTs: lot.entryTs,
-        entrySignalTs: lot.entrySignalTs,
-        entrySignalFeatures: lot.entrySignalFeatures,
-        exitTs: txn.ts || null,
-        exitSignalTs: signalTs,
-        markTs: null,
-        entryTradeDate: lot.entryTradeDate,
-        entrySignalTradeDate: lot.entrySignalTradeDate,
-        exitTradeDate: tradeDate,
-        exitSignalTradeDate: signalTradeDate,
-        markTradeDate: null,
-        entryPrice: lot.entryPrice,
-        exitPrice: txn.price,
-        markPrice: null,
-        pnl,
-        returnPct: entryCost > 0 ? pnl / entryCost : null,
-        holdingDays: holdingDaysBetween(lot.entryTradeDate, tradeDate),
-        entryReason: lot.entryReason,
-        exitReason: reason,
-      });
-
-      lot.qty = Math.max(lot.qty - matchedQty, 0);
-      lot.entryFee = Math.max(lot.entryFee - entryFeeAllocated, 0);
-      remainingQty = Math.max(remainingQty - matchedQty, 0);
-
-      if (lot.qty <= 1e-9) {
-        lots.shift();
-      } else {
-        lots[0] = lot;
-      }
-    }
-
-    if (lots.length > 0) {
-      openLotsBySymbol.set(symbol, lots);
-    } else {
-      openLotsBySymbol.delete(symbol);
-    }
+  const rows = matchBacktestPositionLifecycles(run.transactions).map(({ entry, exit, qty, entryFee, exitFee }): PositionLifecycleRow => {
+    const symbol = entry.symbol.toUpperCase();
+    const sequence = (cycleCountBySymbol.get(symbol) || 0) + 1;
+    cycleCountBySymbol.set(symbol, sequence);
+    const entrySignalTs = getMetaText(entry.meta, "signal_ts");
+    const exitSignalTs = exit ? getMetaText(exit.meta, "signal_ts") : null;
+    const entryTradeDate = getMetaText(entry.meta, "execution_trade_date") || toTradeDateKey(entry.ts);
+    const exitTradeDate = exit ? getMetaText(exit.meta, "execution_trade_date") || toTradeDateKey(exit.ts) : null;
+    const markPrice = exit ? null : normalizePositionPayload(latestPositions[symbol])?.close ?? null;
+    const entryCost = qty * entry.price + entryFee;
+    const endValue = exit ? qty * exit.price - exitFee : markPrice != null ? qty * markPrice : null;
+    const pnl = endValue != null ? endValue - entryCost : null;
+    return {
+      key: `${symbol}-${sequence}-${entry.id}-${exit?.id || "open"}`,
+      symbol,
+      sequence,
+      status: exit ? "closed" : "open",
+      qty,
+      entryTs: entry.ts || null,
+      entrySignalTs,
+      entrySignalFeatures: getObjectValue(entry.meta?.entry_signal_features),
+      exitTs: exit?.ts || null,
+      exitSignalTs,
+      markTs: exit ? null : latestSnapshotTs,
+      entryTradeDate,
+      entrySignalTradeDate: toTradeDateKey(entrySignalTs),
+      exitTradeDate,
+      exitSignalTradeDate: toTradeDateKey(exitSignalTs),
+      markTradeDate: exit ? null : latestSnapshotTradeDate,
+      entryPrice: entry.price,
+      exitPrice: exit?.price ?? null,
+      markPrice,
+      pnl,
+      returnPct: pnl != null && entryCost > 0 ? pnl / entryCost : null,
+      holdingDays: holdingDaysBetween(entryTradeDate, exit ? exitTradeDate : latestSnapshotTradeDate),
+      entryReason: getMetaText(entry.meta, "reason"),
+      exitReason: exit ? getMetaText(exit.meta, "reason") : null,
+    };
   });
-
-  openLotsBySymbol.forEach((lots, symbol) => {
-    const positionPayload = normalizePositionPayload(latestPositions[symbol]);
-
-    lots.forEach((lot) => {
-      const sequence = (cycleCountBySymbol.get(symbol) || 0) + 1;
-      cycleCountBySymbol.set(symbol, sequence);
-      const markPrice = positionPayload?.close ?? null;
-      const entryCost = lot.qty * lot.entryPrice + lot.entryFee;
-      const markValue = markPrice != null ? lot.qty * markPrice : null;
-      const pnl = markValue != null ? markValue - entryCost : null;
-
-      rows.push({
-        key: `${symbol}-${sequence}-${lot.txId}-open`,
-        symbol,
-        sequence,
-        status: "open",
-        qty: lot.qty,
-        entryTs: lot.entryTs,
-        entrySignalTs: lot.entrySignalTs,
-        entrySignalFeatures: lot.entrySignalFeatures,
-        exitTs: null,
-        exitSignalTs: null,
-        markTs: latestSnapshotTs,
-        entryTradeDate: lot.entryTradeDate,
-        entrySignalTradeDate: lot.entrySignalTradeDate,
-        exitTradeDate: null,
-        exitSignalTradeDate: null,
-        markTradeDate: latestSnapshotTradeDate,
-        entryPrice: lot.entryPrice,
-        exitPrice: null,
-        markPrice,
-        pnl,
-        returnPct: pnl != null && entryCost > 0 ? pnl / entryCost : null,
-        holdingDays: holdingDaysBetween(lot.entryTradeDate, latestSnapshotTradeDate),
-        entryReason: lot.entryReason,
-        exitReason: null,
-      });
-    });
-  });
-
   return rows.sort((left, right) => {
     const rightTime = toTimeValue(right.exitTs || right.markTs || right.entryTs) || 0;
     const leftTime = toTimeValue(left.exitTs || left.markTs || left.entryTs) || 0;
@@ -983,8 +869,8 @@ function buildSymbolPnlRows(run: BacktestDetailOut): SymbolPnlRow[] {
       const proceeds = sellQty * txn.price - fee;
       const costBasis = sellQty * state.avgCost;
       state.realizedPnl += proceeds - costBasis;
-      state.qty = Math.max(state.qty - sellQty, 0);
-      if (state.qty <= 1e-9) {
+      state.qty = remainingBacktestQuantity(state.qty, sellQty);
+      if (state.qty === 0) {
         state.qty = 0;
         state.avgCost = 0;
       }
@@ -1158,8 +1044,8 @@ function buildEventMarkers(
         y: markerY(position.y, isBuy ? "above" : "below", 8 + stack * 8),
         category: isBuy ? "buy_signal" : "sell_signal",
         shape: "circle",
-        stroke: isBuy ? "#2563eb" : "#d97706",
-        fill: "rgba(15, 23, 42, 0.96)",
+        stroke: isBuy ? "var(--chart-buy-signal)" : "var(--chart-sell-signal)",
+        fill: "var(--raised)",
         title:
           locale === "zh-CN"
             ? `${group.signal} 信号 ${group.items.length} 个`
@@ -1206,7 +1092,7 @@ function buildEventMarkers(
       }
       const isBuy = group.side === "BUY";
       const stagedBuy = isBuy && group.stageIndex != null;
-      const stageColor = group.stageIndex === 1 ? "#0ea5e9" : group.stageIndex === 2 ? "#f59e0b" : "#16a34a";
+      const stageColor = "var(--chart-buy)";
       const stackKey = `transaction-${isBuy ? "buy" : "sell"}-${index}`;
       const stack = occupancy.get(stackKey) || 0;
       occupancy.set(stackKey, stack + 1);
@@ -1217,8 +1103,8 @@ function buildEventMarkers(
         y: markerY(position.y, isBuy ? "below" : "above", 12 + stack * 7),
         category: isBuy ? "buy_fill" : "sell_fill",
         shape: stagedBuy && group.stageIndex === 1 ? "circle" : isBuy ? "triangle-up" : "triangle-down",
-        stroke: isBuy ? stageColor : "#dc2626",
-        fill: isBuy ? stageColor : "#dc2626",
+        stroke: isBuy ? stageColor : "var(--chart-sell)",
+        fill: isBuy ? stageColor : "var(--chart-sell)",
         title:
           stagedBuy
             ? locale === "zh-CN"
@@ -1227,7 +1113,7 @@ function buildEventMarkers(
             : locale === "zh-CN" ? `${group.side} 成交 ${group.items.length} 个` : `${group.side} Fills (${group.items.length})`,
         details: group.items.map(
           (txn) =>
-            `${txn.symbol} ${txn.qty.toLocaleString(locale, { maximumFractionDigits: 4 })} @ ${txn.price.toLocaleString(locale, {
+            `${txn.symbol} ${formatBacktestQuantity(txn.qty, locale)} @ ${txn.price.toLocaleString(locale, {
               maximumFractionDigits: 2,
             })}${getMetaText(txn.meta, "stage_key") ? ` · ${getMetaText(txn.meta, "stage_key")}` : ""}`
         ),
@@ -1236,7 +1122,6 @@ function buildEventMarkers(
 
   return markers;
 }
-
 
 function SymbolPnlCard({ rows }: { rows: SymbolPnlRow[] }) {
   const { locale } = useI18n();
@@ -1247,30 +1132,23 @@ function SymbolPnlCard({ rows }: { rows: SymbolPnlRow[] }) {
   return (
     <div>
       <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          gap: 12,
-          flexWrap: "wrap",
-          alignItems: "center",
-          marginBottom: 12,
-        }}
+        className={surface.surface10}
       >
         <div>
-          <h3 style={{ margin: "0 0 8px", fontSize: 22 }}>
+          <h3 className={surface.surface2}>
             {isZh ? "个股盈亏" : "Per-Symbol PnL"}
           </h3>
-          <p style={sectionSubtitleStyle}>
+          <p className={surface.sectionSubtitleStatic}>
             {isZh
               ? "按单只股票汇总本次策略运行期间的已实现和未实现盈亏，未平仓按最后一天价格估值"
               : "Summarize realized and unrealized PnL by symbol across this run, valuing open positions with the last available price."}
           </p>
         </div>
         {rows.length > 20 ? (
-          <button
+          <Button variant="secondary"
             type="button"
             onClick={() => setShowAllSymbols((current) => !current)}
-            style={tableToggleButtonStyle}
+            className={surface.tableToggleButtonStatic}
           >
             {showAllSymbols
               ? isZh
@@ -1279,39 +1157,30 @@ function SymbolPnlCard({ rows }: { rows: SymbolPnlRow[] }) {
               : isZh
                 ? "展开全部"
                 : "Show All"}
-          </button>
+          </Button>
         ) : null}
       </div>
 
       {rows.length === 0 ? (
-        <div style={emptyStateStyle}>
+        <div className={surface.emptyStateStatic}>
           {isZh
             ? "这次回测还没有可统计的个股盈亏"
             : "This backtest does not have symbol-level PnL to summarize yet"}
         </div>
       ) : (
         <>
-          <div style={{ marginBottom: 10, color: "rgba(148, 163, 184, 0.88)", fontSize: 13 }}>
+          <div className={surface.surface11}>
             {isZh
               ? `当前显示 ${visibleRows.length} / ${rows.length} 支股票，先按盈利从大到小，再按亏损从小到大排序。`
               : `Showing ${visibleRows.length} / ${rows.length} symbols, with winners first from highest gain to lowest, followed by losers from most negative to least negative.`}
           </div>
           <div className={styles.tableScroll}>
             <table
-              style={{
-                width: "100%",
-                borderCollapse: "collapse",
-                minWidth: 860,
-                fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-              }}
+              className={surface.surface12}
             >
               <thead>
                 <tr
-                  style={{
-                    background: "rgba(30, 41, 59, 0.9)",
-                    color: "rgba(148, 163, 184, 0.88)",
-                    textAlign: "left",
-                  }}
+                  className={surface.surface13}
                 >
                   {(isZh
                     ? ["标的", "总盈亏", "已实现", "未实现", "持仓数量", "最新价格", "持仓市值", "交易次数"]
@@ -1319,13 +1188,7 @@ function SymbolPnlCard({ rows }: { rows: SymbolPnlRow[] }) {
                   ).map((label) => (
                     <th
                       key={label}
-                      style={{
-                        padding: "12px 14px",
-                        fontSize: 12,
-                        fontWeight: 700,
-                        letterSpacing: "0.03em",
-                        textTransform: "uppercase",
-                      }}
+                      className={surface.surface14}
                     >
                       {label}
                     </th>
@@ -1334,17 +1197,17 @@ function SymbolPnlCard({ rows }: { rows: SymbolPnlRow[] }) {
               </thead>
               <tbody>
                 {visibleRows.map((row) => {
-                  const totalTone = row.totalPnl >= 0 ? "#15803d" : "#b91c1c";
+                  const totalTone = row.totalPnl >= 0 ? "var(--success)" : "var(--danger)";
                   return (
-                    <tr key={row.symbol} style={{ borderBottom: "1px solid rgba(241, 245, 249, 1)" }}>
-                      <td style={cellStyle}>{row.symbol}</td>
-                      <td style={{ ...cellStyle, color: totalTone, fontWeight: 700 }}>{formatCurrency(row.totalPnl, locale)}</td>
-                      <td style={cellStyle}>{formatCurrency(row.realizedPnl, locale)}</td>
-                      <td style={cellStyle}>{formatCurrency(row.unrealizedPnl, locale)}</td>
-                      <td style={cellStyle}>{row.netQty.toLocaleString(locale, { maximumFractionDigits: 4 })}</td>
-                      <td style={cellStyle}>{formatCurrency(row.lastPrice, locale)}</td>
-                      <td style={cellStyle}>{formatCurrency(row.marketValue, locale)}</td>
-                      <td style={cellStyle}>{row.tradeCount}</td>
+                    <tr key={row.symbol} className={surface.surface15}>
+                      <td className={surface.cellStatic}>{row.symbol}</td>
+                      <td className={surface.inline2} style={{ color: totalTone }}>{formatCurrency(row.totalPnl, locale)}</td>
+                      <td className={surface.cellStatic}>{formatCurrency(row.realizedPnl, locale)}</td>
+                      <td className={surface.cellStatic}>{formatCurrency(row.unrealizedPnl, locale)}</td>
+                      <td className={surface.cellStatic}>{row.netQty.toLocaleString(locale, { maximumFractionDigits: 4 })}</td>
+                      <td className={surface.cellStatic}>{formatCurrency(row.lastPrice, locale)}</td>
+                      <td className={surface.cellStatic}>{formatCurrency(row.marketValue, locale)}</td>
+                      <td className={surface.cellStatic}>{row.tradeCount}</td>
                     </tr>
                   );
                 })}
@@ -1370,6 +1233,7 @@ function EquityCurveCard({
   transactions: BacktestTransactionOut[];
   initialCash?: number | null;
 }) {
+  const domId=useWorkspaceDomId();
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const [hoveredMarkerKey, setHoveredMarkerKey] = useState<string | null>(null);
@@ -1432,16 +1296,16 @@ function EquityCurveCard({
 
   if (values.length < 2) {
     return (
-      <section style={sectionCardStyle}>
-        <div style={{ marginBottom: 16 }}>
-          <h2 style={{ margin: "0 0 8px", fontSize: 24 }}>{isZh ? "权益曲线" : "Equity Curve"}</h2>
-          <p style={sectionSubtitleStyle}>
+      <section className={surface.sectionCardStatic}>
+        <div className={surface.surface16}>
+          <h2 className={surface.surface2}>{isZh ? "权益曲线" : "Equity Curve"}</h2>
+          <p className={surface.sectionSubtitleStatic}>
             {isZh
               ? "当前还没有足够的快照点来绘制曲线"
               : "There are not enough snapshot points yet to draw the curve"}
           </p>
         </div>
-        <div style={emptyStateStyle}>
+        <div className={surface.emptyStateStatic}>
           {isZh
             ? "至少需要两条 portfolio snapshot 才能看到走势"
             : "You need at least two portfolio snapshots to see the trend"}
@@ -1592,69 +1456,44 @@ function EquityCurveCard({
   };
 
   return (
-    <section style={sectionCardStyle}>
+    <section className={surface.sectionCardStatic}>
       <div
-        style={{
-          display: "flex",
-          justifyContent: "flex-start",
-          marginBottom: 16,
-        }}
+        className={surface.surface17}
       >
         <div>
-          <h2 style={{ margin: "0 0 8px", fontSize: 24 }}>{isZh ? "权益曲线" : "Equity Curve"}</h2>
+          <h2 className={surface.surface2}>{isZh ? "权益曲线" : "Equity Curve"}</h2>
         </div>
       </div>
 
-
       <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          gap: 12,
-          flexWrap: "wrap",
-          alignItems: "center",
-          marginBottom: 12,
-          fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-        }}
+        className={surface.surface18}
       >
-        <div style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13 }}>
+        <div className={surface.surface19}>
           {isZh
             ? "放大后会只显示更短的一段时间窗口; 虚线表示起始资金基准线"
             : "Zooming in shows a shorter time window so you can inspect local moves and events more clearly; the dashed line marks the starting capital reference."}
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <button type="button" style={zoomButtonStyle} onClick={zoomOut}>
+        <div className={surface.surface20}>
+          <Button variant="secondary" type="button" className={surface.tableToggleButtonStatic} onClick={zoomOut}>
             {isZh ? "缩小" : "Zoom Out"}
-          </button>
-          <button type="button" style={zoomButtonStyle} onClick={resetZoom}>
+          </Button>
+          <Button variant="secondary" type="button" className={surface.tableToggleButtonStatic} onClick={resetZoom}>
             {isZh ? "还原" : "Reset"}
-          </button>
-          <button type="button" style={zoomButtonStyle} onClick={zoomIn}>
+          </Button>
+          <Button variant="secondary" type="button" className={surface.tableToggleButtonStatic} onClick={zoomIn}>
             {isZh ? "放大" : "Zoom In"}
-          </button>
-          <span style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13 }}>
+          </Button>
+          <span className={surface.surface19}>
             {isZh ? "缩放" : "Zoom"} {Math.round(chartZoom * 100)}%
           </span>
         </div>
       </div>
 
       <div
-        style={{
-          marginBottom: 14,
-          display: "grid",
-          gap: 8,
-          fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-        }}
+        className={surface.surface21}
         >
         <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            gap: 12,
-            flexWrap: "wrap",
-            color: "rgba(148, 163, 184, 0.88)",
-            fontSize: 13,
-          }}
+          className={surface.surface22}
         >
           <span>
             {isZh ? "当前窗口" : "Current Window"}: {formatDateTime(visibleWindowStart, locale)} {"->"}{" "}
@@ -1677,92 +1516,80 @@ function EquityCurveCard({
             setWindowOffset(Number(event.target.value));
             setHoveredMarkerKey(null);
           }}
-          style={{ width: "100%", accentColor: "#0f766e" }}
+          className={surface.surface23}
         />
       </div>
 
       <div
-        style={{
-          display: "flex",
-          gap: 10,
-          flexWrap: "wrap",
-          marginBottom: 14,
-          fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-        }}
+        className={surface.surface24}
       >
-        <button
+        <Button variant="secondary"
           type="button"
-          style={markerToggleChipStyle(curveVisibility.strategy, "#0f766e")}
+          className={surface.markerToggleChipBase} style={markerToggleChipStyle(curveVisibility.strategy, "var(--chart-equity)")}
           onClick={() =>
             setCurveVisibility((current) => ({ ...current, strategy: !current.strategy }))
           }
         >
           {isZh ? "策略曲线" : "Strategy Curve"}
-        </button>
-        <button
+        </Button>
+        <Button variant="secondary"
           type="button"
-          style={markerToggleChipStyle(curveVisibility.SPY, "#2563eb")}
+          className={surface.markerToggleChipBase} style={markerToggleChipStyle(curveVisibility.SPY, "var(--chart-benchmark-1)")}
           onClick={() => setCurveVisibility((current) => ({ ...current, SPY: !current.SPY }))}
         >
           SPY
-        </button>
-        <button
+        </Button>
+        <Button variant="secondary"
           type="button"
-          style={markerToggleChipStyle(curveVisibility.QQQ, "#f97316")}
+          className={surface.markerToggleChipBase} style={markerToggleChipStyle(curveVisibility.QQQ, "var(--chart-benchmark-2)")}
           onClick={() => setCurveVisibility((current) => ({ ...current, QQQ: !current.QQQ }))}
         >
           QQQ
-        </button>
-        <button type="button" style={markerToggleButtonStyle(true)} onClick={() => setAllMarkers(true)}>
+        </Button>
+        <Button variant="secondary" type="button" className={surface.markerToggleButtonBase} style={markerToggleButtonStyle(true)} onClick={() => setAllMarkers(true)}>
           {isZh ? "全部开启" : "Enable All"}
-        </button>
-        <button type="button" style={markerToggleButtonStyle(false)} onClick={() => setAllMarkers(false)}>
+        </Button>
+        <Button variant="secondary" type="button" className={surface.markerToggleButtonBase} style={markerToggleButtonStyle(false)} onClick={() => setAllMarkers(false)}>
           {isZh ? "全部关闭" : "Disable All"}
-        </button>
-        <button
+        </Button>
+        <Button variant="secondary"
           type="button"
-          style={markerToggleChipStyle(markerVisibility.buy_signal, "#2563eb")}
+          className={surface.markerToggleChipBase} style={markerToggleChipStyle(markerVisibility.buy_signal, "var(--chart-buy-signal)")}
           onClick={() => toggleMarkerCategory("buy_signal")}
         >
           {isZh ? "BUY 信号" : "BUY Signals"}
-        </button>
-        <button
+        </Button>
+        <Button variant="secondary"
           type="button"
-          style={markerToggleChipStyle(markerVisibility.sell_signal, "#d97706")}
+          className={surface.markerToggleChipBase} style={markerToggleChipStyle(markerVisibility.sell_signal, "var(--chart-sell-signal)")}
           onClick={() => toggleMarkerCategory("sell_signal")}
         >
           {isZh ? "SELL 信号" : "SELL Signals"}
-        </button>
-        <button
+        </Button>
+        <Button variant="secondary"
           type="button"
-          style={markerToggleChipStyle(markerVisibility.buy_fill, "#16a34a")}
+          className={surface.markerToggleChipBase} style={markerToggleChipStyle(markerVisibility.buy_fill, "var(--chart-buy)")}
           onClick={() => toggleMarkerCategory("buy_fill")}
         >
           {isZh ? "BUY 成交" : "BUY Fills"}
-        </button>
-        <button
+        </Button>
+        <Button variant="secondary"
           type="button"
-          style={markerToggleChipStyle(markerVisibility.sell_fill, "#dc2626")}
+          className={surface.markerToggleChipBase} style={markerToggleChipStyle(markerVisibility.sell_fill, "var(--chart-sell)")}
           onClick={() => toggleMarkerCategory("sell_fill")}
         >
           {isZh ? "SELL 成交" : "SELL Fills"}
-        </button>
+        </Button>
       </div>
 
       <div
-        style={{
-          position: "relative",
-          padding: 18,
-          borderRadius: 18,
-          background: "linear-gradient(180deg, rgba(8,15,24,0.95), rgba(15,23,42,0.9))",
-          border: "1px solid rgba(94, 234, 212, 0.18)",
-        }}
+        className={surface.surface25}
       >
-        <svg viewBox={`0 0 ${width} ${height}`} style={{ width: "100%", height: 380, display: "block" }}>
+        <svg viewBox={`0 0 ${width} ${height}`} className={surface.surface26}>
           <defs>
-            <linearGradient id="equityFill" x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="rgba(15,118,110,0.28)" />
-              <stop offset="100%" stopColor="rgba(15,118,110,0.02)" />
+            <linearGradient id={domId("equityFill")} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor="var(--chart-equity)" stopOpacity={0.28} />
+              <stop offset="100%" stopColor="var(--chart-equity)" stopOpacity={0.02} />
             </linearGradient>
           </defs>
           {yAxisTicks.map((tick) => (
@@ -1772,14 +1599,14 @@ function EquityCurveCard({
                 x2={width - axisRightPadding}
                 y1={tick.y}
                 y2={tick.y}
-                stroke="rgba(148, 163, 184, 0.18)"
+                stroke="var(--line)"
                 strokeWidth="1"
               />
               <text
                 x={axisLeftPadding - 12}
                 y={tick.y + 4}
                 textAnchor="end"
-                fill="#64748b"
+                fill="var(--muted)"
                 fontSize="11"
                 fontWeight="600"
                 fontFamily="Avenir Next, Segoe UI, Helvetica Neue, sans-serif"
@@ -1795,7 +1622,7 @@ function EquityCurveCard({
                 x2={width - axisRightPadding}
                 y1={referenceLineY}
                 y2={referenceLineY}
-                stroke="#0f172a"
+                stroke="var(--line)"
                 strokeDasharray="7 6"
                 strokeOpacity="0.32"
                 strokeWidth="1.5"
@@ -1804,7 +1631,7 @@ function EquityCurveCard({
                 x={width - axisRightPadding}
                 y={referenceLineY - 8}
                 textAnchor="end"
-                fill="#0f172a"
+                fill="var(--raised)"
                 fillOpacity="0.62"
                 fontSize="12"
                 fontWeight="700"
@@ -1814,12 +1641,12 @@ function EquityCurveCard({
               </text>
             </g>
           ) : null}
-          {curveVisibility.strategy ? <path d={areaPath} fill="url(#equityFill)" /> : null}
+          {curveVisibility.strategy ? <path d={areaPath} fill={`url(#${domId("equityFill")})`} /> : null}
           {curveVisibility.SPY && spyLinePath ? (
             <path
               d={spyLinePath}
               fill="none"
-              stroke="#2563eb"
+              stroke="var(--chart-benchmark-1)"
               strokeWidth="3"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -1830,7 +1657,7 @@ function EquityCurveCard({
             <path
               d={qqqLinePath}
               fill="none"
-              stroke="#f97316"
+              stroke="var(--chart-benchmark-2)"
               strokeWidth="3"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -1841,7 +1668,7 @@ function EquityCurveCard({
             <path
               d={linePath}
               fill="none"
-              stroke="#0f766e"
+              stroke="var(--chart-equity)"
               strokeWidth="4"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -1856,7 +1683,7 @@ function EquityCurveCard({
                   onMouseLeave={() => setHoveredMarkerKey((current) => (current === marker.key ? null : current))}
                   onFocus={() => setHoveredMarkerKey(marker.key)}
                   onBlur={() => setHoveredMarkerKey((current) => (current === marker.key ? null : current))}
-                  style={{ cursor: "pointer" }}
+                  className={surface.surface27}
                 >
                   <circle
                     cx={marker.x}
@@ -1882,7 +1709,7 @@ function EquityCurveCard({
                 onMouseLeave={() => setHoveredMarkerKey((current) => (current === marker.key ? null : current))}
                 onFocus={() => setHoveredMarkerKey(marker.key)}
                 onBlur={() => setHoveredMarkerKey((current) => (current === marker.key ? null : current))}
-                style={{ cursor: "pointer" }}
+                className={surface.surface27}
               >
                 <polygon points={pointsText} fill={marker.fill} stroke={marker.stroke} strokeWidth="1.5" />
                 <title>{[marker.title, ...marker.details].join("\n")}</title>
@@ -1908,20 +1735,20 @@ function EquityCurveCard({
               maxHeight: 240,
               overflowY: "auto",
               padding: 12,
-              borderRadius: 14,
-              border: "1px solid rgba(15, 23, 42, 0.08)",
-              background: "rgba(15, 23, 42, 0.94)",
-              color: "#f8fafc",
-              boxShadow: "0 18px 40px rgba(15, 23, 42, 0.24)",
-              fontSize: 12,
+              borderRadius: "var(--radius-panel)",
+              border: "1px solid var(--line)",
+              background: "var(--panel)",
+              color: "var(--ink)",
+              boxShadow: "none",
+              fontSize: "var(--font-meta)",
               lineHeight: 1.5,
               pointerEvents: "none",
               zIndex: 2,
-              fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
+              fontFamily: "var(--font-ui)",
             }}
           >
-            <div style={{ fontWeight: 700, marginBottom: 6 }}>{hoveredMarker.title}</div>
-            <div style={{ display: "grid", gap: 4 }}>
+            <div className={surface.surface28}>{hoveredMarker.title}</div>
+            <div className={surface.surface29}>
               {hoveredMarker.details.map((detail) => (
                 <div key={`${hoveredMarker.key}-${detail}`}>{detail}</div>
               ))}
@@ -1931,98 +1758,84 @@ function EquityCurveCard({
       </div>
 
       <div
-        style={{
-          marginTop: 12,
-          display: "flex",
-          gap: 16,
-          flexWrap: "wrap",
-          color: "rgba(148, 163, 184, 0.88)",
-          fontSize: 13,
-          fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-        }}
+        className={surface.surface30}
       >
         {curveVisibility.strategy ? (
-          <span style={legendItemStyle}>
-            <span style={legendLineStyle("#0f766e")} />
+          <span className={surface.legendItemStatic}>
+            <span className={surface.legendLineBase} style={legendLineStyle("var(--chart-equity)")} />
             {isZh ? "策略曲线" : "Strategy Curve"}
           </span>
         ) : null}
         {curveVisibility.SPY && spyLinePath ? (
-          <span style={legendItemStyle}>
-            <span style={legendLineStyle("#2563eb")} />
+          <span className={surface.legendItemStatic}>
+            <span className={surface.legendLineBase} style={legendLineStyle("var(--chart-benchmark-1)")} />
             SPY
           </span>
         ) : null}
         {curveVisibility.QQQ && qqqLinePath ? (
-          <span style={legendItemStyle}>
-            <span style={legendLineStyle("#f97316")} />
+          <span className={surface.legendItemStatic}>
+            <span className={surface.legendLineBase} style={legendLineStyle("var(--chart-benchmark-2)")} />
             QQQ
           </span>
         ) : null}
-        <span style={legendItemStyle}>
-          <span style={{ ...legendDotStyle, border: "2px solid #2563eb", background: "rgba(15, 23, 42, 0.92)" }} />
+        <span className={surface.legendItemStatic}>
+          <span className={surface.static1} />
           {isZh ? "BUY 信号" : "BUY Signals"} {buySignalCount}
         </span>
-        <span style={legendItemStyle}>
-          <span style={{ ...legendDotStyle, border: "2px solid #d97706", background: "rgba(15, 23, 42, 0.92)" }} />
+        <span className={surface.legendItemStatic}>
+          <span className={surface.static1} />
           {isZh ? "SELL 信号" : "SELL Signals"} {sellSignalCount}
         </span>
-        <span style={legendItemStyle}>
-          <span style={legendTriangleUpStyle} />
+        <span className={surface.legendItemStatic}>
+          <span className={surface.legendTriangleUpStatic} />
           {isZh ? "BUY 成交" : "BUY Fills"} {buyCount}
         </span>
-        <span style={legendItemStyle}>
-          <span style={legendTriangleDownStyle} />
+        <span className={surface.legendItemStatic}>
+          <span className={surface.legendTriangleDownStatic} />
           {isZh ? "SELL 成交" : "SELL Fills"} {sellCount}
         </span>
       </div>
 
       <div
-        style={{
-          marginTop: 14,
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-          gap: 12,
-          fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-        }}
+        className={surface.surface31}
       >
         <div className={styles.stat}>
-          <div style={labelStyle}>{isZh ? "快照点数" : "Snapshots"}</div>
-          <div style={miniMetricValueStyle}>{normalizedPoints.length}</div>
+          <div className={surface.labelStatic}>{isZh ? "快照点数" : "Snapshots"}</div>
+          <div className={surface.miniMetricValueStatic}>{normalizedPoints.length}</div>
         </div>
         <div className={styles.stat}>
-          <div style={labelStyle}>{isZh ? "曲线峰值" : "Peak Equity"}</div>
-          <div style={miniMetricValueStyle}>{formatCurrency(peakValue, locale)}</div>
+          <div className={surface.labelStatic}>{isZh ? "曲线峰值" : "Peak Equity"}</div>
+          <div className={surface.miniMetricValueStatic}>{formatCurrency(peakValue, locale)}</div>
         </div>
         <div className={styles.stat}>
-          <div style={labelStyle}>{isZh ? "曲线谷值" : "Lowest Equity"}</div>
-          <div style={miniMetricValueStyle}>{formatCurrency(troughValue, locale)}</div>
+          <div className={surface.labelStatic}>{isZh ? "曲线谷值" : "Lowest Equity"}</div>
+          <div className={surface.miniMetricValueStatic}>{formatCurrency(troughValue, locale)}</div>
         </div>
         <div className={styles.stat}>
-          <div style={labelStyle}>SPY {isZh ? "收益" : "Return"}</div>
-          <div style={miniMetricValueStyle}>{formatPercent(spyTotalReturn, 2)}</div>
+          <div className={surface.labelStatic}>SPY {isZh ? "收益" : "Return"}</div>
+          <div className={surface.miniMetricValueStatic}>{formatPercent(spyTotalReturn, 2)}</div>
         </div>
         <div className={styles.stat}>
-          <div style={labelStyle}>QQQ {isZh ? "收益" : "Return"}</div>
-          <div style={miniMetricValueStyle}>{formatPercent(qqqTotalReturn, 2)}</div>
+          <div className={surface.labelStatic}>QQQ {isZh ? "收益" : "Return"}</div>
+          <div className={surface.miniMetricValueStatic}>{formatPercent(qqqTotalReturn, 2)}</div>
         </div>
         {benchmarkSymbol ? (
           <div className={styles.stat}>
-            <div style={labelStyle}>
+            <div className={surface.labelStatic}>
               {isZh ? "基准收益" : "Benchmark Return"} {benchmarkSymbol ? `(${benchmarkSymbol})` : ""}
             </div>
-            <div style={miniMetricValueStyle}>{formatPercent(benchmarkTotalReturn, 2)}</div>
+            <div className={surface.miniMetricValueStatic}>{formatPercent(benchmarkTotalReturn, 2)}</div>
           </div>
         ) : null}
         {benchmarkSymbol ? (
           <div className={styles.stat}>
-            <div style={labelStyle}>{isZh ? "超额收益" : "Excess Return"}</div>
-            <div style={miniMetricValueStyle}>{formatPercent(excessReturn, 2)}</div>
+            <div className={surface.labelStatic}>{isZh ? "超额收益" : "Excess Return"}</div>
+            <div className={surface.miniMetricValueStatic}>{formatPercent(excessReturn, 2)}</div>
           </div>
         ) : null}
           <div className={styles.stat}>
-            <div style={labelStyle}>{isZh ? "最后快照" : "Last Snapshot"}</div>
-            <div style={miniMetricValueStyle}>{formatDateTime(latestPoint?.ts || null, locale)}</div>
+            <div className={surface.labelStatic}>{isZh ? "最后快照" : "Last Snapshot"}</div>
+            <div className={surface.miniMetricValueStatic}>{formatDateTime(latestPoint?.ts || null, locale)}</div>
           </div>
         </div>
 
@@ -2064,9 +1877,9 @@ function EquityCurveCardLightweight({
   const comparisons = useMemo(
     () => comparisonSymbols.map((symbol, index) => ({
       key: symbol,
-      color: index === 0 ? "#2563eb" : "#f97316",
+      color: index === 0 ? "var(--chart-benchmark-1)" : "var(--chart-benchmark-2)",
       points: (comparisonCurves[symbol] || [])
-        .map((point) => ({ time: toChartTime(point.ts), value: point.equity }))
+        .map((point) => ({ time: toTradeDateKey(point.ts), value: point.equity }))
         .filter((point): point is { time: string; value: number } =>
           Boolean(point.time) && typeof point.value === "number" && Number.isFinite(point.value)),
     })),
@@ -2092,7 +1905,7 @@ function EquityCurveCardLightweight({
         ts: transaction.ts,
         symbol: transaction.symbol,
         action: transaction.side,
-        reason: `${formatCurrency(transaction.price, locale)} × ${transaction.qty.toLocaleString(locale, { maximumFractionDigits: 4 })}`,
+        reason: `${formatCurrency(transaction.price, locale)} × ${formatBacktestQuantity(transaction.qty, locale)}`,
         stageIndex: getMetaNumber(transaction.meta, "stage_index"),
         stageKey: getMetaText(transaction.meta, "stage_key"),
       })),
@@ -2120,7 +1933,7 @@ function EquityCurveCardLightweight({
   if (normalizedPoints.length < 2) {
     return (
       <div>
-        <div style={emptyStateStyle}>
+        <div className={surface.emptyStateStatic}>
           {isZh ? "至少需要两个有效权益点才能绘图" : "At least two valid equity points are required"}
         </div>
       </div>
@@ -2129,26 +1942,26 @@ function EquityCurveCardLightweight({
 
   return (
     <div>
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "14px 0" }}>
-        <button type="button" style={markerToggleChipStyle(curveVisibility.strategy, "#0f766e")} onClick={() => setCurveVisibility((current) => ({ ...current, strategy: !current.strategy }))}>
+      <div className={surface.surface32}>
+        <Button variant="secondary" type="button" className={surface.markerToggleChipBase} style={markerToggleChipStyle(curveVisibility.strategy, "var(--chart-equity)")} onClick={() => setCurveVisibility((current) => ({ ...current, strategy: !current.strategy }))}>
           {isZh ? "策略曲线" : "Strategy Curve"}
-        </button>
+        </Button>
         {comparisons.map((comparison) => (
-          <button key={comparison.key} type="button" style={markerToggleChipStyle(curveVisibility[comparison.key] ?? true, comparison.color)} onClick={() => setCurveVisibility((current) => ({ ...current, [comparison.key]: !(current[comparison.key] ?? true) }))}>
+          <Button variant="secondary" key={comparison.key} type="button" className={surface.markerToggleChipBase} style={markerToggleChipStyle(curveVisibility[comparison.key] ?? true, comparison.color)} onClick={() => setCurveVisibility((current) => ({ ...current, [comparison.key]: !(current[comparison.key] ?? true) }))}>
             {comparisonCurveLabel(comparison.key, locale)}
-          </button>
+          </Button>
         ))}
-        <button type="button" style={markerToggleButtonStyle(true)} onClick={() => setAllMarkers(true)}>{isZh ? "全部开启" : "Enable All"}</button>
-        <button type="button" style={markerToggleButtonStyle(false)} onClick={() => setAllMarkers(false)}>{isZh ? "全部关闭" : "Disable All"}</button>
+        <Button variant="secondary" type="button" className={surface.markerToggleButtonBase} style={markerToggleButtonStyle(true)} onClick={() => setAllMarkers(true)}>{isZh ? "全部开启" : "Enable All"}</Button>
+        <Button variant="secondary" type="button" className={surface.markerToggleButtonBase} style={markerToggleButtonStyle(false)} onClick={() => setAllMarkers(false)}>{isZh ? "全部关闭" : "Disable All"}</Button>
         {([
-          ["buy_signal", isZh ? "BUY 信号" : "BUY Signals", "#2563eb"],
-          ["sell_signal", isZh ? "SELL 信号" : "SELL Signals", "#d97706"],
-          ["buy_fill", isZh ? "BUY 成交" : "BUY Fills", "#16a34a"],
-          ["sell_fill", isZh ? "SELL 成交" : "SELL Fills", "#dc2626"],
+          ["buy_signal", isZh ? "BUY 信号" : "BUY Signals", "var(--chart-buy-signal)"],
+          ["sell_signal", isZh ? "SELL 信号" : "SELL Signals", "var(--chart-sell-signal)"],
+          ["buy_fill", isZh ? "BUY 成交" : "BUY Fills", "var(--chart-buy)"],
+          ["sell_fill", isZh ? "SELL 成交" : "SELL Fills", "var(--chart-sell)"],
         ] as const).map(([key, label, color]) => (
-          <button key={key} type="button" style={markerToggleChipStyle(markerVisibility[key], color)} onClick={() => setMarkerVisibility((current) => ({ ...current, [key]: !current[key] }))}>
+          <Button variant="secondary" key={key} type="button" className={surface.markerToggleChipBase} style={markerToggleChipStyle(markerVisibility[key], color)} onClick={() => setMarkerVisibility((current) => ({ ...current, [key]: !current[key] }))}>
             {label}
-          </button>
+          </Button>
         ))}
       </div>
       <EquityLightweightChart
@@ -2162,95 +1975,37 @@ function EquityCurveCardLightweight({
         locale={locale}
       />
       <div className={styles.stats}>
-        <div className={styles.stat}><div style={labelStyle}>{isZh ? "快照点数" : "Snapshots"}</div><div style={miniMetricValueStyle}>{normalizedPoints.length}</div></div>
-        <div className={styles.stat}><div style={labelStyle}>{isZh ? "曲线峰值" : "Peak Equity"}</div><div style={miniMetricValueStyle}>{formatCurrency(peakValue, locale)}</div></div>
-        <div className={styles.stat}><div style={labelStyle}>{isZh ? "曲线谷值" : "Lowest Equity"}</div><div style={miniMetricValueStyle}>{formatCurrency(troughValue, locale)}</div></div>
+        <div className={styles.stat}><div className={surface.labelStatic}>{isZh ? "快照点数" : "Snapshots"}</div><div className={surface.miniMetricValueStatic}>{normalizedPoints.length}</div></div>
+        <div className={styles.stat}><div className={surface.labelStatic}>{isZh ? "曲线峰值" : "Peak Equity"}</div><div className={surface.miniMetricValueStatic}>{formatCurrency(peakValue, locale)}</div></div>
+        <div className={styles.stat}><div className={surface.labelStatic}>{isZh ? "曲线谷值" : "Lowest Equity"}</div><div className={surface.miniMetricValueStatic}>{formatCurrency(troughValue, locale)}</div></div>
         {comparisons.map((comparison) => (
           <div key={`${comparison.key}-return`} className={styles.stat}>
-            <div style={labelStyle}>{comparisonCurveLabel(comparison.key, locale)} {isZh ? "收益" : "Return"}</div>
-            <div style={miniMetricValueStyle}>{formatPercent(comparisonReturn(comparison.key), 2)}</div>
+            <div className={surface.labelStatic}>{comparisonCurveLabel(comparison.key, locale)} {isZh ? "收益" : "Return"}</div>
+            <div className={surface.miniMetricValueStatic}>{formatPercent(comparisonReturn(comparison.key), 2)}</div>
           </div>
         ))}
-        {benchmarkSymbol ? <div className={styles.stat}><div style={labelStyle}>{isZh ? "基准收益" : "Benchmark Return"} ({benchmarkSymbol})</div><div style={miniMetricValueStyle}>{formatPercent(benchmarkTotalReturn, 2)}</div></div> : null}
-        {benchmarkSymbol ? <div className={styles.stat}><div style={labelStyle}>{isZh ? "超额收益" : "Excess Return"}</div><div style={miniMetricValueStyle}>{formatPercent(excessReturn, 2)}</div></div> : null}
-        <div className={styles.stat}><div style={labelStyle}>{isZh ? "最后快照" : "Last Snapshot"}</div><div style={miniMetricValueStyle}>{formatDateTime(latestPoint?.sourceTs || null, locale)}</div></div>
+        {benchmarkSymbol ? <div className={styles.stat}><div className={surface.labelStatic}>{isZh ? "基准收益" : "Benchmark Return"} ({benchmarkSymbol})</div><div className={surface.miniMetricValueStatic}>{formatPercent(benchmarkTotalReturn, 2)}</div></div> : null}
+        {benchmarkSymbol ? <div className={styles.stat}><div className={surface.labelStatic}>{isZh ? "超额收益" : "Excess Return"}</div><div className={surface.miniMetricValueStatic}>{formatPercent(excessReturn, 2)}</div></div> : null}
+        <div className={styles.stat}><div className={surface.labelStatic}>{isZh ? "最后快照交易日" : "Last Snapshot Trading Date"}</div><div className={surface.miniMetricValueStatic}>{latestPoint?.time || "—"}</div></div>
       </div>
     </div>
   );
 }
 
 function markerToggleButtonStyle(isPrimary: boolean) {
-  return {
-    border: "none",
-    borderRadius: 999,
-    padding: "8px 14px",
-    background: isPrimary ? "#0f766e" : "rgba(15, 23, 42, 0.76)",
-    color: isPrimary ? "#ffffff" : "#e2e8f0",
-    fontWeight: 700,
-    cursor: "pointer",
-    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  } as const;
+  return { background: isPrimary ? "var(--selected)" : "var(--panel)", color: isPrimary ? "var(--ink)" : "var(--ink)" } as const;
 }
 
 function markerToggleChipStyle(active: boolean, accent: string) {
-  return {
-    borderRadius: 999,
-    padding: "8px 14px",
-    border: `1px solid ${active ? accent : "rgba(148, 163, 184, 0.24)"}`,
-    background: active ? `${accent}14` : "rgba(15, 23, 42, 0.76)",
-    color: active ? accent : "#cbd5e1",
-    fontWeight: 700,
-    cursor: "pointer",
-    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  } as const;
+  return { "--series-color": accent, borderColor: active ? "var(--accent)" : "var(--control-line)", background: active ? "var(--selected)" : "var(--panel)", color: "var(--ink)" } as const;
 }
 
-const zoomButtonStyle = {
-  borderRadius: 999,
-  padding: "8px 14px",
-  border: "1px solid rgba(148, 163, 184, 0.28)",
-  background: "rgba(15, 23, 42, 0.76)",
-  color: "#e2e8f0",
-  fontWeight: 700,
-  cursor: "pointer",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-} as const;
-
-const tableToggleButtonStyle = {
-  borderRadius: 999,
-  padding: "8px 14px",
-  border: "1px solid rgba(59, 130, 246, 0.24)",
-  background: "rgba(30, 64, 175, 0.18)",
-  color: "#bfdbfe",
-  fontWeight: 700,
-  cursor: "pointer",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-} as const;
-
 function lifecyclePnlFilterChipStyle(active: boolean) {
-  return {
-    borderRadius: 999,
-    padding: "8px 12px",
-    border: `1px solid ${active ? "rgba(59, 130, 246, 0.42)" : "rgba(148, 163, 184, 0.24)"}`,
-    background: active ? "rgba(30, 64, 175, 0.24)" : "rgba(15, 23, 42, 0.72)",
-    color: active ? "#dbeafe" : "#e2e8f0",
-    fontWeight: 700,
-    cursor: "pointer",
-    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  } as const;
+  return { border: `1px solid ${active ? "var(--control-line)" : "var(--control-line)"}`, background: active ? "var(--selected)" : "var(--panel)", color: active ? "var(--ink)" : "var(--ink)" } as const;
 }
 
 function lifecycleLookbackChipStyle(active: boolean) {
-  return {
-    borderRadius: 999,
-    padding: "8px 12px",
-    border: `1px solid ${active ? "rgba(34, 197, 94, 0.42)" : "rgba(148, 163, 184, 0.24)"}`,
-    background: active ? "rgba(20, 83, 45, 0.88)" : "rgba(15, 23, 42, 0.72)",
-    color: active ? "#f0fdf4" : "#e2e8f0",
-    fontWeight: 700,
-    cursor: "pointer",
-    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  } as const;
+  return { borderColor: active ? "var(--accent)" : "var(--control-line)", background: active ? "var(--selected)" : "var(--panel)" } as const;
 }
 
 function classifyLifecyclePnl(row: PositionLifecycleRow): Exclude<PositionLifecyclePnlFilter, "all"> {
@@ -2264,22 +2019,12 @@ function classifyLifecyclePnl(row: PositionLifecycleRow): Exclude<PositionLifecy
   return "flat";
 }
 
-const lifecycleLookbackInputStyle = {
-  width: 72,
-  borderRadius: 10,
-  border: "1px solid rgba(71, 85, 105, 0.42)",
-  background: "rgba(8, 15, 24, 0.92)",
-  color: "#f8fafc",
-  padding: "7px 10px",
-  fontSize: 13,
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-} as const;
-
 function buildLifecycleChartMarkers(
   row: PositionLifecycleRow,
   locale: string,
-  isZh: boolean
+  isZh: boolean,
+  entryClose: number | null,
+  exitClose: number | null,
 ): LifecycleChartMarker[] {
   const markers: LifecycleChartMarker[] = [];
 
@@ -2288,14 +2033,14 @@ function buildLifecycleChartMarkers(
       key: `buy-signal-${row.key}`,
       label: isZh ? "买信号" : "Buy Signal",
       date: row.entrySignalTradeDate,
-      price: row.entryPrice,
+      price: entryClose,
       tone: "buy_signal",
       description: `${isZh ? "买入信号" : "Buy Signal"} ${row.symbol} · ${formatLifecycleEventMoment(
         row.entrySignalTs,
         row.entrySignalTradeDate,
         locale
       )}${
-        row.entryPrice != null ? ` · ${formatCurrency(row.entryPrice, locale)}` : ""
+        ` · ${isZh ? "信号日收盘" : "Signal-day close"}: ${entryClose == null ? (isZh ? "未知" : "Unknown") : formatCurrency(entryClose, locale)}`
       }`,
     });
   }
@@ -2320,18 +2065,14 @@ function buildLifecycleChartMarkers(
       key: `sell-signal-${row.key}`,
       label: isZh ? "卖信号" : "Sell Signal",
       date: row.exitSignalTradeDate,
-      price: row.exitPrice ?? row.markPrice ?? row.entryPrice,
+      price: exitClose,
       tone: "sell_signal",
       description: `${isZh ? "卖出信号" : "Sell Signal"} ${row.symbol} · ${formatLifecycleEventMoment(
         row.exitSignalTs,
         row.exitSignalTradeDate,
         locale
       )}${
-        row.exitPrice != null
-          ? ` · ${formatCurrency(row.exitPrice, locale)}`
-          : row.markPrice != null
-            ? ` · ${formatCurrency(row.markPrice, locale)}`
-            : ""
+        ` · ${isZh ? "信号日收盘" : "Signal-day close"}: ${exitClose == null ? (isZh ? "未知" : "Unknown") : formatCurrency(exitClose, locale)}`
       }`,
     });
   }
@@ -2562,7 +2303,12 @@ function LifecycleDetailPanel({
   })();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [series, setSeries] = useState<CandleSeriesOut | null>(null);
+  const [candleWindow, setCandleWindow] = useState<{
+    series: CandleSeriesOut;
+    lookbackTradingDays: number;
+    postExitTradingDays: number;
+  } | null>(null);
+  const series = candleWindow?.series;
   const [supportResistanceDetail, setSupportResistanceDetail] = useState<SupportResistanceBacktestOut | null>(null);
   const [supportResistanceLoading, setSupportResistanceLoading] = useState(false);
   const [supportResistanceError, setSupportResistanceError] = useState<string | null>(null);
@@ -2645,25 +2391,27 @@ function LifecycleDetailPanel({
   useEffect(() => {
     if (!fetchStartDate || !fetchEndDate) {
       setError(isZh ? "缺少生命周期对应的交易日期，暂时无法绘图" : "Lifecycle dates are missing, so the chart cannot be drawn yet.");
-      setSeries(null);
+      setCandleWindow(null);
       setLoading(false);
       return;
     }
     if (fetchStartDate > fetchEndDate) {
       setError(isZh ? "生命周期日期区间无效" : "The lifecycle date range is invalid.");
-      setSeries(null);
+      setCandleWindow(null);
       setLoading(false);
       return;
     }
 
     let active = true;
     if (
-      series
-      && series.adjusted
-      && series.symbol.toUpperCase() === row.symbol.toUpperCase()
-      && series.start_date <= fetchStartDate
-      && series.end_date >= fetchEndDate
+      candleWindow?.series.adjusted
+      && candleWindow.series.symbol.toUpperCase() === row.symbol.toUpperCase()
+      && candleWindow.series.start_date <= fetchStartDate
+      && candleWindow.series.end_date >= fetchEndDate
     ) {
+      if (candleWindow.lookbackTradingDays !== lookbackTradingDays || candleWindow.postExitTradingDays !== postExitTradingDays) {
+        setCandleWindow({ ...candleWindow, lookbackTradingDays, postExitTradingDays });
+      }
       setLoading(false);
       setError(null);
       return () => {
@@ -2684,13 +2432,13 @@ function LifecycleDetailPanel({
         if (!active) {
           return;
         }
-        setSeries(nextSeries);
+        setCandleWindow({ series: nextSeries, lookbackTradingDays, postExitTradingDays });
       })
       .catch((err) => {
         if (!active) {
           return;
         }
-        setSeries(null);
+        setCandleWindow(null);
         setError(err instanceof Error ? err.message : isZh ? "加载生命周期蜡烛图失败" : "Failed to load the lifecycle candlestick chart.");
       })
       .finally(() => {
@@ -2702,25 +2450,33 @@ function LifecycleDetailPanel({
     return () => {
       active = false;
     };
-  }, [fetchEndDate, fetchStartDate, isZh, row.symbol, series]);
+  }, [fetchEndDate, fetchStartDate, isZh, row.symbol, candleWindow, lookbackTradingDays, postExitTradingDays]);
 
   const bars = useMemo(
-    () =>
-      trimLifecycleBars(
-        series?.bars ?? [],
+    () => candleWindow
+      ? trimLifecycleBars(
+        candleWindow.series.bars,
         entryTradeDate,
         baseEndDate,
-        lookbackTradingDays,
-        row.status === "closed" ? postExitTradingDays : 0
-      ),
-    [baseEndDate, entryTradeDate, lookbackTradingDays, postExitTradingDays, row.status, series?.bars]
+        candleWindow.lookbackTradingDays,
+        row.status === "closed" ? candleWindow.postExitTradingDays : 0
+      )
+      : [],
+    [baseEndDate, entryTradeDate, row.status, candleWindow]
   );
+  const entryFeatures = row.entrySignalFeatures || lifecycleSignalFeatures(patternSignals, row.symbol, "BUY", row.entrySignalTs);
+  const exitFeatures = lifecycleSignalFeatures(patternSignals, row.symbol, "SELL", row.exitSignalTs);
+  const riskMarkers = useMemo(() => lifecycleRiskMarkers(
+    row.entrySignalTradeDate, entryFeatures, row.exitSignalTradeDate, exitFeatures, locale,
+  ), [row.entrySignalTradeDate, entryFeatures, row.exitSignalTradeDate, exitFeatures, locale]);
+  const openingGap = useMemo(() => largestLifecycleOpeningGap(bars, entryTradeDate, baseEndDate), [bars, entryTradeDate, baseEndDate]);
   const markers = useMemo(
     () => [
-      ...buildLifecycleChartMarkers(row, locale, isZh),
+      ...buildLifecycleChartMarkers(row, locale, isZh, lifecycleSignalClose(entryFeatures), lifecycleSignalClose(exitFeatures)),
+      ...riskMarkers,
       ...(supportResistanceDetail?.materialization ? [] : buildPatternLifecycleMarkers(patternSelection, bars, locale)),
     ],
-    [bars, isZh, locale, patternSelection, row, supportResistanceDetail?.materialization]
+    [bars, isZh, locale, patternSelection, row, supportResistanceDetail?.materialization, entryFeatures, exitFeatures, riskMarkers]
   );
   const visibleStartDate = bars[0]?.trade_date || fetchStartDate;
   const visibleEndDate = bars[bars.length - 1]?.trade_date || baseEndDate;
@@ -2816,6 +2572,7 @@ function LifecycleDetailPanel({
         details: [
           `${isZh ? "阶段起点" : "Phase start"}: ${String(version.source_metadata.phase_start)}`,
           `${isZh ? "确认日" : "Confirmed"}: ${String(version.source_metadata.valid_from)}`,
+          ...lifecyclePhaseEndNotes(supportResistanceDetail?.events || [], new Set([version.zone_key]), locale),
           isZh ? "虚线为事后拟合，当时尚未生效；平仓后允许再次满足条件入场。" : "Dashed history is retrospective, not active at that time; qualifying re-entry after exit is allowed.",
           `Pivot: ${Array.isArray(version.source_metadata.pivot_keys) ? version.source_metadata.pivot_keys.join(", ") : ""}`,
           ...((supportResistanceDetail?.events || [])
@@ -2868,34 +2625,18 @@ function LifecycleDetailPanel({
 
   return (
     <div
-      style={{ paddingTop: 16, width: "100%", maxWidth: "calc(100vw - clamp(60px, 12.5vw, 160px))", whiteSpace: "normal" }}
+      className={surface.surface33}
     >
       <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          gap: 12,
-          flexWrap: "wrap",
-          alignItems: "flex-start",
-          marginBottom: 14,
-        }}
+        className={surface.surface34}
       >
         <div>
-          <div style={{ color: "#f8fafc", fontSize: 17, fontWeight: 800, marginBottom: 6 }}>
+          <div className={surface.surface35}>
             {row.symbol} #{row.sequence} · {isZh ? "生命周期图" : "Lifecycle Chart"}
           </div>
-          <div style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13, lineHeight: 1.6 }}>
-            {isZh
-              ? `${visibleStartDate || "-"} -> ${visibleEndDate || "-"}，当前额外包含买入前 ${lookbackTradingDays} 个交易日${
-                  row.status === "closed" ? `、卖出后 ${postExitTradingDays} 个交易日` : ""
-                }的走势，并标出买卖信号、实际买卖。${supportResistanceDetail?.materialization ? "支撑/压力区确认后冻结；悬停或选择区域可查看固定 Pivot 与真实触碰。" : "同时展示形态底部、肩部、回踩与反转确认等关键位置。"}`
-              : `${visibleStartDate || "-"} -> ${visibleEndDate || "-"}, currently including ${lookbackTradingDays} trading days before entry${
-                  row.status === "closed" ? ` and ${postExitTradingDays} trading days after exit` : ""
-                } to show signals and actual fills. ${supportResistanceDetail?.materialization ? "Support/resistance zones freeze at confirmation; hover or select a zone for its fixed Pivots and recorded touches." : "Pattern bottoms, shoulders, pullbacks, and reversal confirmations are also shown."}`}
-          </div>
         </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <Badge tone={row.status === "closed" ? "success" : "warning"}>
+        <div className={surface.surface37}>
+          <Badge tone={row.status === "closed" ? "neutral" : "warning"}>
             {row.status === "closed"
               ? isZh
                 ? "已平仓"
@@ -2905,7 +2646,7 @@ function LifecycleDetailPanel({
                 : "Open"}
           </Badge>
           <Badge tone="neutral">
-            {isZh ? "股数" : "Qty"} {row.qty.toLocaleString(locale, { maximumFractionDigits: 4 })}
+            {isZh ? "股数" : "Qty"} {formatBacktestQuantity(row.qty, locale)}
           </Badge>
           <Badge tone="info">
             {isZh ? "收益率" : "Return"} {formatPercent(row.returnPct, 2)}
@@ -2919,31 +2660,24 @@ function LifecycleDetailPanel({
       </div>
 
       <div className={styles.lifecycleControls}>
-        <div style={{ display: "grid", gap: 10 }}>
-          <div style={{ color: "rgba(226, 232, 240, 0.88)", fontSize: 13, fontWeight: 700 }}>
+        <div className={surface.surface38}>
+          <div className={surface.surface39}>
             {isZh ? "买入前显示范围" : "Pre-entry Window"}
           </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <div className={surface.surface37}>
             {LIFECYCLE_PRE_ENTRY_LOOKBACK_PRESETS.map((days) => (
-              <button
+              <Button variant="secondary"
                 key={days}
                 type="button"
                 onClick={() => applyLookbackDays(days)}
-                style={lifecycleLookbackChipStyle(lookbackTradingDays === days)}
+                className={surface.lifecycleLookbackChipBase} style={lifecycleLookbackChipStyle(lookbackTradingDays === days)}
               >
                 {days}
                 {isZh ? " 日" : "d"}
-              </button>
+              </Button>
             ))}
             <label
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 8,
-                color: "rgba(226, 232, 240, 0.78)",
-                fontSize: 13,
-                fontWeight: 600,
-              }}
+              className={surface.surface40}
             >
               <span>{isZh ? "自定义" : "Custom"}</span>
               <input
@@ -2967,40 +2701,33 @@ function LifecycleDetailPanel({
                     lookbackInput.trim() === "" ? lookbackTradingDays : Number(lookbackInput)
                   );
                 }}
-                style={lifecycleLookbackInputStyle}
+                className={surface.lifecycleLookbackInputStatic}
               />
-              <span style={{ color: "rgba(148, 163, 184, 0.82)" }}>
+              <span className={surface.surface41}>
                 {isZh ? "交易日" : "days"}
               </span>
             </label>
           </div>
         </div>
-        <div style={{ display: "grid", gap: 10 }}>
-          <div style={{ color: "rgba(226, 232, 240, 0.88)", fontSize: 13, fontWeight: 700 }}>
+        <div className={surface.surface38}>
+          <div className={surface.surface39}>
             {isZh ? "卖出后显示范围" : "Post-exit Window"}
           </div>
           {row.status === "closed" ? (
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <div className={surface.surface37}>
               {LIFECYCLE_POST_EXIT_LOOKAHEAD_PRESETS.map((days) => (
-                <button
+                <Button variant="secondary"
                   key={days}
                   type="button"
                   onClick={() => applyPostExitDays(days)}
-                  style={lifecycleLookbackChipStyle(postExitTradingDays === days)}
+                  className={surface.lifecycleLookbackChipBase} style={lifecycleLookbackChipStyle(postExitTradingDays === days)}
                 >
                   {days}
                   {isZh ? " 日" : "d"}
-                </button>
+                </Button>
               ))}
               <label
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 8,
-                  color: "rgba(226, 232, 240, 0.78)",
-                  fontSize: 13,
-                  fontWeight: 600,
-                }}
+                className={surface.surface40}
               >
                 <span>{isZh ? "自定义" : "Custom"}</span>
                 <input
@@ -3024,15 +2751,15 @@ function LifecycleDetailPanel({
                       postExitInput.trim() === "" ? postExitTradingDays : Number(postExitInput)
                     );
                   }}
-                  style={lifecycleLookbackInputStyle}
+                  className={surface.lifecycleLookbackInputStatic}
                 />
-                <span style={{ color: "rgba(148, 163, 184, 0.82)" }}>
+                <span className={surface.surface41}>
                   {isZh ? "交易日" : "days"}
                 </span>
               </label>
             </div>
           ) : (
-            <div style={{ color: "rgba(148, 163, 184, 0.82)", fontSize: 13, lineHeight: 1.6 }}>
+            <div className={surface.surface36}>
               {isZh ? "这段生命周期还没有卖出，所以暂时没有卖出后范围。" : "This lifecycle is still open, so there is no post-exit window yet."}
             </div>
           )}
@@ -3043,27 +2770,27 @@ function LifecycleDetailPanel({
         className={styles.stats}
       >
         <div className={styles.stat}>
-          <div style={labelStyle}>{isZh ? "买入交易日" : "Buy Trade Date"}</div>
-          <div style={miniMetricValueStyle}>
+          <div className={surface.labelStatic}>{isZh ? "买入交易日" : "Buy Trade Date"}</div>
+          <div className={surface.miniMetricValueStatic}>
             {formatLifecycleEventMoment(row.entryTs, row.entryTradeDate, locale)}
           </div>
         </div>
         <div className={styles.stat}>
-          <div style={labelStyle}>
+          <div className={surface.labelStatic}>
             {row.status === "closed"
               ? isZh ? "卖出交易日" : "Sell Trade Date"
               : isZh ? "期末估值日（未卖出）" : "Valuation Date (Not Sold)"}
           </div>
-          <div style={miniMetricValueStyle}>
+          <div className={surface.miniMetricValueStatic}>
             {formatLifecycleEventMoment(row.exitTs || row.markTs, row.exitTradeDate || row.markTradeDate, locale)}
           </div>
         </div>
         <div className={styles.stat}>
-          <div style={labelStyle}>{isZh ? "买入价" : "Buy Price"}</div>
-          <div style={miniMetricValueStyle}>{formatCurrency(row.entryPrice, locale)}</div>
+          <div className={surface.labelStatic}>{isZh ? "买入价" : "Buy Price"}</div>
+          <div className={surface.miniMetricValueStatic}>{formatCurrency(row.entryPrice, locale)}</div>
         </div>
         <div className={styles.stat}>
-          <div style={labelStyle}>
+          <div className={surface.labelStatic}>
             {row.status === "closed"
               ? isZh
                 ? "卖出价"
@@ -3072,41 +2799,60 @@ function LifecycleDetailPanel({
                 ? "标记价"
                 : "Mark Price"}
           </div>
-          <div style={miniMetricValueStyle}>
+          <div className={surface.miniMetricValueStatic}>
             {formatCurrency(row.exitPrice ?? row.markPrice, locale)}
           </div>
         </div>
       </div>
 
       {supportResistanceDetail?.materialization ? (
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, marginBottom: 12, fontSize: 13, maxWidth: "min(100%, calc(100vw - 96px))" }}>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+        <div className={surface.surface42}>
+          <label className={surface.surface43}>
             <input type="checkbox" checked={showAllZones} onChange={(event) => setShowAllZones(event.target.checked)} />
             {t("lifecycleZones.showAll")}
           </label>
-          <span role="status" style={{ color: "rgba(148, 163, 184, 0.88)", flex: "1 1 260px", minWidth: 0, lineHeight: 1.5 }}>
+          <span role="status" className={surface.surface44}>
             {showAllZones ? t("lifecycleZones.all")
               : tradeZoneKeys.size === 0 ? t("lifecycleZones.noAssociation")
                 : zoneOverlays.length === 0 ? t("lifecycleZones.outsideWindow")
                   : t("lifecycleZones.tradeOnly")}
           </span>
-          <span style={{ color: "#94a3b8" }}>{isZh ? "浅色虚线：事后拟合（尚未生效）；实线：冻结有效段。窗口外 Pivot 仅列日期。" : "Faint dashed: retrospective fit (not yet active); solid: frozen active segment. Off-window Pivots are listed by date only."}</span>
+          <span className={surface.surface41}>{isZh ? "浅色虚线：事后拟合（尚未生效）；实线：冻结有效段。窗口外 Pivot 仅列日期。" : "Faint dashed: retrospective fit (not yet active); solid: frozen active segment. Off-window Pivots are listed by date only."}</span>
         </div>
       ) : null}
+      <div className={surface.surface44}>
+        {isZh
+          ? "点和箭头尖端对应真实价格，文字可避让；信号按当日收盘，成交按已保存成交价。背景 K 线来自当前本地行情（优先复权，缺失回退原始价），可能随行情修订；信号、成交和 SR 区域来自本次回测已保存证据。"
+          : "Dots and arrow tips mark actual prices; labels may move. Signals use signal-day closes; fills use saved execution prices. Background candles use current local market data (adjusted preferred, raw fallback) and may change after revisions; signals, fills and SR zones use this run’s saved evidence."}
+      </div>
+      {supportResistanceDetail?.materialization ? (
+        <div className={surface.surface44}>
+          <p>{riskMarkers.length
+            ? (isZh ? "止损/目标仅标注已保存信号时点；期间逐日轨迹未知，不连线或向前延伸。止损是收盘判定阈值，触发后下一有效交易日开盘成交，不能保证阈值成交。" : "Stop/target markers show saved signal-time decisions only. The daily path between them is unknown and is not connected or extended. Stops are checked at the close and filled at the next valid session’s open, not guaranteed at the threshold.")
+            : (isZh ? "历史止损/目标：未知，未保存足够证据。" : "Historical stop/target: unknown; insufficient saved evidence.")}</p>
+          {lifecyclePhaseEndNotes(supportResistanceDetail.events, tradeZoneKeys, locale).map(note => <p key={note}>{note}</p>)}
+        </div>
+      ) : null}
+      {openingGap ? <p className={surface.surface44}>
+        {isZh ? "持仓区间最大开盘跳空" : "Largest opening gap during this holding"}: {openingGap.date} · {openingGap.previousClose.toLocaleString(locale, { maximumFractionDigits: 4 })} → {openingGap.open.toLocaleString(locale, { maximumFractionDigits: 4 })} · {formatPercent(openingGap.change, 2)}
+        {isZh ? "（前一有效交易日收盘至当日开盘；当前背景行情）" : " (previous valid session close to open; current background data)"}
+      </p> : null}
       {chartDisplayState === "loading" ? (
-        <div style={lifecycleChartPlaceholderStyle}>{isZh ? "正在加载这段生命周期的蜡烛图..." : "Loading the candlestick chart for this lifecycle..."}</div>
+        <div className={surface.lifecycleChartPlaceholderStatic}>{isZh ? "正在加载这段生命周期的蜡烛图..." : "Loading the candlestick chart for this lifecycle..."}</div>
       ) : chartDisplayState === "error" ? (
-        <div style={{ ...lifecycleChartPlaceholderStyle, color: "#fecaca" }}>{error}</div>
-      ) : chartDisplayState === "empty" ? (
-        <div style={lifecycleChartPlaceholderStyle}>
+        <div className={surface.static2}>{error}</div>
+      ) : chartDisplayState === "empty" || !candleWindow ? (
+        <div className={surface.lifecycleChartPlaceholderStatic}>
           {isZh ? "这个生命周期区间内没有可用的日线数据" : "There are no daily bars available inside this lifecycle window"}
         </div>
       ) : (
         <>
-          <div style={{ position: "relative", minHeight: 460 }}>
+          <div className={surface.surface45}>
             <CandlestickLightweightChart
               framed={false}
               bars={bars}
+              viewKey={row.key}
+              resetKey={`${candleWindow.lookbackTradingDays}:${candleWindow.postExitTradingDays}`}
               markers={markers as ChartOverlayMarker[]}
               gaps={gapOverlays as ChartGapOverlay[]}
               zones={zoneOverlays}
@@ -3116,68 +2862,51 @@ function LifecycleDetailPanel({
               ariaLabel={isZh ? "生命周期蜡烛图" : "Lifecycle candlestick chart"}
             />
             {loading ? (
-              <div role="status" aria-live="polite" style={lifecycleChartReloadingStyle}>
+              <div role="status" aria-live="polite" className={surface.lifecycleChartReloadingStatic}>
                 {isZh ? "正在更新图表..." : "Updating chart..."}
               </div>
             ) : null}
             {supportResistanceLoading ? (
-              <div role="status" aria-live="polite" style={lifecycleChartReloadingStyle}>
+              <div role="status" aria-live="polite" className={surface.lifecycleChartReloadingStatic}>
                 {isZh ? "正在加载支撑/压力区..." : "Loading support/resistance zones..."}
               </div>
             ) : null}
           </div>
           <div
-            style={{
-              display: "flex",
-              gap: 14,
-              flexWrap: "wrap",
-              marginTop: 10,
-              color: "rgba(226, 232, 240, 0.82)",
-              fontSize: 13,
-              fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-            }}
+            className={surface.surface46}
           >
             {zoneLegendItems.map((zone) => (
-              <span key={zone.key} style={legendItemStyle} title={zone.description}>
+              <span key={zone.key} className={surface.legendItemStatic} title={zone.description}>
                 <span
-                  style={{
-                    ...legendDotStyle,
-                    background: zone.role === "support" ? "#22c55e" : zone.role === "entry_channel" ? "#06b6d4" : "#ef4444",
-                  }}
+                  className={surface.inline3} style={{ background: zone.role === "support" ? "var(--success-bg)" : zone.role === "entry_channel" ? "var(--selected)" : "var(--danger-bg)" }}
                 />
                 {zone.description}
               </span>
             ))}
             {gapOverlays.map((overlay) => (
-              <span key={overlay.key} style={legendItemStyle}>
+              <span key={overlay.key} className={surface.legendItemStatic}>
                 <span
-                  style={{
-                    ...legendDotStyle,
-                    background: overlay.tone === "left_gap" ? "#f59e0b" : "#06b6d4",
-                  }}
+                  className={surface.inline4} style={{ background: overlay.tone === "left_gap" ? "var(--danger-bg)" : "var(--selected)" }}
                 />
                 {overlay.description}
               </span>
             ))}
             {markers.map((marker) => (
-              <span key={marker.key} style={legendItemStyle}>
+              <span key={marker.key} className={surface.legendItemStatic}>
                 <span
-                  style={{
-                    ...legendDotStyle,
-                    background: candleMarkerColor(marker.tone),
-                  }}
+                  className={surface.inline5} style={{ background: candleMarkerColor(marker.tone) }}
                 />
                 {marker.description}
               </span>
             ))}
           </div>
           {supportResistanceError ? (
-            <div style={{ marginTop: 8, color: "#fbbf24", fontSize: 12 }}>
+            <div className={surface.surface47}>
               {supportResistanceError}
             </div>
           ) : null}
           {patternSignalError ? (
-            <div style={{ marginTop: 8, color: "#fbbf24", fontSize: 12 }}>
+            <div className={surface.surface47}>
               {patternSignalError}
             </div>
           ) : null}
@@ -3187,36 +2916,18 @@ function LifecycleDetailPanel({
   );
 }
 
-function PositionLifecycleCard({
-  run,
-  transactions,
-  totalTransactions,
-}: {
-  run: BacktestDetailOut;
-  transactions: BacktestTransactionOut[];
-  totalTransactions: number;
-}) {
+function PositionLifecycleCard({ run }: { run: BacktestDetailOut }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const [visibleRowCount, setVisibleRowCount] = useState(LIFECYCLE_ROW_BATCH_SIZE);
-  const [transactionLimit, setTransactionLimit] = useState(INITIAL_LIFECYCLE_TRANSACTION_LIMIT);
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
   const [pnlFilter, setPnlFilter] = useState<PositionLifecyclePnlFilter>("all");
   const [sortKey, setSortKey] = useState<PositionLifecycleSortKey>("endTime");
   const [sortDirection, setSortDirection] = useState<PositionLifecycleSortDirection>("desc");
-  const scopedTransactions = useMemo(
-    () => transactions.slice(0, transactionLimit),
-    [transactionLimit, transactions],
-  );
-  const scopedRun = useMemo(
-    () => ({ ...run, transactions: scopedTransactions }),
-    [run, scopedTransactions],
-  );
-  const rows = useMemo(() => buildPositionLifecycleRows(scopedRun), [scopedRun]);
+  const rows = useMemo(() => buildPositionLifecycleRows(run), [run]);
 
   useEffect(() => {
     setVisibleRowCount(LIFECYCLE_ROW_BATCH_SIZE);
-    setTransactionLimit(INITIAL_LIFECYCLE_TRANSACTION_LIMIT);
     setExpandedRowKey(null);
   }, [run.id]);
 
@@ -3250,21 +2961,10 @@ function PositionLifecycleCard({
     [filteredRows, sortDirection, sortKey]
   );
   const visibleRows = sortedRows.slice(0, visibleRowCount);
-  const canLoadMore =
-    visibleRowCount < sortedRows.length
-    || scopedTransactions.length < totalTransactions;
-
-  const loadMoreRows = () => {
-    const nextRowCount = visibleRowCount + LIFECYCLE_ROW_BATCH_SIZE;
-    setVisibleRowCount(nextRowCount);
-    if (nextRowCount > sortedRows.length && scopedTransactions.length < totalTransactions) {
-      setTransactionLimit((current) => nextVisibleItemCount(
-        current,
-        totalTransactions,
-        LIFECYCLE_TRANSACTION_BATCH_SIZE,
-      ));
-    }
-  };
+  const canLoadMore = visibleRowCount < sortedRows.length;
+  const loadMoreRows = () => setVisibleRowCount(current => nextVisibleItemCount(
+    current, sortedRows.length, LIFECYCLE_ROW_BATCH_SIZE,
+  ));
 
   const lifecycleSortLabels: Record<PositionLifecycleSortKey, string> = {
     symbol: isZh ? "标的" : "symbol",
@@ -3346,7 +3046,7 @@ function PositionLifecycleCard({
   return (
     <div>
       {rows.length === 0 ? (
-        <div style={emptyStateStyle}>
+        <div className={surface.emptyStateStatic}>
           {isZh
             ? "这次回测还没有形成可识别的持仓生命周期"
             : "This backtest does not have identifiable position lifecycles yet"}
@@ -3356,39 +3056,39 @@ function PositionLifecycleCard({
           <div className={styles.lifecycleSummary}>
             <div className={styles.lifecycleStats}>
               <div className={styles.stat}>
-                <div style={labelStyle}>{isZh ? "已闭环" : "Closed"}</div>
-                <div style={miniMetricValueStyle}>{closedRows.length}</div>
+                <div className={surface.labelStatic}>{isZh ? "已闭环" : "Closed"}</div>
+                <div className={surface.miniMetricValueStatic}>{closedRows.length}</div>
               </div>
               <div className={styles.stat}>
-                <div style={labelStyle}>{isZh ? "仍持有" : "Open"}</div>
-                <div style={miniMetricValueStyle}>{openRows.length}</div>
+                <div className={surface.labelStatic}>{isZh ? "仍持有" : "Open"}</div>
+                <div className={surface.miniMetricValueStatic}>{openRows.length}</div>
               </div>
               <div className={styles.stat}>
-                <div style={labelStyle}>{isZh ? "胜率" : "Win Rate"}</div>
-                <div style={miniMetricValueStyle}>{formatPercent(winRate, 2)}</div>
+                <div className={surface.labelStatic}>{isZh ? "胜率" : "Win Rate"}</div>
+                <div className={surface.miniMetricValueStatic}>{formatPercent(winRate, 2)}</div>
               </div>
               <div className={styles.stat}>
-                <div style={labelStyle}>{isZh ? "平均持有天数" : "Avg Hold Days"}</div>
-                <div style={miniMetricValueStyle}>
+                <div className={surface.labelStatic}>{isZh ? "平均持有天数" : "Avg Hold Days"}</div>
+                <div className={surface.miniMetricValueStatic}>
                   {averageHoldingDays == null ? "-" : averageHoldingDays.toLocaleString(locale, { maximumFractionDigits: 1 })}
                 </div>
               </div>
               <div className={styles.stat}>
-                <div style={labelStyle}>{isZh ? "生命周期盈亏" : "Lifecycle PnL"}</div>
-                <div style={miniMetricValueStyle}>{formatCurrency(totalPnl, locale)}</div>
+                <div className={surface.labelStatic}>{isZh ? "生命周期盈亏" : "Lifecycle PnL"}</div>
+                <div className={surface.miniMetricValueStatic}>{formatCurrency(totalPnl, locale)}</div>
               </div>
             </div>
             <div className={styles.lifecycleToolbar}>
               <div className={styles.lifecycleFilters}>
                 {pnlFilterOptions.map((option) => (
-                  <button
+                  <Button variant="secondary"
                     key={option.value}
                     type="button"
                     onClick={() => setPnlFilter(option.value)}
-                    style={lifecyclePnlFilterChipStyle(pnlFilter === option.value)}
+                    className={surface.lifecyclePnlFilterChipBase} style={lifecyclePnlFilterChipStyle(pnlFilter === option.value)}
                   >
                     {option.label} {option.count}
-                  </button>
+                  </Button>
                 ))}
               </div>
               <div className={styles.lifecycleActions}>
@@ -3396,9 +3096,9 @@ function PositionLifecycleCard({
                   {rows.length} {isZh ? "段生命周期" : rows.length === 1 ? "lifecycle" : "lifecycles"}
                 </Badge>
                 {canLoadMore ? (
-                  <button type="button" onClick={loadMoreRows} style={tableToggleButtonStyle}>
+                  <Button variant="secondary" type="button" onClick={loadMoreRows} className={surface.tableToggleButtonStatic}>
                     {isZh ? "再显示 12 段" : "Show 12 More"}
-                  </button>
+                  </Button>
                 ) : null}
               </div>
             </div>
@@ -3406,36 +3106,27 @@ function PositionLifecycleCard({
               {isZh
                 ? `当前显示 ${visibleRows.length} / ${filteredRows.length} 段生命周期${
                     pnlFilter === "all" ? "" : `（总计 ${rows.length} 段）`
-                  }；基于最近 ${scopedTransactions.length} / ${totalTransactions} 笔成交，按${lifecycleSortLabels[sortKey]}${sortDirection === "desc" ? "降序" : "升序"}排列，可点击表头切换。`
+                  }；基于完整周期 ${run.transactions.length} / ${run.transaction_count} 笔成交，按${lifecycleSortLabels[sortKey]}${sortDirection === "desc" ? "降序" : "升序"}排列，可点击表头切换。`
                 : `Showing ${visibleRows.length} / ${filteredRows.length} lifecycles${
                     pnlFilter === "all" ? "" : ` (${rows.length} total)`
-                  }, based on the latest ${scopedTransactions.length} / ${totalTransactions} transactions and sorted by ${lifecycleSortLabels[sortKey]} in ${
+                  }, based on all ${run.transactions.length} / ${run.transaction_count} full-period transactions and sorted by ${lifecycleSortLabels[sortKey]} in ${
                     sortDirection === "desc" ? "descending" : "ascending"
                   } order. Click a sortable header to reorder.`}
             </div>
           </div>
 
           {filteredRows.length === 0 ? (
-            <div style={emptyStateStyle}>
+            <div className={surface.emptyStateStatic}>
               {isZh ? "当前筛选条件下没有匹配的生命周期" : "No lifecycles match the current filter."}
             </div>
           ) : (
-          <div className={styles.tableScroll}>
+          <div className={`${styles.tableScroll} ${surface.lifecycleTableScroll}`}>
             <table
-              style={{
-                width: "100%",
-                borderCollapse: "collapse",
-                minWidth: 1440,
-                fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-              }}
+              className={surface.surface48}
             >
               <thead>
                 <tr
-                  style={{
-                    background: "rgba(30, 41, 59, 0.9)",
-                    color: "rgba(148, 163, 184, 0.88)",
-                    textAlign: "left",
-                  }}
+                  className={surface.surface13}
                 >
                   {lifecycleColumns.map((column) => (
                     <th
@@ -3449,26 +3140,19 @@ function PositionLifecycleCard({
                             : "none"
                           : undefined
                       }
-                      style={{
-                        ...stickyTableHeaderCellStyle,
-                        padding: "12px 14px",
-                        fontSize: 12,
-                        fontWeight: 700,
-                        letterSpacing: "0.03em",
-                        textTransform: "uppercase",
-                      }}
+                      className={surface.static3}
                     >
                       {column.sortKey ? (
-                        <button
+                        <Button variant="secondary"
                           type="button"
                           onClick={() => toggleSort(column.sortKey!)}
-                          style={lifecycleSortButtonStyle(sortKey === column.sortKey)}
+                          className={surface.lifecycleSortButtonBase} style={lifecycleSortButtonStyle(sortKey === column.sortKey)}
                         >
                           <span>{column.label}</span>
-                          <span style={lifecycleSortIndicatorStyle(sortKey === column.sortKey)}>
+                          <span className={surface.lifecycleSortIndicatorBase} style={lifecycleSortIndicatorStyle(sortKey === column.sortKey)}>
                             {sortKey === column.sortKey ? (sortDirection === "desc" ? "↓" : "↑") : "↕"}
                           </span>
-                        </button>
+                        </Button>
                       ) : (
                         column.label
                       )}
@@ -3480,7 +3164,7 @@ function PositionLifecycleCard({
                 {visibleRows.map((row) => {
                   const displayEndTs = getLifecycleDisplayEndTs(row);
                   const displayEndPrice = getLifecycleDisplayEndPrice(row);
-                  const pnlTone = (row.pnl ?? 0) >= 0 ? "#15803d" : "#b91c1c";
+                  const pnlTone = (row.pnl ?? 0) >= 0 ? "var(--success)" : "var(--danger)";
                   const statusLabel =
                     row.status === "closed"
                       ? isZh
@@ -3506,36 +3190,31 @@ function PositionLifecycleCard({
                           event.preventDefault();
                           setExpandedRowKey((current) => (current === row.key ? null : row.key));
                         }}
-                        style={{
-                          borderBottom: expanded
-                            ? "1px solid rgba(56, 189, 248, 0.2)"
-                            : "1px solid rgba(241, 245, 249, 1)",
-                          cursor: "pointer",
-                          background: expanded ? "rgba(8, 47, 73, 0.16)" : "transparent",
-                          outline: "none",
-                        }}
+                        className={surface.inline6} style={{ borderBottom: expanded
+                            ? "1px solid var(--line)"
+                            : "1px solid var(--line)", background: expanded ? "var(--panel)" : "transparent" }}
                       >
-                        <td style={cellStyle}>
-                          <span style={lifecyclePrimaryCellStyle}>
-                            <span style={lifecycleChevronStyle(expanded)}>{expanded ? "▾" : "▸"}</span>
+                        <td className={surface.cellStatic}>
+                          <span className={surface.lifecyclePrimaryCellStatic}>
+                            <span className={surface.lifecycleChevronBase} style={lifecycleChevronStyle(expanded)}>{expanded ? "▾" : "▸"}</span>
                             <span>{row.symbol}</span>
                           </span>
                         </td>
-                        <td style={cellStyle}>#{row.sequence}</td>
-                        <td style={lifecycleStatusCellStyle}>
+                        <td className={surface.cellStatic}>#{row.sequence}</td>
+                        <td className={surface.lifecycleStatusCellStatic}>
                           <Badge
-                            tone={row.status === "closed" ? "success" : "warning"}
-                            style={lifecycleStatusBadgeStyle}
+                            tone={row.status === "closed" ? "neutral" : "warning"}
+                            className={surface.lifecycleStatusBadgeStatic}
                           >
                             {statusLabel}
                           </Badge>
                         </td>
-                        <td style={cellStyle}>{formatDateTime(row.entryTs, locale)}</td>
-                        <td style={cellStyle}>
+                        <td className={surface.cellStatic}>{formatDateTime(row.entryTs, locale)}</td>
+                        <td className={surface.cellStatic}>
                           {displayEndTs ? (
-                            <span style={{ display: "grid", gap: 3 }}>
+                            <span className={surface.surface49}>
                               <span>{formatLifecycleEventMoment(displayEndTs, row.exitTradeDate || row.markTradeDate, locale)}</span>
-                              <span style={{ color: "rgba(148, 163, 184, 0.82)", fontSize: 11 }}>
+                              <span className={surface.surface50}>
                                 {row.status === "open"
                                   ? isZh ? "期末估值日（未卖出）" : "Valuation date (not sold)"
                                   : isZh ? "卖出交易日" : "Sell trade date"}
@@ -3545,31 +3224,31 @@ function PositionLifecycleCard({
                             isZh ? "仍在持有" : "Still Open"
                           ) : "-"}
                         </td>
-                        <td style={cellStyle}>{row.qty.toLocaleString(locale, { maximumFractionDigits: 4 })}</td>
-                        <td style={cellStyle}>{formatCurrency(row.entryPrice, locale)}</td>
-                        <td style={cellStyle}>
-                          <span style={{ display: "grid", gap: 3 }}>
+                        <td className={surface.cellStatic}>{formatBacktestQuantity(row.qty, locale)}</td>
+                        <td className={surface.cellStatic}>{formatCurrency(row.entryPrice, locale)}</td>
+                        <td className={surface.cellStatic}>
+                          <span className={surface.surface49}>
                             <span>{formatCurrency(displayEndPrice, locale)}</span>
-                            <span style={{ color: "rgba(148, 163, 184, 0.82)", fontSize: 11 }}>
+                            <span className={surface.surface50}>
                               {row.status === "open"
                                 ? isZh ? "期末标记价（非成交）" : "Closing mark (not a fill)"
                                 : isZh ? "卖出成交价" : "Sell fill price"}
                             </span>
                           </span>
                         </td>
-                        <td style={{ ...cellStyle, color: row.pnl == null ? cellStyle.color : pnlTone, fontWeight: 700 }}>
+                        <td className={surface.inline7} style={{ color: row.pnl == null ? cellStyle.color : pnlTone }}>
                           {formatCurrency(row.pnl, locale)}
                         </td>
-                        <td style={cellStyle}>{formatPercent(row.returnPct, 2)}</td>
-                        <td style={cellStyle}>
+                        <td className={surface.cellStatic}>{formatPercent(row.returnPct, 2)}</td>
+                        <td className={surface.cellStatic}>
                           {row.holdingDays == null
                             ? "-"
                             : isZh
                               ? `${row.holdingDays} 天`
                               : `${row.holdingDays} d`}
                         </td>
-                        <td style={cellStyle}>{row.entryReason || "-"}</td>
-                        <td style={cellStyle}>
+                        <td className={surface.cellStatic}>{row.entryReason || "-"}</td>
+                        <td className={surface.cellStatic}>
                           {row.exitReason ||
                             (row.status === "open"
                               ? isZh
@@ -3580,7 +3259,7 @@ function PositionLifecycleCard({
                       </tr>
                       {expanded ? (
                         <tr>
-                          <td colSpan={13} style={lifecycleExpandedCellStyle}>
+                          <td colSpan={13} className={surface.lifecycleExpandedCellStatic}>
                             <LifecycleDetailPanel
                               runId={run.id}
                               row={row}
@@ -3644,40 +3323,33 @@ function TransactionsCard({
   return (
     <div>
       <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          gap: 12,
-          flexWrap: "wrap",
-          alignItems: "center",
-          marginBottom: 16,
-        }}
+        className={surface.surface51}
       >
         <div>
-          <h2 style={{ margin: "0 0 8px", fontSize: 24 }}>{isZh ? "交易明细" : "Transactions"}</h2>
+          <h2 className={surface.surface2}>{isZh ? "交易明细" : "Transactions"}</h2>
         </div>
-        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <div className={surface.surface52}>
           <Badge tone="info">
             {totalTransactions} {isZh ? "笔交易" : totalTransactions === 1 ? "trade" : "trades"}
           </Badge>
           {visibleTransactions.length < totalTransactions ? (
-            <button
+            <Button variant="secondary"
               type="button"
               onClick={() => setVisibleTransactionCount((current) => nextVisibleItemCount(
                 current,
                 totalTransactions,
                 TRANSACTION_TABLE_BATCH_SIZE,
               ))}
-              style={tableToggleButtonStyle}
+              className={surface.tableToggleButtonStatic}
             >
               {isZh ? "再显示 10 笔" : "Show 10 More"}
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
 
       {transactions.length === 0 ? (
-        <div style={emptyStateStyle}>
+        <div className={surface.emptyStateStatic}>
           {isZh
             ? "这次 run 还没有写入任何交易记录"
             : "This run has not written any transaction records yet"}
@@ -3685,7 +3357,7 @@ function TransactionsCard({
       ) : (
         <>
           {totalTransactions > TRANSACTION_TABLE_BATCH_SIZE ? (
-            <div style={{ marginBottom: 10, color: "rgba(148, 163, 184, 0.88)", fontSize: 13 }}>
+            <div className={surface.surface11}>
               {isZh
                 ? `当前显示最新 ${visibleTransactions.length} / ${totalTransactions} 条交易记录。`
                 : `Showing the latest ${visibleTransactions.length} / ${totalTransactions} transactions.`}
@@ -3709,6 +3381,7 @@ export default function BacktestDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [equityLoading, setEquityLoading] = useState(true);
   const [equityError, setEquityError] = useState<string | null>(null);
+  const [comparisonCurvesLoading, setComparisonCurvesLoading] = useState(true);
   const [comparisonCurvesError, setComparisonCurvesError] = useState<string | null>(null);
   const [signalsLoading, setSignalsLoading] = useState(true);
   const [signalsError, setSignalsError] = useState<string | null>(null);
@@ -3851,6 +3524,7 @@ export default function BacktestDetailPage() {
     setRun(null);
     setEquityLoading(true);
     setEquityError(null);
+    setComparisonCurvesLoading(true);
     setComparisonCurvesError(null);
     setSignalsLoading(true);
     setSignalsError(null);
@@ -3860,41 +3534,37 @@ export default function BacktestDetailPage() {
     setWorkerStatusUnavailable(false);
     setTransactionCollection(EMPTY_TRANSACTION_COLLECTION);
 
-    const loadCompletedDetails = async () => {
+    const loadCompletedDetails = () => {
       void loadTransactionPages(runId, transactionLoadGeneration, null, true);
-      const [equityResult, signalsResult, comparisonCurvesResult] = await Promise.allSettled([
-        getBacktestEquity(runId),
-        getBacktestSignals(runId, { limit: 100 }),
-        getBacktestComparisonCurves(runId),
-      ]);
-      if (cancelled) return;
+      void getBacktestEquity(runId).then((points) => {
+        if (cancelled) return;
+        setRun((current) => current ? { ...current, equity_curve: points } : current);
+      }, (cause) => {
+        if (cancelled) return;
+        setEquityError(cause instanceof Error ? cause.message : BACKTEST_EQUITY_LOAD_FAILED);
+      }).finally(() => {
+        if (!cancelled) setEquityLoading(false);
+      });
 
-      if (equityResult.status === "fulfilled") {
-        setRun((current) => current ? { ...current, equity_curve: equityResult.value } : current);
-      } else {
-        setEquityError(equityResult.reason instanceof Error ? equityResult.reason.message : BACKTEST_EQUITY_LOAD_FAILED);
-      }
-      setEquityLoading(false);
+      void getBacktestSignals(runId, { limit: 100 }).then((page) => {
+        if (cancelled) return;
+        setRun((current) => current ? { ...current, signals: page.items } : current);
+      }, (cause) => {
+        if (cancelled) return;
+        setSignalsError(cause instanceof Error ? cause.message : BACKTEST_SIGNALS_LOAD_FAILED);
+      }).finally(() => {
+        if (!cancelled) setSignalsLoading(false);
+      });
 
-      if (signalsResult.status === "fulfilled") {
-        setRun((current) => current ? { ...current, signals: signalsResult.value.items } : current);
-      } else {
-        setSignalsError(signalsResult.reason instanceof Error ? signalsResult.reason.message : BACKTEST_SIGNALS_LOAD_FAILED);
-      }
-      setSignalsLoading(false);
-
-      if (comparisonCurvesResult.status === "fulfilled") {
-        setRun((current) => current ? {
-          ...current,
-          comparison_curves: comparisonCurvesResult.value.comparison_curves,
-        } : current);
-      } else {
-        setComparisonCurvesError(
-          comparisonCurvesResult.reason instanceof Error
-            ? comparisonCurvesResult.reason.message
-            : BACKTEST_COMPARISON_CURVES_LOAD_FAILED,
-        );
-      }
+      void getBacktestComparisonCurves(runId).then((result) => {
+        if (cancelled) return;
+        setRun((current) => current ? { ...current, comparison_curves: result.comparison_curves } : current);
+      }, (cause) => {
+        if (cancelled) return;
+        setComparisonCurvesError(cause instanceof Error ? cause.message : BACKTEST_COMPARISON_CURVES_LOAD_FAILED);
+      }).finally(() => {
+        if (!cancelled) setComparisonCurvesLoading(false);
+      });
     };
 
     const refreshSummary = async () => {
@@ -3925,9 +3595,10 @@ export default function BacktestDetailPage() {
 
         setWorkerStatusUnavailable(false);
         if (shouldLoadBacktestDetails(summary.status)) {
-          await loadCompletedDetails();
+          loadCompletedDetails();
         } else {
           setEquityLoading(false);
+          setComparisonCurvesLoading(false);
           setSignalsLoading(false);
           setTransactionsLoading(false);
         }
@@ -4010,8 +3681,8 @@ export default function BacktestDetailPage() {
           {run ? (
             <WorkspaceDialog triggerLabel={isZh ? "运行配置" : "Run Configuration"} title={isZh ? "运行摘要" : "Run Summary"}>
               <ContextStack>
-                <ContextGroup title={run.strategy_name || (isZh ? "回测运行" : "Backtest Run")}><ContextStats><ContextStat label={isZh ? "状态" : "Status"} value={run.status} /><ContextStat label={isZh ? "总收益" : "Total return"} value={formatPercent(totalReturn, 2)} /><ContextStat label={isZh ? "最大回撤" : "Max drawdown"} value={formatPercent(maxDrawdown, 2)} /><ContextStat label={isZh ? "信号" : "Signals"} value={signalCount ?? "—"} /><ContextStat label={isZh ? "交易" : "Trades"} value={tradeCount ?? "—"} /><ContextStat label={isZh ? "已载入交易" : "Loaded transactions"} value={`${loadedTransactionCount} / ${totalTransactionCount}`} /></ContextStats></ContextGroup>
-                <ContextGroup title={isZh ? "数据状态" : "Data Status"}><ContextStats><ContextStat label={isZh ? "持久化级别" : "Persist level"} value={run.persist_level} /><ContextStat label={isZh ? "最新持仓" : "Latest positions"} value={latestPositions.length} /></ContextStats>{run.persist_level !== "full" ? <ContextNote>{isZh ? "未保存的明细不代表零信号或零交易。" : "Unavailable details do not mean zero signals or trades."}</ContextNote> : null}</ContextGroup>
+                <ContextGroup title={run.strategy_name || (isZh ? "回测运行" : "Backtest Run")}><ContextStats><ContextStat label={isZh ? "状态" : "Status"} value={run.status} /><ContextStat label={isZh ? "总收益" : "Total return"} value={formatPercent(totalReturn, 2)} /><ContextStat label={isZh ? "最大回撤" : "Max drawdown"} value={formatPercent(maxDrawdown, 2)} /><ContextStat label={isZh ? "信号" : "Signals"} value={signalCount ?? "—"} /><ContextStat label={isZh ? "交易" : "Trades"} value={tradeCount ?? "—"} /><ContextStat label={isZh ? "已载入交易" : "Loaded transactions"} value={run.available_details.includes("transactions") ? `${loadedTransactionCount} / ${totalTransactionCount}` : (isZh ? "未保存" : "Not persisted")} /></ContextStats></ContextGroup>
+                <ContextGroup title={isZh ? "数据状态" : "Data Status"}><ContextStats><ContextStat label={isZh ? "持久化级别" : "Persist level"} value={run.persist_level} /><ContextStat label={isZh ? "最新持仓" : "Latest positions"} value={run.available_details.includes("positions") ? latestPositions.length : (isZh ? "未保存" : "Not persisted")} /></ContextStats>{run.persist_level !== "full" ? <ContextNote>{isZh ? "未保存的明细不代表零信号或零交易。" : "Unavailable details do not mean zero signals or trades."}</ContextNote> : null}</ContextGroup>
                 <ContextGroup title={isZh ? "快速入口" : "Quick Links"}><ContextLinks><ContextLink href={`/strategies/${encodeURIComponent(run.strategy_id)}`}>{isZh ? "查看策略" : "View strategy"}</ContextLink><ContextLink href="/backtests">{isZh ? "回测列表" : "Backtest list"}</ContextLink></ContextLinks></ContextGroup>
               </ContextStack>
             </WorkspaceDialog>
@@ -4024,7 +3695,7 @@ export default function BacktestDetailPage() {
       {router.query.perfProbe === "1" ? <BacktestPerformanceProbe /> : null}
       {loading ? <p>{isZh ? "加载中..." : "Loading..."}</p> : null}
       {error ? (
-        <p style={{ color: "#fda4af" }}>
+        <p className={surface.surface53}>
           {error === BACKTEST_DETAIL_LOAD_FAILED
             ? (isZh ? "加载回测详情失败" : "Failed to load backtest detail")
             : error}
@@ -4035,7 +3706,7 @@ export default function BacktestDetailPage() {
         <>
           {(run.status === "queued" || run.status === "running")
           && (workerStatusUnavailable || workerStatus?.automation_available === false) ? (
-            <div style={{ ...emptyStateStyle, marginBottom: 18, color: "#fde68a" }}>
+            <div className={surface.static4}>
               {isZh
                 ? "任务可排队，但自动执行服务不可用。manager 恢复后会继续处理。"
                 : "The job remains queued, but automatic execution is unavailable. Processing will resume when the manager recovers."}
@@ -4046,14 +3717,15 @@ export default function BacktestDetailPage() {
             <BacktestWorkerCapacity status={workerStatus} isZh={isZh} />
           ) : null}
           {run.status === "queued" || run.status === "running" ? (
-            <div style={{ ...emptyStateStyle, marginBottom: 18 }}>
+            <div className={surface.static5}>
+              {run.progress ? <BacktestProgressBar progress={run.progress} isZh={isZh} showDetails /> : null}
               {isZh
                 ? "回测正在后台处理。完成前只刷新摘要和 worker 状态，不加载权益、信号或交易明细。"
                 : "The backtest is processing in the background. Until completion, only summary and worker status are refreshed; equity, signals, and transactions are not loaded."}
             </div>
           ) : null}
           {run.status === "failed" || run.status === "cancelled" ? (
-            <div style={{ ...emptyStateStyle, marginBottom: 18, color: run.status === "failed" ? "#fecaca" : "#fbbf24" }}>
+            <div className={surface.inline8} style={{ color: run.status === "failed" ? "var(--danger)" : "var(--warning)" }}>
               {run.error_message || (isZh ? `回测已${run.status === "failed" ? "失败" : "取消"}` : `Backtest ${run.status}`)}
             </div>
           ) : null}
@@ -4066,41 +3738,19 @@ export default function BacktestDetailPage() {
                 : `This run uses ${run.persist_level} persistence. Details that were not persisted do not mean zero signals or zero trades.`}
             </p>
           ) : null}
-          <BacktestOverview run={run}>
-            <div className={styles.primaryMetrics}>
-              <MetricCard
-                label={isZh ? "总收益" : "Total Return"}
-                value={formatPercent(totalReturn, 2)}
-                hint={isZh ? "来自 strategy_run.summary_metrics.total_return" : "From strategy_run.summary_metrics.total_return"}
-                accent="#0f766e"
-              />
-              <MetricCard
-                label={isZh ? "最大回撤" : "Max Drawdown"}
-                value={formatPercent(maxDrawdown, 2)}
-                hint={isZh ? "用来快速判断这次曲线是否过于激进" : "Used to quickly judge whether the curve was overly aggressive"}
-                accent="#b45309"
-              />
-              <MetricCard
-                label={isZh ? "信号数" : "Signals"}
-                value={signalCount != null ? String(signalCount) : "-"}
-                hint={isZh ? "这次 run 中生成的信号数量" : "Number of signals generated in this run"}
-                accent="#2563eb"
-              />
-              <MetricCard
-                label={isZh ? "交易数" : "Transactions"}
-                value={String(run.transaction_count ?? tradeCount ?? "-")}
-                hint={isZh ? "已经写入 transactions 的成交记录数量" : "Number of filled transactions written into the transactions table"}
-                accent="#ca8a04"
-              />
-            </div>
-          </BacktestOverview>
+          <BacktestOverview run={run} metrics={[
+            { label: isZh ? "总收益" : "Total Return", value: formatPercent(totalReturn, 2) },
+            { label: isZh ? "最大回撤" : "Max Drawdown", value: formatPercent(maxDrawdown, 2) },
+            { label: isZh ? "信号数" : "Signals", value: signalCount != null ? String(signalCount) : "-" },
+            { label: isZh ? "交易数" : "Transactions", value: String(tradeCount ?? (run.persist_level === "full" ? run.transaction_count : null) ?? "-") },
+          ]} />
 
           <section className={styles.section}>
             <h2 className={styles.sectionTitle}>{isZh ? "权益曲线" : "Equity Curve"}</h2>
             {equityLoading ? (
-              <div style={emptyStateStyle}>{isZh ? "正在加载权益曲线..." : "Loading equity curve..."}</div>
+              <div className={surface.emptyStateStatic}>{isZh ? "正在加载权益曲线..." : "Loading equity curve..."}</div>
             ) : equityError ? (
-              <div style={{ ...emptyStateStyle, color: "#fecaca" }}>{detailErrorMessage(equityError, isZh)}</div>
+              <div className={surface.static6}>{detailErrorMessage(equityError, isZh)}</div>
             ) : (
               <EquityCurveCardLightweight
                 run={run}
@@ -4112,16 +3762,7 @@ export default function BacktestDetailPage() {
             )}
             {run.available_details.includes("transactions") ? (
               <div
-                style={{
-                  marginTop: 8,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  flexWrap: "wrap",
-                  color: transactionCollection.error ? "#fbbf24" : "rgba(148, 163, 184, 0.9)",
-                  fontSize: 12,
-                }}
+                className={surface.inline9} style={{ color: transactionCollection.error ? "var(--danger)" : "var(--muted)" }}
               >
                 <span>
                   {transactionsLoading
@@ -4143,28 +3784,37 @@ export default function BacktestDetailPage() {
                           : null}
                 </span>
                 {transactionCollection.error ? (
-                  <button
+                  <Button variant="secondary"
                     type="button"
                     onClick={retryTransactionCollection}
-                    style={tableToggleButtonStyle}
+                    className={surface.tableToggleButtonStatic}
                   >
                     {isZh ? "继续加载" : "Resume Loading"}
-                  </button>
+                  </Button>
                 ) : null}
               </div>
             ) : null}
-            {signalsError ? <div style={{ marginTop: 8, color: "#fbbf24", fontSize: 12 }}>{detailErrorMessage(signalsError, isZh)}</div> : null}
-            {comparisonCurvesError ? <div style={{ marginTop: 8, color: "#fbbf24", fontSize: 12 }}>{detailErrorMessage(comparisonCurvesError, isZh)}</div> : null}
+            {signalsError ? <div className={surface.surface47}>{detailErrorMessage(signalsError, isZh)}</div> : null}
+            {comparisonCurvesLoading ? (
+              <div role="status" className={surface.inline9}>
+                {isZh ? "正在加载基准曲线..." : "Loading comparison curves..."}
+              </div>
+            ) : null}
+            {comparisonCurvesError ? <div className={surface.surface47}>{detailErrorMessage(comparisonCurvesError, isZh)}</div> : null}
           </section>
+
+          {run.event_risk && <BacktestEventRiskPanel runId={run.id} risk={run.event_risk}/>}
 
           <BacktestReviewWindow activeTab={reviewTab} onTabChange={setReviewTab}>
             {reviewTab === "symbolPnl" ? <SymbolPnlCard rows={symbolPnlRows} /> : null}
 
             {reviewTab === "signalStrength" ? (
-              signalsLoading ? (
-                <div style={emptyStateStyle}>{isZh ? "正在加载信号强度排名..." : "Loading signal strength ranking..."}</div>
+              !run.available_details.includes("signals") ? (
+                <div className={surface.emptyStateStatic}>{isZh ? "当前持久化级别没有保存信号明细。" : "The current persistence level did not save signal details."}</div>
+              ) : signalsLoading ? (
+                <div className={surface.emptyStateStatic}>{isZh ? "正在加载信号强度排名..." : "Loading signal strength ranking..."}</div>
               ) : signalsError ? (
-                <div style={{ ...emptyStateStyle, color: "#fecaca" }}>{detailErrorMessage(signalsError, isZh)}</div>
+                <div className={surface.static6}>{detailErrorMessage(signalsError, isZh)}</div>
               ) : (
                 <BuySignalStrengthPanel
                   signals={run.signals}
@@ -4176,31 +3826,33 @@ export default function BacktestDetailPage() {
 
             {reviewTab === "lifecycles" ? (
               !run.available_details.includes("transactions") ? (
-                <div style={emptyStateStyle}>
+                <div className={surface.emptyStateStatic}>
                   {isZh ? "当前持久化级别没有保存生命周期所需的交易明细。" : "The current persistence level did not save the transactions required for lifecycle review."}
                 </div>
-              ) : transactionsLoading || signalsLoading ? (
-                <div style={emptyStateStyle}>{isZh ? "正在加载生命周期明细..." : "Loading lifecycle details..."}</div>
-              ) : transactionsError ? (
-                <div style={{ ...emptyStateStyle, color: "#fecaca" }}>{detailErrorMessage(transactionsError, isZh)}</div>
+              ) : transactionsError || transactionCollection.error ? (
+                <div role="alert" className={surface.static6}>
+                  <p>{detailErrorMessage(transactionsError || transactionCollection.error || "", isZh)}</p>
+                  <p>{isZh ? "全周期成交尚未完整加载，暂不计算生命周期，以免误判持仓。" : "Full-period transactions are incomplete. Lifecycle matching waits to avoid misleading positions."}</p>
+                  <Button type="button" variant="secondary" onClick={retryTransactionCollection}>{isZh ? "继续加载" : "Resume Loading"}</Button>
+                </div>
+              ) : transactionsLoading || signalsLoading || !transactionCollection.complete ? (
+                <div role="status" className={surface.emptyStateStatic}>{isZh
+                  ? `正在加载完整周期生命周期明细 ${loadedTransactionCount} / ${totalTransactionCount}...`
+                  : `Loading full-period lifecycle details ${loadedTransactionCount} / ${totalTransactionCount}...`}</div>
               ) : (
-                <PositionLifecycleCard
-                  run={run}
-                  transactions={run.transactions}
-                  totalTransactions={totalTransactionCount}
-                />
+                <PositionLifecycleCard run={run} />
               )
             ) : null}
 
             {reviewTab === "transactions" ? (
               !run.available_details.includes("transactions") ? (
-                <div style={emptyStateStyle}>
+                <div className={surface.emptyStateStatic}>
                   {isZh ? "当前持久化级别没有保存交易明细。" : "The current persistence level did not save transaction details."}
                 </div>
               ) : transactionsLoading ? (
-                <div style={emptyStateStyle}>{isZh ? "正在加载交易明细..." : "Loading transactions..."}</div>
+                <div className={surface.emptyStateStatic}>{isZh ? "正在加载交易明细..." : "Loading transactions..."}</div>
               ) : transactionsError ? (
-                <div style={{ ...emptyStateStyle, color: "#fecaca" }}>{detailErrorMessage(transactionsError, isZh)}</div>
+                <div className={surface.static6}>{detailErrorMessage(transactionsError, isZh)}</div>
               ) : (
                 <TransactionsCard
                   runId={run.id}
@@ -4212,25 +3864,27 @@ export default function BacktestDetailPage() {
 
             {reviewTab === "positions" ? (
               <div>
-                <div style={{ marginBottom: 16 }}>
-                  <h2 style={{ margin: "0 0 8px", fontSize: 24 }}>{isZh ? "最新持仓" : "Latest Positions"}</h2>
-                  <p style={sectionSubtitleStyle}>
+                <div className={surface.surface16}>
+                  <h2 className={surface.surface2}>{isZh ? "最新持仓" : "Latest Positions"}</h2>
+                  <p className={surface.sectionSubtitleStatic}>
                     {isZh ? "仅展示复盘最常用的数量、成本、收盘价和市值。" : "Shows only quantity, cost, closing price, and market value for a quick review."}
                   </p>
                 </div>
 
-                {latestPositions.length === 0 ? (
-                  <div style={emptyStateStyle}>{isZh ? "当前没有持仓，或回测结束时已经全部平仓" : "There are no positions, or all positions were closed by the end of the backtest"}</div>
+                {!run.available_details.includes("positions") ? (
+                  <div className={surface.emptyStateStatic}>{isZh ? "当前持久化级别没有保存持仓明细。" : "The current persistence level did not save position details."}</div>
+                ) : latestPositions.length === 0 ? (
+                  <div className={surface.emptyStateStatic}>{isZh ? "当前没有持仓，或回测结束时已经全部平仓" : "There are no positions, or all positions were closed by the end of the backtest"}</div>
                 ) : (
                   <div className={styles.positions}>
                     {latestPositions.map((position) => (
                       <article key={position.symbol} className={styles.position}>
-                        <strong style={{ color: "#f8fafc", fontSize: 18 }}>{position.symbol}</strong>
+                        <strong className={surface.surface54}>{position.symbol}</strong>
                         <div className={styles.positionMetrics}>
-                          <div><span style={positionLabelStyle}>{isZh ? "数量" : "Quantity"}</span><strong>{position.quantity?.toLocaleString(locale, { maximumFractionDigits: 4 }) ?? "-"}</strong></div>
-                          <div><span style={positionLabelStyle}>{isZh ? "成本价" : "Avg. cost"}</span><strong>{formatCurrency(position.averageEntryPrice, locale)}</strong></div>
-                          <div><span style={positionLabelStyle}>{isZh ? "收盘价" : "Close"}</span><strong>{formatCurrency(position.closePrice, locale)}</strong></div>
-                          <div><span style={positionLabelStyle}>{isZh ? "市值" : "Market value"}</span><strong>{formatCurrency(position.marketValue, locale)}</strong></div>
+                          <div><span className={surface.positionLabelStatic}>{isZh ? "数量" : "Quantity"}</span><strong>{formatBacktestQuantity(position.quantity, locale)}</strong></div>
+                          <div><span className={surface.positionLabelStatic}>{isZh ? "成本价" : "Avg. cost"}</span><strong>{formatCurrency(position.averageEntryPrice, locale)}</strong></div>
+                          <div><span className={surface.positionLabelStatic}>{isZh ? "收盘价" : "Close"}</span><strong>{formatCurrency(position.closePrice, locale)}</strong></div>
+                          <div><span className={surface.positionLabelStatic}>{isZh ? "市值" : "Market value"}</span><strong>{formatCurrency(position.marketValue, locale)}</strong></div>
                         </div>
                       </article>
                     ))}
@@ -4247,221 +3901,29 @@ export default function BacktestDetailPage() {
   );
 }
 
-const sectionCardStyle = {
-  padding: 22,
-  borderRadius: 24,
-  border: "1px solid rgba(71, 85, 105, 0.28)",
-  background: "linear-gradient(180deg, rgba(8,15,24,0.92), rgba(15,23,42,0.88))",
-  color: "#e2e8f0",
-  boxShadow: "0 18px 44px rgba(2, 6, 23, 0.22)",
-} as const;
-
-
-
 function reviewTabButtonStyle(active: boolean) {
-  return {
-    flex: "0 0 auto",
-    padding: "9px 14px",
-    borderRadius: 12,
-    border: active ? "1px solid rgba(34, 211, 238, 0.36)" : "1px solid transparent",
-    background: active ? "rgba(8, 145, 178, 0.2)" : "transparent",
-    color: active ? "#67e8f9" : "#94a3b8",
-    fontSize: 13,
-    fontWeight: 700,
-    whiteSpace: "nowrap",
-    cursor: "pointer",
-    outlineOffset: 2,
-  } as const;
+  return { border: active ? "1px solid var(--control-line)" : "1px solid transparent", background: active ? "var(--selected)" : "transparent", color: active ? "var(--accent)" : "var(--muted)" } as const;
 }
-
-
-const sectionSubtitleStyle = {
-  margin: 0,
-  color: "rgba(148, 163, 184, 0.88)",
-  lineHeight: 1.6,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-} as const;
-
-
-
-
-const positionLabelStyle = {
-  display: "block",
-  marginBottom: 4,
-  color: "#64748b",
-  fontSize: 12,
-  fontWeight: 700,
-} as const;
-
-const emptyStateStyle = {
-  padding: "16px 0",
-  color: "rgba(148, 163, 184, 0.88)",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-} as const;
-
-const lifecycleChartPlaceholderStyle = {
-  ...emptyStateStyle,
-  minHeight: 460,
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  textAlign: "center",
-} as const;
-
-const lifecycleChartReloadingStyle = {
-  position: "absolute",
-  top: 12,
-  right: 12,
-  zIndex: 3,
-  padding: "7px 10px",
-  borderRadius: 999,
-  border: "1px solid rgba(56, 189, 248, 0.28)",
-  background: "rgba(3, 7, 18, 0.88)",
-  color: "#7dd3fc",
-  fontSize: 12,
-  fontWeight: 700,
-  pointerEvents: "none",
-  boxShadow: "0 8px 20px rgba(2, 6, 23, 0.3)",
-} as const;
-
-const labelStyle = {
-  marginBottom: 6,
-  color: "#64748b",
-  fontSize: 12,
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-} as const;
-
-const valueStyle = {
-  color: "#e2e8f0",
-  lineHeight: 1.6,
-  wordBreak: "break-word" as const,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-
-const miniMetricValueStyle = {
-  color: "#f8fafc",
-  fontWeight: 700,
-  lineHeight: 1.6,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-} as const;
-
-const legendItemStyle = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 8,
-} as const;
-
-const legendDotStyle = {
-  display: "inline-block",
-  width: 10,
-  height: 10,
-  borderRadius: "999px",
-} as const;
 
 function legendLineStyle(color: string) {
-  return {
-    display: "inline-block",
-    width: 18,
-    height: 0,
-    borderTop: `3px solid ${color}`,
-    borderRadius: 999,
-  } as const;
+  return { borderTop: `3px solid ${color}` } as const;
 }
-
-const legendTriangleUpStyle = {
-  width: 0,
-  height: 0,
-  borderLeft: "6px solid transparent",
-  borderRight: "6px solid transparent",
-  borderBottom: "10px solid #16a34a",
-} as const;
-
-const legendTriangleDownStyle = {
-  width: 0,
-  height: 0,
-  borderLeft: "6px solid transparent",
-  borderRight: "6px solid transparent",
-  borderTop: "10px solid #dc2626",
-} as const;
 
 const cellStyle = {
   padding: "12px 14px",
-  color: "#e2e8f0",
-  fontSize: 14,
+  color: "var(--ink)",
+  fontSize: "var(--font-body)",
   lineHeight: 1.5,
 } as const;
 
-const lifecycleStatusCellStyle = {
-  ...cellStyle,
-  width: 96,
-  whiteSpace: "nowrap" as const,
-};
-
-const lifecycleStatusBadgeStyle = {
-  minWidth: 64,
-  justifyContent: "center",
-  whiteSpace: "nowrap" as const,
-};
-
-const lifecyclePrimaryCellStyle = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 10,
-  fontWeight: 700,
-};
-
 function lifecycleChevronStyle(expanded: boolean) {
-  return {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: 16,
-    color: expanded ? "#67e8f9" : "rgba(148, 163, 184, 0.86)",
-    fontSize: 12,
-    transform: expanded ? "translateY(0)" : "translateY(-0.5px)",
-  } as const;
+  return { color: expanded ? "var(--accent)" : "var(--muted)", transform: expanded ? "translateY(0)" : "translateY(-0.5px)" } as const;
 }
 
-const lifecycleExpandedCellStyle = {
-  padding: "0 14px 16px",
-  background: "rgba(8, 15, 24, 0.68)",
-};
-
 function lifecycleSortButtonStyle(active: boolean) {
-  return {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "flex-start",
-    gap: 6,
-    width: "100%",
-    padding: 0,
-    border: "none",
-    background: "transparent",
-    color: active ? "#e2e8f0" : "rgba(148, 163, 184, 0.88)",
-    cursor: "pointer",
-    font: "inherit",
-    letterSpacing: "inherit",
-    textTransform: "inherit" as const,
-    textAlign: "left" as const,
-  };
+  return { color: active ? "var(--ink)" : "var(--muted)", textTransform: "inherit" as const, textAlign: "left" as const };
 }
 
 function lifecycleSortIndicatorStyle(active: boolean) {
-  return {
-    color: active ? "#67e8f9" : "rgba(100, 116, 139, 0.85)",
-    fontSize: 11,
-    lineHeight: 1,
-  } as const;
+  return { color: active ? "var(--accent)" : "var(--muted)" } as const;
 }
-
-const stickyTableHeaderCellStyle = {
-  position: "sticky" as const,
-  top: 0,
-  zIndex: 2,
-  background: "rgba(30, 41, 59, 0.96)",
-  backdropFilter: "blur(10px)",
-  borderBottom: "1px solid rgba(71, 85, 105, 0.32)",
-  boxShadow: "0 10px 24px rgba(2, 6, 23, 0.18)",
-} as const;

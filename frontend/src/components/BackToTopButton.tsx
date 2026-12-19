@@ -1,3 +1,5 @@
+import surface from "./BackToTopButton.layout.module.css";
+import { Button } from "@/components/workspace/Button";
 import { useEffect, useState } from "react";
 
 import { useI18n } from "@/i18n/provider";
@@ -29,35 +31,16 @@ export default function BackToTopButton() {
   const label = messages.common.backToTop;
 
   return (
-    <button
+    <Button variant="secondary"
       type="button"
       aria-label={label}
       title={label}
-      className={`${motion.control} ${motion.backToTop}`}
+      className={[`${motion.control} ${motion.backToTop}`, surface.inline1].join(" ")}
       data-visible={visible}
       tabIndex={visible ? 0 : -1}
       aria-hidden={!visible}
       onClick={scrollToPageTop}
-      style={{
-        position: "fixed",
-        right: "var(--workspace-floating-right, 24px)",
-        bottom: "var(--workspace-floating-bottom, 24px)",
-        zIndex: 1200,
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 10,
-        padding: "12px 16px",
-        borderRadius: 999,
-        border: "1px solid rgba(148, 163, 184, 0.24)",
-        background: "rgba(8, 15, 24, 0.88)",
-        color: "#f8fafc",
-        boxShadow: "0 18px 42px rgba(2, 6, 23, 0.28)",
-        backdropFilter: "blur(10px)",
-        cursor: visible ? "pointer" : "default",
-        fontSize: 14,
-        fontWeight: 700,
-        fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-      }}
+      style={{ cursor: visible ? "pointer" : "default" }}
     >
       <svg
         viewBox="0 0 24 24"
@@ -74,6 +57,6 @@ export default function BackToTopButton() {
         <path d="m6 11 6-6 6 6" />
       </svg>
       <span>{label}</span>
-    </button>
+    </Button>
   );
 }

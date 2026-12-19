@@ -11,6 +11,8 @@ export interface DashboardSystemItem {
   capacity: number | null;
   queued: number | null;
   last_run_status: string | null;
+  validation_scope: 'full' | 'forward_only' | null;
+  quality_report: Record<string,unknown> | null;
 }
 export interface DashboardStrategyEvidence {
   strategy_id: string;

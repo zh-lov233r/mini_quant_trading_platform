@@ -23,7 +23,7 @@ from backend.utils.download_flatfiles import (
     download_one,
     massive_s3_client,
 )
-from backend.utils.run_daily_market_backfill import MaintenanceWindow
+from backend.utils.run_daily_market_backfill import MaintenanceWindow, MarketDataQualityError, _run_quality_check
 
 
 @dataclass(frozen=True)
@@ -254,7 +254,12 @@ def main() -> None:
                     f"unresolved={summary.unresolved_rows}",
                     flush=True,
                 )
-        maintenance.succeed()
+        quality_report = _run_quality_check(args.database_url, end, strict=False)
+        maintenance.succeed(quality_report=quality_report)
+    except MarketDataQualityError as exc:
+        maintenance.quality_report = exc.report
+        maintenance.error_message = str(exc)
+        raise
     finally:
         maintenance.fail_if_open()
 

@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.core.db import SessionLocal
-from src.models.tables import BacktestJob, ExperimentCandidate, ExperimentRound, ExperimentTrial, ResearchExperiment, StockBasket, StrategyRun
+from src.models.tables import BacktestJob, ExperimentCandidate, ExperimentRound, ExperimentTrial, ResearchExperiment, ResearchStep, ResearchTopic, StockBasket, StrategyRun
 from src.services.backtest_job_service import request_backtest_cancel
 from src.services.backtest_universe_service import resolve_point_in_time_universe
 
@@ -103,6 +103,40 @@ def get_experiment(db: Session, experiment_id: UUID | str) -> ResearchExperiment
     return experiment
 
 
+def lock_research_experiment(db, experiment_id, *, skip_locked=False):
+    """Match browser/controller lock order before claiming or stopping a worker."""
+    topic_id = db.scalar(select(ResearchExperiment.research_topic_id).where(ResearchExperiment.id == experiment_id))
+    if topic_id is None:
+        return None
+    topic = db.scalar(select(ResearchTopic).where(ResearchTopic.id == topic_id)
+        .with_for_update(skip_locked=skip_locked).execution_options(populate_existing=True))
+    if topic is None:
+        return None
+    return db.scalar(select(ResearchExperiment).where(ResearchExperiment.id == experiment_id)
+        .with_for_update(skip_locked=skip_locked).execution_options(populate_existing=True))
+
+
+def stop_on_trial_failure(db, trial, *, stage=None):
+    """Caller holds the topic/experiment locks; retain the first fault and stop siblings."""
+    experiment = db.get(ResearchExperiment, trial.experiment_id)
+    failure = (experiment.run_manifest or {}).get("technical_failure")
+    if failure is None:
+        failure = {"trial_id": str(trial.id), "run_id": str(trial.backtest_run_id) if trial.backtest_run_id else None,
+            "error_code": trial.error_code or "trial_failed", "message": (trial.error_message or "Research execution failed")[:2000],
+            "stage": stage, "stopped_at": datetime.now(UTC).isoformat()}
+        experiment.run_manifest = {**experiment.run_manifest, "technical_failure": failure}
+    experiment.error_code, experiment.error_message = failure["error_code"], failure["message"]
+    db.flush()
+    cancel_experiment(db, experiment.id, commit=False)
+    step = db.scalar(select(ResearchStep).where(ResearchStep.experiment_id == experiment.id))
+    if step:
+        step.status, step.error_code, step.error_detail = "blocked", failure["error_code"], failure["message"]
+        step.output_manifest = {**(step.output_manifest or {}), "technical_failure": failure}
+        topic = db.get(ResearchTopic, step.topic_id)
+        if topic and topic.current_plan_id == step.plan_id:
+            topic.status, topic.updated_at = "waiting_user", datetime.now(UTC)
+
+
 def cancel_experiment(db: Session, experiment_id: UUID | str, *, commit: bool = True) -> ResearchExperiment:
     experiment = get_experiment(db, experiment_id)
     if experiment.status in TERMINAL_STATUSES:
@@ -125,6 +159,8 @@ def cancel_experiment(db: Session, experiment_id: UUID | str, *, commit: bool = 
         .values(status="cancelled", finished_at=datetime.now(UTC))
     )
     now = datetime.now(UTC)
+    db.execute(ExperimentTrial.__table__.update().where(ExperimentTrial.experiment_id == experiment.id,
+        ExperimentTrial.status == "running").values(cancel_requested_at=now))
     active_jobs = list(
         db.execute(
             select(BacktestJob)
@@ -149,6 +185,7 @@ def cancel_experiment(db: Session, experiment_id: UUID | str, *, commit: bool = 
                 run.status = "cancelled"
                 run.finished_at = now
                 run.error_message = "research experiment cancelled before execution"
+    db.flush()
     _refresh_progress(db, experiment)
     _finalize_if_ready(db, experiment)
     if commit:
@@ -179,6 +216,7 @@ def list_trials(db: Session, experiment_id: UUID | str) -> list[ExperimentTrial]
 
 
 def _refresh_progress(db: Session, experiment: ResearchExperiment) -> None:
+    db.flush()
     counts = {
         str(status): int(count)
         for status, count in db.execute(
@@ -343,6 +381,14 @@ def _finalize_if_ready(db: Session, experiment: ResearchExperiment) -> None:
     if experiment.study_kind == "support_resistance_effectiveness_v3":
         return
     _refresh_progress(db, experiment)
+    if (experiment.run_manifest or {}).get("technical_failure"):
+        if not experiment.progress["queued"] and not experiment.progress["running"]:
+            experiment.status, experiment.finished_at = "failed", datetime.now(UTC)
+            experiment.report = {"technicalFailure": experiment.run_manifest["technical_failure"],
+                "progress": experiment.progress, "conclusion": "execution_blocked"}
+        return
+    if experiment.error_code == "artifact_trial_interrupted":
+        return
     progress = experiment.progress
     if progress["queued"] or progress["running"]:
         return
@@ -577,7 +623,9 @@ def cancel_trial(
 def _recovery_stop_code(experiment: ResearchExperiment | None) -> str | None:
     if experiment is None:
         return None
-    if experiment.status == "cancel_requested":
+    if (experiment.run_manifest or {}).get("technical_failure"):
+        return "technical_failure"
+    if experiment.status in {"cancel_requested", "cancelled"}:
         return experiment.status
     termination = (experiment.run_manifest or {}).get("termination")
     if isinstance(termination, dict) and termination.get("earlyStopped"):
@@ -602,6 +650,17 @@ def recover_orphaned_trials() -> int:
         )
         recovered = 0
         for trial in trials:
+            experiment = db.get(ResearchExperiment, trial.experiment_id)
+            candidate = db.get(ExperimentCandidate, trial.candidate_id) if trial.candidate_id else None
+            if (experiment.run_manifest or {}).get("runtimeArtifactId") and not (candidate and candidate.is_baseline):
+                from src.research.artifact_runtime import stop_container
+                stop_container("quant-artifact-trial-" + str(trial.id))
+                if _recovery_stop_code(experiment) is None:
+                    from src.research.artifact_trial import interrupt_trial
+                    interrupt_trial(db, trial, experiment)
+                    affected_experiment_ids.add(trial.experiment_id)
+                    recovered += 1
+                    continue
             durable_job = db.execute(
                 select(BacktestJob).where(BacktestJob.experiment_trial_id == trial.id)
             ).scalar_one_or_none()
@@ -660,21 +719,28 @@ def _claim_trial(db: Session) -> ExperimentTrial | None:
     if running_count >= RESEARCH_JOB_QUEUE_LIMIT:
         db.rollback()
         return None
-    trial = db.execute(
-        select(ExperimentTrial)
+    trial_id = db.execute(
+        select(ExperimentTrial.id)
         .join(ResearchExperiment, ResearchExperiment.id == ExperimentTrial.experiment_id)
         .where(
             ExperimentTrial.status == "queued",
             ResearchExperiment.status.in_(["queued", "running"]),
         )
         .order_by(ResearchExperiment.created_at, ExperimentTrial.ordinal)
-        .with_for_update(skip_locked=True)
         .limit(1)
     ).scalar_one_or_none()
-    if trial is None:
+    if trial_id is None:
         return None
-    experiment = db.get(ResearchExperiment, trial.experiment_id)
-    assert experiment is not None
+    experiment_id = db.scalar(select(ExperimentTrial.experiment_id).where(ExperimentTrial.id == trial_id))
+    experiment = lock_research_experiment(db, experiment_id, skip_locked=True)
+    if experiment is None or experiment.status not in {"queued", "running"} or (experiment.run_manifest or {}).get("technical_failure"):
+        db.rollback()
+        return None
+    trial = db.scalar(select(ExperimentTrial).where(ExperimentTrial.id == trial_id, ExperimentTrial.status == "queued")
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if trial is None:
+        db.rollback()
+        return None
     trial.status = "running"
     trial.attempt += 1
     trial.started_at = datetime.now(UTC)
@@ -732,9 +798,17 @@ def process_next_trial() -> bool:
             return False
         experiment = db.get(ResearchExperiment, trial.experiment_id)
         assert experiment is not None
+        failure_stage = "preparing"
         try:
             db.refresh(trial)
             if _finish_cancelled_claim(db, trial, experiment):
+                return True
+            candidate = db.get(ExperimentCandidate, trial.candidate_id) if trial.candidate_id else None
+            if (experiment.run_manifest or {}).get("runtimeArtifactId") and not (candidate and candidate.is_baseline):
+                from src.research.artifact_trial import process_trial
+                failure_stage = "isolated_execution"
+                process_trial(db, trial, experiment)
+                _commit_trial_and_finalize_experiment(db, experiment)
                 return True
             from src.research.backtests import enqueue_trial
             enqueue_trial(db, trial, experiment)
@@ -743,16 +817,19 @@ def process_next_trial() -> bool:
         except Exception as exc:
             db.rollback()
             trial = db.get(ExperimentTrial, trial.id)
-            experiment = db.get(ResearchExperiment, trial.experiment_id) if trial else None
-            error_code = "data_incomplete" if isinstance(exc, ExperimentDataIncompleteError) else "trial_failed"
+            experiment = lock_research_experiment(db, trial.experiment_id) if trial else None
             if trial is not None:
-                trial.status = "failed"
+                db.refresh(trial)
+            was_cancelled = getattr(exc, "code", None) == "engineering_cancelled" or bool(trial and trial.cancel_requested_at)
+            error_code = "cancelled" if was_cancelled else "data_incomplete" if isinstance(exc, ExperimentDataIncompleteError) else getattr(exc, "code", "trial_failed")
+            if trial is not None:
+                trial.status = "cancelled" if was_cancelled else "failed"
                 trial.error_code = error_code
                 trial.error_message = str(exc)[:2000]
                 trial.finished_at = datetime.now(UTC)
             if experiment is not None:
-                experiment.error_code = error_code
-                experiment.error_message = "One or more research trials failed."
+                if not was_cancelled:
+                    stop_on_trial_failure(db, trial, stage=failure_stage)
             log.exception("Research trial failed", extra={"trial_id": str(trial.id) if trial else None})
         if experiment is not None:
             _commit_trial_and_finalize_experiment(db, experiment)

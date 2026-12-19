@@ -15,8 +15,11 @@ CREATE TABLE IF NOT EXISTS research_projects (
 CREATE TABLE IF NOT EXISTS research_topics (
 	id VARCHAR(64) NOT NULL,
 	title VARCHAR(160) NOT NULL,
-	project_id VARCHAR(64),
+	project_id VARCHAR(64) NOT NULL,
 	creation_context JSONB NOT NULL,
+	research_kind VARCHAR(24) NOT NULL,
+	baseline_strategy_id UUID,
+	baseline_snapshot JSONB,
 	question TEXT NOT NULL,
 	hypothesis TEXT,
 	status VARCHAR(24) NOT NULL,
@@ -27,7 +30,8 @@ CREATE TABLE IF NOT EXISTS research_topics (
 	closed_at TIMESTAMP WITH TIME ZONE,
 	PRIMARY KEY (id),
 	CONSTRAINT ck_research_topic_status CHECK (status IN ('draft','planning','running','waiting_ai','waiting_user','completed','cancelled')),
-	FOREIGN KEY(project_id) REFERENCES research_projects (id)
+	FOREIGN KEY(project_id) REFERENCES research_projects (id),
+	FOREIGN KEY(baseline_strategy_id) REFERENCES strategies (id) ON DELETE RESTRICT
 );
 
 CREATE INDEX IF NOT EXISTS ix_research_topics_project_id ON research_topics (project_id);

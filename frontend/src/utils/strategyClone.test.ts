@@ -5,7 +5,8 @@ import { buildStrategyCloneDraft, buildStrategyCloneName } from "./strategyClone
 
 function strategy(overrides: Partial<StrategyOut> = {}): StrategyOut {
   return {
-    id: "source-id",
+    parent_strategy_id: null, algorithm_revision: 1, is_current: true, execution_unavailable_reason: null,
+  id: "source-id",
     strategy_key: "source-key",
     name: "Source Strategy",
     strategy_type: "mean_reversion",
@@ -42,6 +43,30 @@ describe("strategy clone draft", () => {
     const cloneName = buildStrategyCloneName("A".repeat(128));
     expect(cloneName).toHaveLength(128);
     expect(cloneName.endsWith(" Copy")).toBe(true);
+  });
+
+  it("copies a historical SR configuration onto the current fitting rules", () => {
+    const historicalSignal = {
+      min_strength_score: 55, support_bounce_enabled: true, pivot_left_bars: 3,
+      pivot_right_bars: 4, detection_window: 120, min_line_pivots: 2, min_line_span_sessions: 10,
+      max_zones_per_kind: 3, pivot_tolerance_atr: 0.05, line_inlier_tolerance_atr: 0.75,
+      max_abs_slope_atr_per_session: 0.25, zone_half_width_atr: 0.5, decay_half_life: 60, bounce_confirmation_atr: 0.25,
+    };
+    const source = strategy({
+      strategy_type: "support_resistance", algorithm_revision: 11, execution_unavailable_reason: "algorithm_revision_unavailable",
+      params: {
+        signal: historicalSignal, universe: {symbols: [], selection_mode: "all_common_stock"},
+        risk: {max_positions: 10, position_size_pct: 0.15, stop_loss_atr: 1.5, max_loss_pct: 0.08,
+          take_profit_atr: 3, min_reward_risk: 1.5, max_holding_days: 40, risk_per_trade_pct: 0.005,
+          stop_cooldown_sessions: 5, break_even_at_r: 1, market_filter_enabled: false, market_filter_symbol: "SPY"},
+        execution: {timeframe: "1d", rebalance: "daily", run_at: "close"},
+        metadata: {description: "", schema_version: 1, algorithm_version: "pivot-slope-regime-v3",
+          price_semantics: "forward_adjusted_preferred_unadjusted_fallback"},
+      },
+    });
+    const { min_line_span_sessions, ...currentSignal } = historicalSignal;
+    expect(buildStrategyCloneDraft(source).params.signal).toEqual(currentSignal);
+    expect(historicalSignal.min_line_span_sessions).toBe(min_line_span_sessions);
   });
 
   it("rejects historical strategy types that are not in the current catalog", () => {

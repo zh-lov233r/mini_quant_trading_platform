@@ -11,7 +11,7 @@ export const dashboardEnUS: typeof dashboardZhCN = {
   keys: { market_data: "Data maintenance", backtest: "Backtest execution", research: "Research execution", scheduler: "Paper scheduler", broker: "Broker connection" },
   health: { healthy: "Healthy", degraded: "Degraded", failed: "Failed", unknown: "Unknown", disabled: "Disabled" },
   reasons: {
-    maintenance_ready: "Maintenance gate is open; latest-session data completeness has not been checked.", maintenance_draining: "Maintenance is waiting for tasks to drain; new work is blocked.",
+    maintenance_forward_only: "Only validated forward-adjusted research is available. Full forward/backward validation is not certified; ordinary backtests, Paper and Signal execution remain blocked.", maintenance_ready: "Maintenance gate is open; latest-session data completeness has not been checked.", maintenance_draining: "Maintenance is waiting for tasks to drain; new work is blocked.",
     maintenance_updating: "Market-data maintenance is running; new work is blocked.", maintenance_failed: "Market-data maintenance failed; execution remains blocked.", maintenance_unknown: "No maintenance state record; no initialization or health inference performed.",
     worker_available: "A valid manager heartbeat is available to accept backtests.", worker_unavailable: "No valid manager heartbeat; backtests will not execute automatically.",
     research_disabled: "Research worker is disabled.", research_idle: "Research worker is idle.", research_running: "Research worker is running.", research_stopping: "Research worker is stopping.", research_failed: "Research worker is unavailable.",
@@ -24,7 +24,7 @@ export const dashboardEnUS: typeof dashboardZhCN = {
   severity: { critical: "Critical", warning: "Warning", info: "Info" },
   alerts: {
     signal_schema_missing: "Signal Center database schema is not installed", signals_waiting: "Signal tasks await complete market data", signals_failed: "Signal scans failed or have incomplete coverage", signal_reports_failed: "Signal report generation failed", signal_email_failed: "Signal email failed or delivery is uncertain",
-    overallocated: "Active allocations exceed 100% in portfolios", maintenance_blocked: "Data maintenance is blocking execution", backtest_blocked: "Backtests are waiting but the manager is unavailable", research_blocked: "Research is waiting but its worker cannot dispatch",
+    maintenance_forward_only: "Forward-adjusted research only; full data validation is outstanding", overallocated: "Active allocations exceed 100% in portfolios", maintenance_blocked: "Data maintenance is blocking execution", backtest_blocked: "Backtests are waiting but the manager is unavailable", research_blocked: "Research is waiting but its worker cannot dispatch",
     backtests_failed: "Backtests failed in the last 24 hours", research_failed: "Research failed or partially failed in the last 24 hours", strategy_configuration: "Active strategies are not executable", allocation_configuration: "Active allocations reference inactive or non-executable strategies",
     scheduler_failed: "Latest scheduled strategy run failed in eligible portfolios", no_allocations: "Active portfolios have no valid allocations", never_run: "Configured active portfolios have no strategy run yet",
   },

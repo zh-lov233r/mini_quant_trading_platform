@@ -1,20 +1,28 @@
+import { WorkspaceTabBar } from "./workspace/WorkspaceTabs";
+import { useWorkspaceTab } from "./workspace/WorkspaceTabContext";
+import {ResearchAppearanceContext,researchAppearance} from './research/ResearchAppearance';
+import surface from "./AppShell.layout.module.css";
+import { Button, buttonClassName } from "@/components/workspace/Button";
 import * as Dialog from "radix-ui/dialog";
-import * as Tooltip from "radix-ui/tooltip";
-import Link from "next/link";
-import { useRouter } from "next/router";
+import Link from "@/components/workspace/WorkspaceLink";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 import { Fragment, useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 import { useI18n } from "@/i18n/provider";
-import motion from "@/styles/Motion.module.css";
 
 import styles from "./AppShell.module.css";
 import CompactPageHeader from "./CompactPageHeader";
 import {
+  clampSidebarWidth,
   isWorkspaceRouteActive,
   parseStoredSidebarCollapsed,
+  parseStoredSidebarWidth,
   serializeSidebarCollapsed,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
   SIDEBAR_STORAGE_KEY,
+  SIDEBAR_WIDTH_STORAGE_KEY,
   WORKSPACE_NAV_ITEMS,
   type WorkspaceNavKey,
 } from "./workspace/workspaceLayout";
@@ -24,7 +32,9 @@ interface AppShellProps {
   subtitle?: string;
   actions?: ReactNode;
   children: ReactNode;
-  contentMode?: "workspace" | "wide" | "reading";
+  appearance?: "research";
+  contentMode?: "workspace" | "wide" | "reading" | "conversation";
+  navigation?: ReactNode;
 }
 
 interface PageActionLinkProps {
@@ -45,7 +55,7 @@ export function PageActionLink({
   return (
     <Link
       href={href}
-      className={cx(styles.pageActionLink, primary && styles.pageActionLinkPrimary)}
+      className={buttonClassName(primary ? "primary" : "secondary")}
     >
       {children}
     </Link>
@@ -58,17 +68,27 @@ export default function AppShell({
   actions,
   children,
   contentMode = "workspace",
+  appearance,
+  navigation,
 }: AppShellProps) {
   const router = useRouter();
+  const workspaceTab = useWorkspaceTab();
+  const updateTitle = workspaceTab?.title;
+  useEffect(() => { updateTitle?.(title); }, [updateTitle, title]);
+  const sidebarId = workspaceTab ? `workspace-sidebar-${workspaceTab.id}` : "workspace-sidebar";
   const { locale, setLocale, messages } = useI18n();
   const isZh = locale === "zh-CN";
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
+  const [sidebarResize, setSidebarResize] = useState<{ x: number; width: number } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
     const stored = parseStoredSidebarCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY));
     if (stored != null) setSidebarCollapsed(stored);
-  }, []);
+    const savedWidth=window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    setSidebarWidth(savedWidth!==null?parseStoredSidebarWidth(savedWidth):contentMode==='conversation'?240:SIDEBAR_DEFAULT_WIDTH);
+  }, [contentMode, workspaceTab?.active]);
 
   useEffect(() => {
     setMobileNavOpen(false);
@@ -76,7 +96,13 @@ export default function AppShell({
 
   useEffect(() => {
     window.dispatchEvent(new Event("workspace-layout-change"));
-  }, [sidebarCollapsed]);
+  }, [sidebarCollapsed, sidebarWidth]);
+
+  const saveSidebarWidth = (value: number) => {
+    const width = clampSidebarWidth(value);
+    setSidebarWidth(width);
+    window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+  };
 
   const toggleSidebar = () => {
     setSidebarCollapsed((current) => {
@@ -94,6 +120,8 @@ export default function AppShell({
     backtests: messages.nav.backtests,
     backtestTasks: messages.nav.backtestTasks,
     research: messages.nav.research,
+    knowledge: messages.nav.knowledge,
+    eventRisk: messages.nav.eventRisk,
     paperTrading: messages.nav.paperTrading,
   };
 
@@ -104,48 +132,37 @@ export default function AppShell({
         const label = navLabels[item.key];
         return (
           <Fragment key={item.href}>
-          {(index === 0 || WORKSPACE_NAV_ITEMS[index - 1].group !== item.group) && <span className={cx(styles.navGroup, styles.navLabel)}>{({ research: isZh ? "研究" : "Research", observe: isZh ? "观察与执行" : "Observe & Execute", tools: isZh ? "工具" : "Tools" })[item.group]}</span>}
-          <Tooltip.Root delayDuration={350}>
-            <Tooltip.Trigger asChild>
-              <Link href={item.href} aria-current={active ? "page" : undefined} className={cx(styles.navLink, active && styles.navLinkActive)} onClick={() => mobile && setMobileNavOpen(false)}>
-                <NavIcon navKey={item.key} className={styles.navIcon} />
-                <span className={styles.navLabel}>{label}</span>
-              </Link>
-            </Tooltip.Trigger>
-            {!mobile ? <Tooltip.Portal><Tooltip.Content side="right" sideOffset={9} className={`workspace-tooltip ${motion.popover}`}>{label}</Tooltip.Content></Tooltip.Portal> : null}
-          </Tooltip.Root>
+          {(index === 0 || WORKSPACE_NAV_ITEMS[index - 1].group !== item.group) && <span className={styles.navGroup}>{({ research: isZh ? "研究" : "Research", observe: isZh ? "观察与执行" : "Observe & Execute", tools: isZh ? "工具" : "Tools" })[item.group]}</span>}
+          <Link href={item.href} aria-label={label} aria-current={active ? "page" : undefined} className={cx(styles.navLink, active && styles.navLinkActive)} onClick={() => mobile && setMobileNavOpen(false)}>
+            <NavIcon navKey={item.key} className={styles.navIcon} />
+            <span className={styles.navLabel}>{label}</span>
+          </Link>
           </Fragment>
         );
       })}
-      <Link href="/research?create=1" className={styles.quickCreate} onClick={() => mobile && setMobileNavOpen(false)}>
-        <span aria-hidden="true" style={{ fontSize: 20, lineHeight: 1 }}>+</span>
+      <Link href="/research/new" aria-label={isZh ? "新建研究" : "New Research"} className={styles.quickCreate} onClick={() => mobile && setMobileNavOpen(false)}>
+        <span aria-hidden="true" className={surface.surface1}>+</span>
         <span className={cx(styles.quickCreateLabel, styles.navLabel)}>{isZh ? "新建研究" : "New Research"}</span>
       </Link>
     </nav>
   );
 
   return (
-    <Tooltip.Provider>
-      <div className={cx(styles.shell, sidebarCollapsed && styles.shellCollapsed)} data-workspace-sidebar-collapsed={sidebarCollapsed}>
-        <aside className={styles.sidebar}>
+      <ResearchAppearanceContext.Provider value={contentMode === "conversation" || appearance === "research"}><div className={cx(styles.shell, (contentMode === "conversation" || appearance === "research") && researchAppearance, contentMode === "conversation" && styles.conversationShell, sidebarCollapsed && styles.shellCollapsed, sidebarResize && styles.shellResizing)} data-workspace-sidebar-collapsed={sidebarCollapsed} style={{ "--workspace-sidebar-expanded-width": `${sidebarWidth}px` } as CSSProperties}>
+        <aside id={sidebarId} className={styles.sidebar}>
           <div className={styles.brandRow}>
             <Link href="/" className={styles.brand}>{messages.common.appName}</Link>
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <button type="button" className={cx(styles.iconButton, styles.collapseDesktop)} onClick={toggleSidebar} aria-label={sidebarCollapsed ? (isZh ? "展开导航" : "Expand navigation") : (isZh ? "收起导航" : "Collapse navigation")}>
-                  <ChevronIcon direction={sidebarCollapsed ? "right" : "left"} />
-                </button>
-              </Tooltip.Trigger>
-              <Tooltip.Portal><Tooltip.Content side="right" sideOffset={9} className={`workspace-tooltip ${motion.popover}`}>{sidebarCollapsed ? (isZh ? "展开导航" : "Expand navigation") : (isZh ? "收起导航" : "Collapse navigation")}</Tooltip.Content></Tooltip.Portal>
-            </Tooltip.Root>
+            <Button variant="secondary" type="button" className={cx(styles.iconButton, styles.collapseDesktop)} onClick={toggleSidebar} aria-expanded={!sidebarCollapsed} aria-label={sidebarCollapsed ? (isZh ? "展开导航" : "Expand navigation") : (isZh ? "收起导航" : "Collapse navigation")}>
+              <ChevronIcon direction={sidebarCollapsed ? "right" : "left"} />
+            </Button>
           </div>
-          {navContent()}
+          <div className={styles.sidebarContent}>{navigation ?? navContent()}</div>
           <div className={styles.sidebarSpacer} />
           <div className={styles.sidebarFooter}>
             <div className={styles.localeSwitch} aria-label={messages.common.language}>
-              <button type="button" className={cx(styles.localeButton, styles.localeChoiceButton, locale === "zh-CN" && styles.localeButtonActive)} onClick={() => setLocale("zh-CN")}>中<span className={styles.localeLongLabel}>文</span></button>
-              <button type="button" className={cx(styles.localeButton, styles.localeChoiceButton, locale === "en-US" && styles.localeButtonActive)} onClick={() => setLocale("en-US")}>EN</button>
-              <button
+              <Button variant="secondary" type="button" className={cx(styles.localeButton, styles.localeChoiceButton, locale === "zh-CN" && styles.localeButtonActive)} onClick={() => setLocale("zh-CN")}>中<span className={styles.localeLongLabel}>文</span></Button>
+              <Button variant="secondary" type="button" className={cx(styles.localeButton, styles.localeChoiceButton, locale === "en-US" && styles.localeButtonActive)} onClick={() => setLocale("en-US")}>EN</Button>
+              <Button variant="secondary"
                 type="button"
                 className={cx(styles.localeButton, styles.localeButtonActive, styles.localeToggleButton)}
                 onClick={() => setLocale(isZh ? "en-US" : "zh-CN")}
@@ -153,33 +170,72 @@ export default function AppShell({
                 title={isZh ? "切换到 English" : "Switch to Chinese"}
               >
                 {isZh ? "中" : "EN"}
-              </button>
+              </Button>
             </div>
           </div>
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-label={isZh ? "调整导航宽度" : "Resize navigation"}
+            aria-orientation="vertical"
+            aria-controls={sidebarId}
+            aria-valuemin={SIDEBAR_DEFAULT_WIDTH}
+            aria-valuemax={SIDEBAR_MAX_WIDTH}
+            aria-valuenow={sidebarWidth}
+            aria-valuetext={isZh ? `${sidebarWidth} 像素` : `${sidebarWidth} pixels`}
+            title={isZh ? "拖动或用左右键调整宽度，双击恢复默认" : "Drag or use arrow keys to resize; double-click to reset"}
+            className={styles.sidebarResizeHandle}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return;
+              event.preventDefault();
+              event.currentTarget.focus();
+              event.currentTarget.setPointerCapture(event.pointerId);
+              setSidebarResize({ x: event.clientX, width: sidebarWidth });
+            }}
+            onPointerMove={(event) => {
+              if (sidebarResize) setSidebarWidth(clampSidebarWidth(sidebarResize.width + event.clientX - sidebarResize.x));
+            }}
+            onLostPointerCapture={() => {
+              setSidebarResize(null);
+              saveSidebarWidth(sidebarWidth);
+            }}
+            onDoubleClick={() => saveSidebarWidth(contentMode === "conversation"?240:SIDEBAR_DEFAULT_WIDTH)}
+            onKeyDown={(event) => {
+              let width;
+              if (event.key === "ArrowLeft") width = sidebarWidth - 8;
+              else if (event.key === "ArrowRight") width = sidebarWidth + 8;
+              else if (event.key === "Home") width = contentMode === "conversation"?240:SIDEBAR_DEFAULT_WIDTH;
+              else if (event.key === "End") width = SIDEBAR_MAX_WIDTH;
+              else return;
+              event.preventDefault();
+              saveSidebarWidth(width);
+            }}
+          />
         </aside>
 
         <main className={styles.main}>
           <div className={styles.mobileTopbar}>
-            <Dialog.Root open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-              <Dialog.Trigger asChild><button type="button" className={styles.mobileMenuButton} aria-label={isZh ? "打开导航" : "Open navigation"}><MenuIcon /></button></Dialog.Trigger>
+            <Dialog.Root open={mobileNavOpen && (workspaceTab?.active ?? true)} onOpenChange={setMobileNavOpen}>
+              <Dialog.Trigger asChild><Button variant="secondary" type="button" className={styles.mobileMenuButton} aria-label={isZh ? "打开导航" : "Open navigation"}><MenuIcon /></Button></Dialog.Trigger>
               <Dialog.Portal>
                 <Dialog.Overlay className={styles.dialogOverlay} />
-                <Dialog.Content className={cx(styles.dialogContent, styles.navDialogContent)}>
+                <Dialog.Content className={cx(styles.dialogContent, styles.navDialogContent, (contentMode === "conversation" || appearance === "research") && researchAppearance)}>
                   <div className={styles.dialogHeader}>
                     <Dialog.Title className={styles.dialogTitle}>{messages.common.appName}</Dialog.Title>
-                    <Dialog.Close asChild><button type="button" className={styles.iconButton} aria-label={isZh ? "关闭导航" : "Close navigation"}>×</button></Dialog.Close>
+                    <Dialog.Close asChild><Button variant="secondary" type="button" className={styles.iconButton} aria-label={isZh ? "关闭导航" : "Close navigation"}>×</Button></Dialog.Close>
                   </div>
-                  {navContent(true)}
+                  {navigation ?? navContent(true)}
                 </Dialog.Content>
               </Dialog.Portal>
             </Dialog.Root>
             <Link href="/" className={styles.mobileBrand}>{messages.common.appName}</Link>
             <div className={cx(styles.localeSwitch, styles.mobileLocaleSwitch)} aria-label={messages.common.language}>
-              <button type="button" className={cx(styles.localeButton, locale === "zh-CN" && styles.localeButtonActive)} onClick={() => setLocale("zh-CN")}>中</button>
-              <button type="button" className={cx(styles.localeButton, locale === "en-US" && styles.localeButtonActive)} onClick={() => setLocale("en-US")}>EN</button>
+              <Button variant="secondary" type="button" className={cx(styles.localeButton, locale === "zh-CN" && styles.localeButtonActive)} onClick={() => setLocale("zh-CN")}>中</Button>
+              <Button variant="secondary" type="button" className={cx(styles.localeButton, locale === "en-US" && styles.localeButtonActive)} onClick={() => setLocale("en-US")}>EN</Button>
             </div>
           </div>
 
+          <WorkspaceTabBar />
           <CompactPageHeader
             title={title}
             subtitle={subtitle}
@@ -190,8 +246,7 @@ export default function AppShell({
             <div className={cx(styles.content, contentMode === "reading" && styles.contentReading)}>{children}</div>
           </div>
         </main>
-      </div>
-    </Tooltip.Provider>
+      </div></ResearchAppearanceContext.Provider>
   );
 }
 
@@ -202,6 +257,8 @@ function NavIcon({ navKey, className }: { navKey: WorkspaceNavKey; className?: s
   if (navKey === "stockBaskets") return <svg {...common}><path d="M4 8h16l-1.5 12h-13L4 8Z" /><path d="m8 8 4-5 4 5" /><path d="M9 12v4M15 12v4" /></svg>;
   if (navKey === "backtests") return <svg {...common}><path d="M4 19V5" /><path d="M4 19h16" /><path d="m7 15 4-4 3 2 5-7" /></svg>;
   if (navKey === "backtestTasks") return <svg {...common}><path d="M5 5h14v14H5z" /><path d="M8 9h8M8 13h5M8 17h7" /></svg>;
+  if (navKey === "knowledge") return <svg {...common}><path d="M3 4h7l2 2 2-2h7v16h-7l-2 2-2-2H3z"/><path d="M12 6v16M6 9h3M15 9h3M6 13h3M15 13h3"/></svg>;
+  if (navKey === "eventRisk") return <svg {...common}><path d="m12 3 9 17H3L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg>;
   if (navKey === "research") return <svg {...common}><path d="M9 3h6" /><path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3" /><path d="M8 15h8" /></svg>;
   return <svg {...common}><path d="M3 7h18v12H3z" /><path d="M16 11h5v4h-5a2 2 0 0 1 0-4Z" /><path d="M5 7V5h13v2" /></svg>;
 }

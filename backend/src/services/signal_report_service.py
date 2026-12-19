@@ -68,7 +68,8 @@ def compare_previous(db, scan, observations):
     if previous.status!="completed" or scan.status!="completed" or signature(previous)!=signature(scan):
         return dict(status="not_comparable",reason="coverage_membership_or_strategy_changed",previous_report_id=str(candidate.id))
     def keys(items):
-        return {(o["instrument_id"],o["strategy_id"],o["event_type"]) for o in items if o["passes_signal_filters"]}
+        return {(o["instrument_id"],o["strategy_id"],o["event_type"]) for o in items
+                if o["direction"]=="bullish" and o["passes_signal_filters"]}
     current=keys(observations);before=keys(candidate.document["observations"])
     return dict(status="compared",previous_report_id=str(candidate.id),previous_session=previous.session_date.isoformat(),
         added=[list(x) for x in sorted(current-before)],removed=[list(x) for x in sorted(before-current)],continuing=len(current&before))
@@ -82,8 +83,10 @@ def build_document(db,report):
         select(SignalObservation).where(SignalObservation.scan_id==scan.id).order_by(
         SignalObservation.strategy_run_id,SignalObservation.strategy_rank.asc().nulls_last(),SignalObservation.instrument_id,SignalObservation.id))]
     passing=[o for o in observations if o["passes_signal_filters"]]
+    buying=[o for o in passing if o["direction"]=="bullish"]
     summary=dict(observation_count=len(passing),audit_observation_count=len(observations),
         instrument_count=len({o["instrument_id"] for o in passing}),strategy_count=len(children),
+        buy_signal_count=len(buying),buy_stock_count=len({o["instrument_id"] for o in buying}),
         completed_strategies=sum(c.status=="completed" for c in children),status=scan.status)
     from src.services.signal_report_rendering import publication_url
     published=datetime.now(UTC)

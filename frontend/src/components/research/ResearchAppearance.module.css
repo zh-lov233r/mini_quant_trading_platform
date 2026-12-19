@@ -1,0 +1,12 @@
+.appearance {
+ --radius-control:8px; --radius-panel:12px; --font-reading:15px;
+ color:var(--ink); color-scheme:dark;
+}
+.appearance :where(h1,h2,h3,p) { overflow-wrap:anywhere; }
+.appearance :where(summary) { cursor:pointer; }
+.appearance :where(button,a,input,textarea,summary,[role=combobox]):focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.appearance :where(input,textarea) { background:var(--panel); }
+@media(max-width:767px) { .appearance { --font-reading:16px; } }
+.appearance { --motion-fast:120ms; font-variant-numeric:tabular-nums; }
+@media(max-width:767px) { .appearance :where(summary,button,[role=combobox]) { min-height:44px; } }
+@media(prefers-reduced-motion:reduce) { .appearance { --motion-fast:0ms; } }

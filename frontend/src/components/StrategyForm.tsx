@@ -1,11 +1,16 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/router";
+import { useWorkspaceDomId } from "@/components/workspace/WorkspaceTabContext";
+import { useWorkspaceTab } from "@/components/workspace/WorkspaceTabContext";
+import surface from "./StrategyForm.module.css";
+import { Button } from "@/components/workspace/Button";
+import { useWorkspaceConfirm } from "@/components/workspace/ConfirmProvider";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 
 import {
   createStrategy,
   getStrategyCatalog,
   getStrategyFeatureSupport,
-  updateStrategyConfig,
+  createStrategyVersion,
 } from "@/api/strategies";
 import BottomReversalFields, { isBottomReversal } from "@/components/BottomReversalFields";
 import { SelectControl } from "@/components/workspace/SelectControl";
@@ -91,10 +96,14 @@ export default function StrategyForm({
   mode = "create",
   initialStrategy = null,
 }: StrategyFormProps) {
+  const confirm = useWorkspaceConfirm();
   const router = useRouter();
+  const workspaceTab = useWorkspaceTab();
+ const domId=useWorkspaceDomId();
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const isEditMode = mode === "edit";
+  const versionRequest = useRef<{ signature: string; key: string } | null>(null);
   const initialParams = toRecord(initialStrategy?.params);
   const initialSignal = toRecord(initialParams.signal);
   const initialUniverse = toRecord(initialParams.universe);
@@ -121,7 +130,7 @@ export default function StrategyForm({
     isStrategyType(initialStrategy?.strategy_type) ? initialStrategy.strategy_type : "trend"
   );
   const [status, setStatus] = useState<StrategyStatus>(
-    isStrategyStatus(initialStrategy?.status) ? initialStrategy.status : "draft"
+    !isEditMode && isStrategyStatus(initialStrategy?.status) ? initialStrategy.status : "draft"
   );
   const [fastKind, setFastKind] = useState<"ema" | "sma">(
     initialFastIndicator.kind === "sma" ? "sma" : "ema"
@@ -293,7 +302,6 @@ export default function StrategyForm({
   const [srPivotRightBars, setSrPivotRightBars] = useState(toFiniteNumber(initialSignal.pivot_right_bars, 3));
   const [srDetectionWindow, setSrDetectionWindow] = useState(toFiniteNumber(initialSignal.detection_window, 120));
   const [srMinLinePivots, setSrMinLinePivots] = useState(toFiniteNumber(initialSignal.min_line_pivots, 2));
-  const [srMinLineSpanSessions, setSrMinLineSpanSessions] = useState(toFiniteNumber(initialSignal.min_line_span_sessions, 10));
   const [srLineInlierToleranceAtr, setSrLineInlierToleranceAtr] = useState(toFiniteNumber(initialSignal.line_inlier_tolerance_atr, 0.75));
   const [srMaxAbsSlopeAtrPerSession, setSrMaxAbsSlopeAtrPerSession] = useState(toFiniteNumber(initialSignal.max_abs_slope_atr_per_session, 0.25));
   const [srZoneHalfWidthAtr, setSrZoneHalfWidthAtr] = useState(toFiniteNumber(initialSignal.zone_half_width_atr, 0.5));
@@ -425,7 +433,6 @@ export default function StrategyForm({
       setSrPivotRightBars(toFiniteNumber(signal.pivot_right_bars, 3));
       setSrDetectionWindow(toFiniteNumber(signal.detection_window, 120));
       setSrMinLinePivots(toFiniteNumber(signal.min_line_pivots, 2));
-      setSrMinLineSpanSessions(toFiniteNumber(signal.min_line_span_sessions, 10));
       setSrLineInlierToleranceAtr(toFiniteNumber(signal.line_inlier_tolerance_atr, 0.75));
       setSrMaxAbsSlopeAtrPerSession(toFiniteNumber(signal.max_abs_slope_atr_per_session, 0.25));
       setSrZoneHalfWidthAtr(toFiniteNumber(signal.zone_half_width_atr, 0.5));
@@ -449,14 +456,14 @@ export default function StrategyForm({
     setRawJson(JSON.stringify(template.defaults, null, 2));
   };
 
-  const resetToTemplateDefaults = () => {
+  const resetToTemplateDefaults = async () => {
     if (!selectedTemplate) {
       return;
     }
 
     const confirmed = typeof window === "undefined"
       ? true
-      : window.confirm(
+      : await confirm(
         isZh
           ? "确认将当前策略参数重置为该策略类型的默认值吗？这不会修改策略名称、说明或状态。"
           : "Reset the current strategy parameters to this template's defaults? This keeps the strategy name, description, and status unchanged."
@@ -938,7 +945,6 @@ export default function StrategyForm({
         pivot_right_bars: Number(srPivotRightBars),
         detection_window: Number(srDetectionWindow),
         min_line_pivots: Number(srMinLinePivots),
-        min_line_span_sessions: Number(srMinLineSpanSessions),
         max_zones_per_kind: srMaxZonesPerKind,
         pivot_tolerance_atr: srPivotToleranceAtr,
         line_inlier_tolerance_atr: Number(srLineInlierToleranceAtr),
@@ -978,7 +984,7 @@ export default function StrategyForm({
     runAt, srBounceConfirmationAtr,
     srDecayHalfLife, srDetectionWindow,
     srLineInlierToleranceAtr, srMaxAbsSlopeAtrPerSession, srMaxHoldingDays, srMaxLossPct,
-    srMinLinePivots, srMinLineSpanSessions, srMinRewardRisk, minStrengthScore,
+    srMinLinePivots, srMinRewardRisk, minStrengthScore,
     srPivotLeftBars, srPivotRightBars,
     srStopLossAtr,
     srTakeProfitAtr, srZoneHalfWidthAtr, supportBounceEnabled, symbols,
@@ -1290,7 +1296,7 @@ export default function StrategyForm({
         }
         const positiveValues = [
           srPivotLeftBars, srPivotRightBars, srDetectionWindow, srMinLinePivots,
-          srMinLineSpanSessions, srLineInlierToleranceAtr, srMaxAbsSlopeAtrPerSession,
+          srLineInlierToleranceAtr, srMaxAbsSlopeAtrPerSession,
           srZoneHalfWidthAtr, srDecayHalfLife,
           srBounceConfirmationAtr,
           srStopLossAtr, srTakeProfitAtr, srMinRewardRisk,
@@ -1324,24 +1330,20 @@ export default function StrategyForm({
         };
       }
 
+      const signature = JSON.stringify([initialStrategy?.id, payload.description, payload.params]);
+      if (versionRequest.current?.signature !== signature) versionRequest.current = { signature, key: crypto.randomUUID() };
       const data = isEditMode && initialStrategy
-        ? await updateStrategyConfig(initialStrategy.id, {
+        ? await createStrategyVersion(initialStrategy.id, {
             description: payload.description?.trim() ?? "",
-            status,
             params: payload.params,
-          })
+          }, versionRequest.current.key)
         : await createStrategy(
             payload,
             (crypto as any)?.randomUUID?.() || String(Date.now())
           );
       setResp(data);
-      if (isEditMode) {
-        await router.push(`/strategies/${encodeURIComponent(data.id)}`);
-      } else if (typeof window !== "undefined" && window.history.length > 1) {
-        router.back();
-      } else {
-        await router.push("/strategies");
-      }
+      const href = `/strategies/${encodeURIComponent(data.id)}`;
+      await (workspaceTab ? workspaceTab.replacePage(href) : router.push(href));
     } catch (error: any) {
       setErr(error?.message || (isZh ? "提交失败" : "Submit failed"));
     } finally {
@@ -1349,63 +1351,6 @@ export default function StrategyForm({
     }
   };
 
-  const boxStyle: React.CSSProperties = {
-    display: "flex",
-    flexDirection: "column",
-    gap: 8,
-    margin: "0 0 12px",
-  };
-  const groupedBoxStyle: React.CSSProperties = {
-    ...boxStyle,
-    margin: 0,
-  };
-  const inputStyle: React.CSSProperties = {
-    padding: 12,
-    border: "1px solid rgba(71, 85, 105, 0.34)",
-    borderRadius: 14,
-    fontSize: 14,
-    background: "rgba(8, 15, 24, 0.82)",
-    color: "#e2e8f0",
-    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  };
-  const cardStyle: React.CSSProperties = {
-    padding: 22,
-    border: "1px solid rgba(71, 85, 105, 0.3)",
-    borderRadius: 24,
-    background: "linear-gradient(180deg, rgba(8,15,24,0.92), rgba(15,23,42,0.88))",
-    color: "#e2e8f0",
-    boxShadow: "0 18px 44px rgba(2, 6, 23, 0.22)",
-  };
-  const groupedPanelStyle: React.CSSProperties = {
-    padding: 18,
-    borderRadius: 20,
-    border: "1px solid rgba(71, 85, 105, 0.24)",
-    background: "linear-gradient(180deg, rgba(15,23,42,0.64), rgba(8,15,24,0.52))",
-  };
-  const groupedPanelTitleStyle: React.CSSProperties = {
-    margin: "0 0 6px",
-    fontSize: 12,
-    fontWeight: 700,
-    letterSpacing: "0.08em",
-    textTransform: "uppercase",
-    color: "rgba(125, 211, 252, 0.92)",
-  };
-  const groupedPanelHintStyle: React.CSSProperties = {
-    margin: "0 0 14px",
-    color: "rgba(148, 163, 184, 0.82)",
-    fontSize: 13,
-    lineHeight: 1.55,
-  };
-  const groupedGridStyle: React.CSSProperties = {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-    gap: 12,
-  };
-  const groupedCompactGridStyle: React.CSSProperties = {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-    gap: 12,
-  };
   const srDetectionFields: Array<{ labelZh: string; labelEn: string; min?: number; step?: number | "any"; value: number; setValue: (value: number) => void }> = [
     { labelZh: "Pivot 左侧 K 线", labelEn: "Pivot Left Bars", value: srPivotLeftBars, setValue: setSrPivotLeftBars },
     { labelZh: "Pivot 右侧确认 K 线", labelEn: "Pivot Right Bars", value: srPivotRightBars, setValue: setSrPivotRightBars },
@@ -1413,7 +1358,6 @@ export default function StrategyForm({
     { labelZh: "每类最多区域数", labelEn: "Maximum Zones Per Kind", value: srMaxZonesPerKind, setValue: setSrMaxZonesPerKind },
     { labelZh: "Pivot 并列容差（ATR）", labelEn: "Pivot Tie Tolerance (ATR)", value: srPivotToleranceAtr, setValue: setSrPivotToleranceAtr },
     { labelZh: "最少拟合 Pivot", labelEn: "Minimum Line Pivots", min: 2, step: 1, value: srMinLinePivots, setValue: setSrMinLinePivots },
-    { labelZh: "最小跨度（交易日）", labelEn: "Minimum Span (Sessions)", value: srMinLineSpanSessions, setValue: setSrMinLineSpanSessions },
     { labelZh: "内点容差（ATR）", labelEn: "Inlier Tolerance (ATR)", value: srLineInlierToleranceAtr, setValue: setSrLineInlierToleranceAtr },
     { labelZh: "最大斜率（ATR/日）", labelEn: "Maximum Slope (ATR/Session)", value: srMaxAbsSlopeAtrPerSession, setValue: setSrMaxAbsSlopeAtrPerSession },
     { labelZh: "区域半宽（ATR）", labelEn: "Zone Half Width (ATR)", value: srZoneHalfWidthAtr, setValue: setSrZoneHalfWidthAtr },
@@ -1437,26 +1381,14 @@ export default function StrategyForm({
 
   return (
     <form
-      id="strategy-create-form"
+      id={domId("strategy-create-form")}
       onSubmit={submit}
-      style={{
-        margin: 0,
-        padding: "0 0 48px",
-        fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-        color: "#e2e8f0",
-      }}
+      className={surface.surface1}
     >
       <div
-        style={{
-          marginBottom: 16,
-          display: "flex",
-          justifyContent: "space-between",
-          gap: 12,
-          alignItems: "center",
-          flexWrap: "wrap",
-        }}
+        className={surface.surface2}
       >
-        <button
+        <Button variant="secondary"
           type="button"
           onClick={() => {
             if (typeof window !== "undefined" && window.history.length > 1) {
@@ -1465,108 +1397,66 @@ export default function StrategyForm({
               router.push("/strategies");
             }
           }}
-          style={{
-            padding: "10px 14px",
-            borderRadius: 14,
-            border: "1px solid rgba(71, 85, 105, 0.34)",
-            background: "rgba(15, 23, 42, 0.76)",
-            color: "#e2e8f0",
-            fontWeight: 700,
-            cursor: "pointer",
-            fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-          }}
+          className={surface.surface3}
         >
           {isZh ? "返回上一页" : "Back"}
-        </button>
+        </Button>
 
         {isEditMode ? (
-          <button
+          <Button variant="secondary"
             type="button"
             onClick={resetToTemplateDefaults}
             disabled={loading || !selectedTemplate}
-            style={{
-              padding: "10px 14px",
-              borderRadius: 14,
-              border: "1px solid rgba(125, 211, 252, 0.3)",
-              background: "rgba(8, 47, 73, 0.72)",
-              color: "#e0f2fe",
-              fontWeight: 700,
-              cursor: loading || !selectedTemplate ? "not-allowed" : "pointer",
-              fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-              opacity: loading || !selectedTemplate ? 0.56 : 1,
-            }}
+            className={surface.inline1} style={{ cursor: loading || !selectedTemplate ? "not-allowed" : "pointer", opacity: loading || !selectedTemplate ? 0.56 : 1 }}
           >
             {isZh ? "重置参数为默认值" : "Reset Params To Defaults"}
-          </button>
+          </Button>
         ) : null}
 
-        <button
+        <Button variant="primary"
           type="submit"
           disabled={loading}
-          style={{
-            padding: "10px 14px",
-            borderRadius: 14,
-            border: "none",
-            background: "#0891b2",
-            color: "#f8fafc",
-            fontWeight: 700,
-            cursor: loading ? "progress" : "pointer",
-            fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-            opacity: loading ? 0.72 : 1,
-          }}
+          className={surface.inline2} style={{ cursor: loading ? "progress" : "pointer", opacity: loading ? 0.72 : 1 }}
         >
           {loading
             ? (isZh ? "提交中…" : "Submitting...")
             : isEditMode
-              ? (isZh ? "保存参数修改" : "Save Parameter Changes")
+              ? (isZh ? "保存新版本" : "Save New Version")
               : isZh
                 ? "保存策略"
                 : "Save Strategy"}
-        </button>
+        </Button>
       </div>
 
       {catalogError && (
-        <div style={{ color: "#fda4af", marginBottom: 16 }}>{catalogError}</div>
+        <div className={surface.surface4}>{catalogError}</div>
       )}
       {featureSupportError && (
-        <div style={{ color: "#fdba74", marginBottom: 16 }}>
+        <div className={surface.surface4}>
           {featureSupportError}
         </div>
       )}
       {isEditMode ? (
         <div
-          style={{
-            marginBottom: 16,
-            padding: "12px 14px",
-            borderRadius: 16,
-            border: "1px solid rgba(56, 189, 248, 0.22)",
-            background: "rgba(8, 47, 73, 0.32)",
-            color: "#bae6fd",
-            lineHeight: 1.6,
-          }}
+          className={surface.surface5}
         >
           {isZh
-            ? "当前页面用于编辑策略参数。策略名称仍可在详情页的改名区域单独维护，策略类型在这里保持锁定。"
-            : "This page edits persisted strategy parameters. Rename stays on the detail page, and the strategy type remains locked here."}
+            ? "保存会在原策略历史中新增草稿版本，保留原版规则。设为当前版本需要在详情页单独操作。"
+            : "Save creates a draft version in this strategy family and preserves the original rules. Select it as current separately on its detail page."}
         </div>
       ) : null}
 
       <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: isEditMode
+        className={surface.inline3} style={{ gridTemplateColumns: isEditMode
             ? "minmax(0, 1fr)"
-            : "minmax(0, 1.3fr) minmax(320px, 1fr)",
-          gap: 20,
-          alignItems: "start",
-        }}
+            : "minmax(0, 1.3fr) minmax(320px, 1fr)" }}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <section style={cardStyle}>
-            <div style={boxStyle}>
+        <div className={surface.surface6}>
+          <section className={surface.cardStatic}>
+            <div className={surface.boxStatic}>
               <label>{isZh ? "策略名" : "Strategy Name"}</label>
               <input
-                style={inputStyle}
+                className={surface.inputStatic}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 disabled={isEditMode}
@@ -1574,10 +1464,10 @@ export default function StrategyForm({
               />
             </div>
 
-            <div style={boxStyle}>
+            <div className={surface.boxStatic}>
               <label>{isZh ? "策略说明" : "Description"}</label>
               <textarea
-                style={{ ...inputStyle, minHeight: 90, resize: "vertical" }}
+                className={surface.static1}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder={
@@ -1588,8 +1478,8 @@ export default function StrategyForm({
               />
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-              <div style={boxStyle}>
+            <div className={surface.surface7}>
+              <div className={surface.boxStatic}>
                 <label>{isZh ? "策略类型" : "Strategy Type"}</label>
                 <SelectControl
                   value={strategyType}
@@ -1608,20 +1498,21 @@ export default function StrategyForm({
                 />
               </div>
 
-              <div style={boxStyle}>
+              <div className={surface.boxStatic}>
                 <label>{isZh ? "状态" : "Status"}</label>
                 <SelectControl
                   value={status}
+                  disabled={isEditMode}
                   onValueChange={(value) => setStatus(value as StrategyStatus)}
                   options={STATUS_OPTIONS}
                 />
               </div>
             </div>
 
-              <div style={{ ...boxStyle, marginTop: 12 }}>
+              <div className={surface.static2}>
                 <label>{isZh ? "最低 BUY 信号强度（0–100）" : "Minimum BUY Signal Strength (0–100)"}</label>
                 <input
-                  style={inputStyle}
+                  className={surface.inputStatic}
                   type="number"
                   min={0}
                   max={100}
@@ -1629,7 +1520,7 @@ export default function StrategyForm({
                   value={minStrengthScore}
                   onChange={(event) => setMinStrengthScore(Number(event.target.value))}
                 />
-                <small style={{ color: "#94a3b8", lineHeight: 1.5 }}>
+                <small className={surface.surface8}>
                   {isZh
                     ? "低于阈值的 BUY 信号仍会保存用于审计，但不会占用持仓名额。"
                     : "BUY signals below this threshold remain auditable but cannot consume a position slot."}
@@ -1639,9 +1530,9 @@ export default function StrategyForm({
           </section>
 
           {strategyType === "trend" ? (
-            <section style={cardStyle}>
-              <h3 style={{ marginTop: 0 }}>{isZh ? "趋势参数" : "Trend Parameters"}</h3>
-              <div style={{ marginBottom: 14, color: "rgba(148, 163, 184, 0.88)", fontSize: 13, lineHeight: 1.6 }}>
+            <section className={surface.cardStatic}>
+              <h3 className={surface.surface9}>{isZh ? "趋势参数" : "Trend Parameters"}</h3>
+              <div className={surface.surface10}>
                 {isZh ? "当前数据库支持的趋势均线周期:" : "Trend moving-average windows supported by the database:"}
                 {" "}
                 EMA {featureSupport?.trend.ema_windows.join(", ") || (isZh ? "加载中" : "Loading")}
@@ -1649,8 +1540,8 @@ export default function StrategyForm({
                 | SMA {featureSupport?.trend.sma_windows.join(", ") || (isZh ? "加载中" : "Loading")}
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                <div style={boxStyle}>
+              <div className={surface.surface7}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "快线类型" : "Fast Line Type"}</label>
                   <SelectControl
                     value={fastKind}
@@ -1658,7 +1549,7 @@ export default function StrategyForm({
                     options={LINE_KIND_OPTIONS}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "快线周期" : "Fast Window"}</label>
                   <SelectControl
                     value={fastWindow}
@@ -1669,7 +1560,7 @@ export default function StrategyForm({
                     }))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "慢线类型" : "Slow Line Type"}</label>
                   <SelectControl
                     value={slowKind}
@@ -1677,7 +1568,7 @@ export default function StrategyForm({
                     options={LINE_KIND_OPTIONS}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "慢线周期" : "Slow Window"}</label>
                   <SelectControl
                     value={slowWindow}
@@ -1688,57 +1579,57 @@ export default function StrategyForm({
                     }))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "成交量过滤倍数" : "Volume Multiplier"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="0.1"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={volMul}
                     onChange={(e) => setVolMul(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "ATR 止损倍数" : "ATR Stop Loss"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={atrMul}
                     onChange={(e) => setAtrMul(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "固定止损比例" : "Fixed Stop Loss Pct"} (%)</label>
                   <input
                     type="number"
                     min={0.1}
                     max={100}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((trendStopLossPct * 100).toFixed(8))}
                     onChange={(e) => setTrendStopLossPct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "ATR 止盈倍数" : "ATR Take Profit"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={trendTakeProfitAtr}
                     onChange={(e) => setTrendTakeProfitAtr(Number(e.target.value))}
                   />
                 </div>
               </div>
 
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "股票池" : "Universe"}</label>
                   <input
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={symbols}
                     onChange={(e) => setSymbols(e.target.value)}
                     placeholder={
@@ -1748,36 +1639,36 @@ export default function StrategyForm({
                     }
                   />
                 </div>
-                <div style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13, lineHeight: 1.6 }}>
+                <div className={surface.surface11}>
                   {isZh
                     ? "当前默认行为：如果股票池留空，策略会把 universe 解释为全部 active US common stock。"
                     : "Current default behavior: if universe is left empty, the strategy interprets it as all active US common stocks."}
                 </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
-                <div style={boxStyle}>
+              <div className={surface.surface12}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "最大持仓数" : "Max Positions"}</label>
                   <input
                     type="number"
                     min={1}
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={maxPositions}
                     onChange={(e) => setMaxPositions(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "单票仓位比例" : "Position Size Pct"} (%)</label>
                   <input
                     type="number"
                     min={1}
                     max={100}
                     step="0.01"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((positionSizePct * 100).toFixed(8))}
                     onChange={(e) => setPositionSizePct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "调仓频率" : "Rebalance Frequency"}</label>
                   <SelectControl
                     value={rebalance}
@@ -1787,7 +1678,7 @@ export default function StrategyForm({
                 </div>
               </div>
 
-              <div style={boxStyle}>
+              <div className={surface.boxStatic}>
                 <label>{isZh ? "运行时机" : "Run Timing"}</label>
                 <SelectControl
                   value={runAt}
@@ -1797,16 +1688,16 @@ export default function StrategyForm({
               </div>
             </section>
           ) : strategyType === "mean_reversion" ? (
-            <section style={cardStyle}>
-              <h3 style={{ marginTop: 0 }}>{isZh ? "均值回归参数" : "Mean Reversion Parameters"}</h3>
-              <div style={{ marginBottom: 14, color: "rgba(148, 163, 184, 0.88)", fontSize: 13, lineHeight: 1.6 }}>
+            <section className={surface.cardStatic}>
+              <h3 className={surface.surface9}>{isZh ? "均值回归参数" : "Mean Reversion Parameters"}</h3>
+              <div className={surface.surface10}>
                 {isZh
                   ? "止盈止损字段以百分数输入，例如输入 10 表示 10%。当前 z-score 窗口只支持 5 / 10 / 20。"
                   : "Stop-loss and take-profit fields use percentage inputs: enter 10 for 10%. Supported z-score windows are 5 / 10 / 20."}
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                <div style={boxStyle}>
+              <div className={surface.surface7}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "回看窗口" : "Lookback Window"}</label>
                   <SelectControl
                     value={meanReversionLookback}
@@ -1814,72 +1705,72 @@ export default function StrategyForm({
                     options={MEAN_REVERSION_LOOKBACK_OPTIONS.map((window) => ({ value: window, label: window }))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "Z-score 入场阈值" : "Z-score Entry"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="0.1"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={meanReversionZscoreEntry}
                     onChange={(e) => setMeanReversionZscoreEntry(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "Z-score 出场阈值" : "Z-score Exit"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="0.1"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={meanReversionZscoreExit}
                     onChange={(e) => setMeanReversionZscoreExit(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "止损比例" : "Stop Loss Pct"} (%)</label>
                   <input
                     type="number"
                     min={0.1}
                     max={100}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((meanReversionStopLossPct * 100).toFixed(8))}
                     onChange={(e) => setMeanReversionStopLossPct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "止盈比例" : "Take Profit Pct"} (%)</label>
                   <input
                     type="number"
                     min={0.1}
                     max={100}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((meanReversionTakeProfitPct * 100).toFixed(8))}
                     onChange={(e) => setMeanReversionTakeProfitPct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "最大持仓天数" : "Max Holding Days"}</label>
                   <input
                     type="number"
                     min={0}
                     step={1}
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={meanReversionMaxHoldingDays}
                     onChange={(e) => setMeanReversionMaxHoldingDays(Number(e.target.value))}
                   />
-                  <div style={{ color: "rgba(148, 163, 184, 0.82)", fontSize: 12, marginTop: 6 }}>
+                  <div className={surface.surface13}>
                     {isZh ? "填 0 表示禁用这条时间止盈/止损规则。" : "Use 0 to disable the time-based exit rule."}
                   </div>
                 </div>
               </div>
 
-              <div style={boxStyle}>
+              <div className={surface.boxStatic}>
                 <label>{isZh ? "股票池" : "Universe"}</label>
                 <input
-                  style={inputStyle}
+                  className={surface.inputStatic}
                   value={symbols}
                   onChange={(e) => setSymbols(e.target.value)}
                   placeholder={
@@ -1889,36 +1780,36 @@ export default function StrategyForm({
                   }
                 />
               </div>
-              <div style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13, lineHeight: 1.6 }}>
+              <div className={surface.surface11}>
                 {isZh
                   ? "股票池留空时，会在全部 common stock 中扫描均值回归机会。"
                   : "If the universe is empty, the strategy scans for mean-reversion setups across all common stocks."}
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
-                <div style={boxStyle}>
+              <div className={surface.surface12}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "最大持仓数" : "Max Positions"}</label>
                   <input
                     type="number"
                     min={1}
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={maxPositions}
                     onChange={(e) => setMaxPositions(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "单票仓位比例" : "Position Size Pct"} (%)</label>
                   <input
                     type="number"
                     min={1}
                     max={100}
                     step="0.01"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((positionSizePct * 100).toFixed(8))}
                     onChange={(e) => setPositionSizePct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "调仓频率" : "Rebalance Frequency"}</label>
                   <SelectControl
                     value={rebalance}
@@ -1928,7 +1819,7 @@ export default function StrategyForm({
                 </div>
               </div>
 
-              <div style={boxStyle}>
+              <div className={surface.boxStatic}>
                 <label>{isZh ? "运行时机" : "Run Timing"}</label>
                 <SelectControl
                   value={runAt}
@@ -1938,180 +1829,180 @@ export default function StrategyForm({
               </div>
             </section>
           ) : strategyType === "island_reversal" ? (
-            <section style={cardStyle}>
-              <h3 style={{ marginTop: 0 }}>{isZh ? "岛形反转参数" : "Island Reversal Parameters"}</h3>
-              <div style={{ marginBottom: 14, color: "rgba(148, 163, 184, 0.88)", fontSize: 13, lineHeight: 1.6 }}>
+            <section className={surface.cardStatic}>
+              <h3 className={surface.surface9}>{isZh ? "岛形反转参数" : "Island Reversal Parameters"}</h3>
+              <div className={surface.surface10}>
                 {isZh
                   ? "涉及幅度的字段以百分数输入，例如输入 2 表示 2%，15 表示 15%。"
                   : "Percentage thresholds use percent inputs: enter 2 for 2% and 15 for 15%."}
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                <div style={boxStyle}>
+              <div className={surface.surface7}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "下跌回看窗口" : "Downtrend Lookback"}</label>
                   <input
                     type="number"
                     min={1}
                     step="1"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={islandDowntrendLookback}
                     onChange={(e) => setIslandDowntrendLookback(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "最低下跌幅度" : "Min Downtrend Drop"} (%)</label>
                   <input
                     type="number"
                     min={1}
                     max={100}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((islandDowntrendMinDropPct * 100).toFixed(8))}
                     onChange={(e) => setIslandDowntrendMinDropPct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "左侧缺口最小幅度" : "Left Gap Min Pct"} (%)</label>
                   <input
                     type="number"
                     min={0.1}
                     max={100}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((leftGapMinPct * 100).toFixed(8))}
                     onChange={(e) => setLeftGapMinPct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "右侧缺口最小幅度" : "Right Gap Min Pct"} (%)</label>
                   <input
                     type="number"
                     min={0.1}
                     max={100}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((rightGapMinPct * 100).toFixed(8))}
                     onChange={(e) => setRightGapMinPct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "最少岛区 K 线数" : "Min Island Bars"}</label>
                   <input
                     type="number"
                     min={1}
                     step="1"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={minIslandBars}
                     onChange={(e) => setMinIslandBars(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "最多岛区 K 线数" : "Max Island Bars"}</label>
                   <input
                     type="number"
                     min={1}
                     step="1"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={maxIslandBars}
                     onChange={(e) => setMaxIslandBars(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "左侧缩量上限" : "Left Volume Ratio Max"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={leftVolumeRatioMax}
                     onChange={(e) => setLeftVolumeRatioMax(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "右侧放量下限" : "Right Volume Ratio Min"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={rightVolumeRatioMin}
                     onChange={(e) => setRightVolumeRatioMin(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "回踩观察窗口" : "Retest Window"}</label>
                   <input
                     type="number"
                     min={1}
                     step="1"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={retestWindow}
                     onChange={(e) => setRetestWindow(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "回踩缩量上限" : "Retest Volume Ratio Max"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={retestVolumeRatioMax}
                     onChange={(e) => setRetestVolumeRatioMax(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "缺口容差" : "Gap Tolerance Pct"} (%)</label>
                   <input
                     type="number"
                     min={0.1}
                     max={100}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((supportTolerancePct * 100).toFixed(8))}
                     onChange={(e) => setSupportTolerancePct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "ATR 止损倍数" : "ATR Stop Loss"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={islandStopLossAtr}
                     onChange={(e) => setIslandStopLossAtr(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "最大亏损强平比例" : "Max Loss Exit Pct"} (%)</label>
                   <input
                     type="number"
                     min={0.1}
                     max={100}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((islandMaxLossPct * 100).toFixed(8))}
                     onChange={(e) => setIslandMaxLossPct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "ATR 止盈倍数" : "ATR Take Profit"}</label>
                   <input
                     type="number"
                     min={0.1}
                     step="any"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={islandTakeProfitAtr}
                     onChange={(e) => setIslandTakeProfitAtr(Number(e.target.value))}
                   />
                 </div>
               </div>
 
-              <div style={boxStyle}>
+              <div className={surface.boxStatic}>
                 <label>{isZh ? "股票池" : "Universe"}</label>
                 <input
-                  style={inputStyle}
+                  className={surface.inputStatic}
                   value={symbols}
                   onChange={(e) => setSymbols(e.target.value)}
                   placeholder={
@@ -2121,36 +2012,36 @@ export default function StrategyForm({
                   }
                 />
               </div>
-              <div style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13, lineHeight: 1.6 }}>
+              <div className={surface.surface11}>
                 {isZh
                   ? "股票池留空时，会在全部 common stock 中扫描岛形反转形态。"
                   : "If the universe is empty, the strategy scans for island reversal setups across all common stocks."}
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
-                <div style={boxStyle}>
+              <div className={surface.surface12}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "最大持仓数" : "Max Positions"}</label>
                   <input
                     type="number"
                     min={1}
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={maxPositions}
                     onChange={(e) => setMaxPositions(Number(e.target.value))}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "单票仓位比例" : "Position Size Pct"} (%)</label>
                   <input
                     type="number"
                     min={1}
                     max={100}
                     step="0.01"
-                    style={inputStyle}
+                    className={surface.inputStatic}
                     value={Number((positionSizePct * 100).toFixed(8))}
                     onChange={(e) => setPositionSizePct(Number(e.target.value) / 100)}
                   />
                 </div>
-                <div style={boxStyle}>
+                <div className={surface.boxStatic}>
                   <label>{isZh ? "调仓频率" : "Rebalance Frequency"}</label>
                   <SelectControl
                     value={rebalance}
@@ -2160,7 +2051,7 @@ export default function StrategyForm({
                 </div>
               </div>
 
-              <div style={boxStyle}>
+              <div className={surface.boxStatic}>
                 <label>{isZh ? "运行时机" : "Run Timing"}</label>
                 <SelectControl
                   value={runAt}
@@ -2170,66 +2061,66 @@ export default function StrategyForm({
               </div>
             </section>
           ) : strategyType === "double_bottom" ? (
-            <section style={cardStyle}>
-              <h3 style={{ marginTop: 0 }}>{isZh ? "双底形态参数" : "Double Bottom Parameters"}</h3>
-              <div style={{ marginBottom: 14, color: "rgba(148, 163, 184, 0.88)", fontSize: 13, lineHeight: 1.6 }}>
+            <section className={surface.cardStatic}>
+              <h3 className={surface.surface9}>{isZh ? "双底形态参数" : "Double Bottom Parameters"}</h3>
+              <div className={surface.surface10}>
                 {isZh
                   ? "双底依次确认缩量右底、右侧缩量回踩、放量收盘突破颈线，累计目标为 20% / 50% / 100%。右底不得低于左底，强势突破可跳过回踩。所有百分比以百分数输入，例如 3 表示 3%。"
                   : "Stages confirm a low-volume right bottom, right-side pullback, and volume-backed close above the neckline, targeting 20% / 50% / 100%. The right low cannot undercut the left; a strong breakout can skip the pullback. Enter percentages as 3 for 3%."}
               </div>
 
-              <div style={{ display: "grid", gap: 14 }}>
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "趋势背景" : "Downtrend Context"}</div>
-                  <p style={groupedPanelHintStyle}>
+              <div className={surface.surface14}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "趋势背景" : "Downtrend Context"}</div>
+                  <p className={surface.groupedPanelHintStatic}>
                     {isZh
                       ? "定义左底出现前需要有多长、多深、且多平滑的下跌。"
                       : "Defines how long, how deep, and how smooth the pre-bottom decline must be."}
                   </p>
-                  <div style={groupedGridStyle}>
-                    <div style={groupedBoxStyle}>
+                  <div className={surface.groupedGridStatic}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "下跌回看窗口" : "Downtrend Lookback"}</label>
                       <input
                         type="number"
                         min={1}
                         step={1}
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={doubleBottomDowntrendLookback}
                         onChange={(e) => setDoubleBottomDowntrendLookback(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "最低下跌幅度" : "Min Downtrend Drop"} (%)</label>
                       <input
                         type="number"
                         min={1}
                         max={100}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((doubleBottomDowntrendMinDropPct * 100).toFixed(8))}
                         onChange={(e) => setDoubleBottomDowntrendMinDropPct(Number(e.target.value) / 100)}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "上涨天数占比上限" : "Downtrend Max Up-Day Ratio"} (%)</label>
                       <input
                         type="number"
                         min={0.1}
                         max={100}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((doubleBottomDowntrendMaxUpDayRatio * 100).toFixed(8))}
                         onChange={(e) => setDoubleBottomDowntrendMaxUpDayRatio(Number(e.target.value) / 100)}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "下跌最小线性拟合度" : "Downtrend Min R-Squared"} (%)</label>
                       <input
                         type="number"
                         min={0.1}
                         max={100}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((doubleBottomDowntrendMinRSquared * 100).toFixed(8))}
                         onChange={(e) => setDoubleBottomDowntrendMinRSquared(Number(e.target.value) / 100)}
                       />
@@ -2237,101 +2128,101 @@ export default function StrategyForm({
                   </div>
                 </div>
 
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "形态结构" : "Pattern Structure"}</div>
-                  <p style={groupedPanelHintStyle}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "形态结构" : "Pattern Structure"}</div>
+                  <p className={surface.groupedPanelHintStatic}>
                     {isZh
                       ? "控制左右底之间的距离、局部低点确认方式，以及中间反弹结构。"
                       : "Controls bottom spacing, local-minimum confirmation, and the rebound structure between the two lows."}
                   </p>
-                  <div style={groupedGridStyle}>
-                    <div style={groupedBoxStyle}>
+                  <div className={surface.groupedGridStatic}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "双底最小间距" : "Min Bottom Spacing"}</label>
                       <input
                         type="number"
                         min={1}
                         step={1}
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={minBottomSpacing}
                         onChange={(e) => setMinBottomSpacing(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "双底最大间距" : "Max Bottom Spacing"}</label>
                       <input
                         type="number"
                         min={1}
                         step={1}
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={maxBottomSpacing}
                         onChange={(e) => setMaxBottomSpacing(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "左底前置 K 线数" : "Left-Bottom Bars Before"}</label>
                       <input
                         type="number"
                         min={1}
                         step={1}
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={leftBottomBeforeBars}
                         onChange={(e) => setLeftBottomBeforeBars(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "左底后置 K 线数" : "Left-Bottom Bars After"}</label>
                       <input
                         type="number"
                         min={1}
                         step={1}
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={leftBottomAfterBars}
                         onChange={(e) => setLeftBottomAfterBars(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "右底向上容差" : "Right-bottom Upward Tolerance Pct"} (%)</label>
                       <input
                         type="number"
                         min={0.1}
                         max={100}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((bottomTolerancePct * 100).toFixed(8))}
                         onChange={(e) => setBottomTolerancePct(Number(e.target.value) / 100)}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "颈线最小反弹幅度" : "Neckline Min Rebound"} (%)</label>
                       <input
                         type="number"
                         min={0.1}
                         max={100}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((necklineMinReboundPct * 100).toFixed(8))}
                         onChange={(e) => setNecklineMinReboundPct(Number(e.target.value) / 100)}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "左底到颈线高点上涨天数占比下限" : "Left-to-Neckline Up-Day Ratio Min"} (%)</label>
                       <input
                         type="number"
                         min={1}
                         max={100}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((reboundUpDayRatioMin * 100).toFixed(8))}
                         onChange={(e) => setReboundUpDayRatioMin(Number(e.target.value) / 100)}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "底部缩量上限" : "Bottom Volume Max"}</label>
                       <input
                         type="number"
                         min={0.1}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={secondBottomVolumeRatioMax}
                         onChange={(e) => setSecondBottomVolumeRatioMax(Number(e.target.value))}
                       />
@@ -2339,78 +2230,78 @@ export default function StrategyForm({
                   </div>
                 </div>
 
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "突破与回踩" : "Breakout And Retest"}</div>
-                  <p style={groupedPanelHintStyle}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "突破与回踩" : "Breakout And Retest"}</div>
+                  <p className={surface.groupedPanelHintStatic}>
                     {isZh
                       ? "管理右底之后的回踩窗口、缩量要求及放量收盘突破。"
                       : "Controls the post-right-bottom pullback window, shrinking volume, and a volume-confirmed closing breakout."}
                   </p>
-                  <div style={groupedGridStyle}>
-                    <div style={groupedBoxStyle}>
+                  <div className={surface.groupedGridStatic}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "突破放量下限" : "Breakout Volume Min"}</label>
                       <input
                         type="number"
                         min={0.1}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={breakoutVolumeRatioMin}
                         onChange={(e) => setBreakoutVolumeRatioMin(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "右底后最大等待突破 K 线数" : "Max Bars To Break After Right Bottom"}</label>
                       <input
                         type="number"
                         min={1}
                         step={1}
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={maxBreakoutBarsAfterRightBottom}
                         onChange={(e) => setMaxBreakoutBarsAfterRightBottom(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "突破缓冲" : "Breakout Buffer Pct"} (%)</label>
                       <input
                         type="number"
                         min={0.1}
                         max={100}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((breakoutBufferPct * 100).toFixed(8))}
                         onChange={(e) => setBreakoutBufferPct(Number(e.target.value) / 100)}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "回踩观察窗口" : "Retest Window"}</label>
                       <input
                         type="number"
                         min={1}
                         step={1}
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={doubleBottomRetestWindow}
                         onChange={(e) => setDoubleBottomRetestWindow(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "回踩缩量上限" : "Retest Volume Ratio Max"}</label>
                       <input
                         type="number"
                         min={0.1}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={doubleBottomRetestVolumeRatioMax}
                         onChange={(e) => setDoubleBottomRetestVolumeRatioMax(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "颈线支撑容差" : "Support Tolerance Pct"} (%)</label>
                       <input
                         type="number"
                         min={0.1}
                         max={100}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((doubleBottomSupportTolerancePct * 100).toFixed(8))}
                         onChange={(e) => setDoubleBottomSupportTolerancePct(Number(e.target.value) / 100)}
                       />
@@ -2418,77 +2309,77 @@ export default function StrategyForm({
                   </div>
                 </div>
 
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "风险与执行" : "Risk And Execution"}</div>
-                  <label style={groupedBoxStyle}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "风险与执行" : "Risk And Execution"}</div>
+                  <label className={surface.groupedBoxStatic}>
                     <span><input type="checkbox" checked={srMarketFilterEnabled} onChange={(event) => setSrMarketFilterEnabled(event.target.checked)} /> {isZh ? "启用大盘 200 日均线过滤" : "Enable Market SMA200 Filter"}</span>
                     {isZh ? "过滤基准代码" : "Filter Benchmark Symbol"}
-                    <input aria-label={isZh ? "过滤基准代码" : "Filter Benchmark Symbol"} style={inputStyle} value={srMarketFilterSymbol} onChange={(event) => setSrMarketFilterSymbol(event.target.value)} />
+                    <input aria-label={isZh ? "过滤基准代码" : "Filter Benchmark Symbol"} className={surface.inputStatic} value={srMarketFilterSymbol} onChange={(event) => setSrMarketFilterSymbol(event.target.value)} />
                   </label>
-                  <p style={groupedPanelHintStyle}>{isZh ? "市场过滤默认关闭。开启后缺少当日基准数据会拒绝新增仓位。风险预算是按止损参考价估算，不能限制跳空损失。" : "Market filtering defaults off. Missing benchmark data blocks new entries when enabled. Planned stop risk does not cap gap losses."}</p>
-                  <p style={groupedPanelHintStyle}>
+                  <p className={surface.groupedPanelHintStatic}>{isZh ? "市场过滤默认关闭。开启后缺少当日基准数据会拒绝新增仓位。风险预算是按止损参考价估算，不能限制跳空损失。" : "Market filtering defaults off. Missing benchmark data blocks new entries when enabled. Planned stop risk does not cap gap losses."}</p>
+                  <p className={surface.groupedPanelHintStatic}>
                     {isZh
                       ? "统一管理仓位规模、止损止盈，以及运行频率。"
                       : "Groups position sizing, exit thresholds, and execution cadence in one place."}
                   </p>
-                  <div style={groupedCompactGridStyle}>
-                    <div style={groupedBoxStyle}>
+                  <div className={surface.groupedCompactGridStatic}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "最大持仓数" : "Max Positions"}</label>
                       <input
                         type="number"
                         min={1}
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={maxPositions}
                         onChange={(e) => setMaxPositions(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "单票仓位比例" : "Position Size Pct"} (%)</label>
                       <input
                         type="number"
                         min={1}
                         max={100}
                         step="0.01"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((positionSizePct * 100).toFixed(8))}
                         onChange={(e) => setPositionSizePct(Number(e.target.value) / 100)}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "ATR 止损倍数" : "ATR Stop Loss"}</label>
                       <input
                         type="number"
                         min={0.1}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={doubleBottomStopLossAtr}
                         onChange={(e) => setDoubleBottomStopLossAtr(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "最大亏损强平比例" : "Max Loss Exit Pct"} (%)</label>
                       <input
                         type="number"
                         min={0.1}
                         max={100}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={Number((doubleBottomMaxLossPct * 100).toFixed(8))}
                         onChange={(e) => setDoubleBottomMaxLossPct(Number(e.target.value) / 100)}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "ATR 止盈倍数" : "ATR Take Profit"}</label>
                       <input
                         type="number"
                         min={0.1}
                         step="any"
-                        style={inputStyle}
+                        className={surface.inputStatic}
                         value={doubleBottomTakeProfitAtr}
                         onChange={(e) => setDoubleBottomTakeProfitAtr(Number(e.target.value))}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "调仓频率" : "Rebalance Frequency"}</label>
                       <SelectControl
                         value={rebalance}
@@ -2496,7 +2387,7 @@ export default function StrategyForm({
                         options={REBALANCE_OPTIONS}
                       />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "运行时机" : "Run Timing"}</label>
                       <SelectControl
                         value={runAt}
@@ -2507,17 +2398,17 @@ export default function StrategyForm({
                   </div>
                 </div>
 
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "股票池" : "Universe"}</div>
-                  <p style={groupedPanelHintStyle}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "股票池" : "Universe"}</div>
+                  <p className={surface.groupedPanelHintStatic}>
                     {isZh
                       ? "限制双底扫描范围；留空时默认遍历全部 common stock。"
                       : "Narrows the scan universe for double-bottom setups; leave it empty to scan all common stocks."}
                   </p>
-                  <div style={groupedBoxStyle}>
+                  <div className={surface.groupedBoxStatic}>
                     <label>{isZh ? "股票池" : "Universe"}</label>
                     <input
-                      style={inputStyle}
+                      className={surface.inputStatic}
                       value={symbols}
                       onChange={(e) => setSymbols(e.target.value)}
                       placeholder={
@@ -2531,30 +2422,30 @@ export default function StrategyForm({
               </div>
             </section>
           ) : strategyType === "support_resistance" ? (
-            <section style={cardStyle}>
-              <h3 style={{ marginTop: 0 }}>{isZh ? "支撑 / 压力区域参数" : "Support / Resistance Zone Parameters"}</h3>
-              <p style={{ marginTop: 0, color: "rgba(148, 163, 184, 0.88)", lineHeight: 1.6 }}>
+            <section className={surface.cardStatic}>
+              <h3 className={surface.surface9}>{isZh ? "支撑 / 压力区域参数" : "Support / Resistance Zone Parameters"}</h3>
+              <p className={surface.surface15}>
                 {isZh
                   ? "区域由已确认 Pivot 与 ATR 聚类生成；T 日仅使用 T-1 收盘后冻结的区域。日线信号在收盘产生，并在下一有效交易日开盘成交。"
                   : "Zones use confirmed Pivots and ATR clustering. Session T only sees zones frozen after T-1; close signals fill at the next valid session open."}
               </p>
-              <div style={{ display: "grid", gap: 14 }}>
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "固定市场状态规则" : "Fixed Market-Regime Policy"}</div>
-                  <p style={groupedPanelHintStyle}>
+              <div className={surface.surface14}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "固定市场状态规则" : "Fixed Market-Regime Policy"}</div>
+                  <p className={surface.groupedPanelHintStatic}>
                     {isZh
                       ? "区域确认后永久冻结，收盘破坏或区域冲突结束整个阶段。上行与震荡允许支撑反弹，下行/过渡暂停买入；平仓后可在同一区域再次合规入场。阶段结束不强制清仓，已有持仓继续原退出规则。"
                       : "Confirmed zones are immutable; a close break or zone conflict ends the whole phase. Uptrend/range allow support bounces; downtrend/transition pause entries. Qualifying re-entry in the same zone is allowed after exit. Phase end does not force liquidation; existing exit rules continue."}
                   </p>
                 </div>
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "入场模式" : "Entry Modes"}</div>
-                  <p style={groupedPanelHintStyle}>{isZh ? "至少开启反弹或回踩；直接突破开关只控制审计记录。" : "Enable bounce or retest. The direct-breakout switch only controls audit candidates."}</p>
-                  <div style={groupedCompactGridStyle}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "入场模式" : "Entry Modes"}</div>
+                  <p className={surface.groupedPanelHintStatic}>{isZh ? "至少开启反弹或回踩；直接突破开关只控制审计记录。" : "Enable bounce or retest. The direct-breakout switch only controls audit candidates."}</p>
+                  <div className={surface.groupedCompactGridStatic}>
                     {[
                       { label: isZh ? "支撑反弹" : "Support Bounce", value: supportBounceEnabled, setValue: setSupportBounceEnabled },
                     ].map((item) => (
-                      <label key={item.label} style={{ ...groupedBoxStyle, flexDirection: "row", alignItems: "center" }}>
+                      <label key={item.label} className={surface.static3}>
                         <input type="checkbox" checked={item.value} onChange={(event) => item.setValue(event.target.checked)} />
                         {item.label}
                       </label>
@@ -2562,78 +2453,73 @@ export default function StrategyForm({
                   </div>
                 </div>
 
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "区域检测" : "Zone Detection"}</div>
-                  <div style={groupedGridStyle}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "区域检测" : "Zone Detection"}</div>
+                  <div className={surface.groupedGridStatic}>
                     {srDetectionFields.map((field) => (
-                      <div key={field.labelEn} style={groupedBoxStyle}>
+                      <div key={field.labelEn} className={surface.groupedBoxStatic}>
                         <label>{isZh ? field.labelZh : field.labelEn}</label>
-                        <input type="number" min={field.min ?? 0} step={field.step ?? "any"} style={inputStyle} value={field.value} onChange={(event) => field.setValue(Number(event.target.value))} />
+                        <input type="number" min={field.min ?? 0} step={field.step ?? "any"} className={surface.inputStatic} value={field.value} onChange={(event) => field.setValue(Number(event.target.value))} />
                       </div>
                     ))}
                   </div>
                 </div>
 
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "确认与向前评分" : "Confirmation And Forward Scoring"}</div>
-                  <p style={groupedPanelHintStyle}>{isZh ? "Signal strength 决定同日候选排序；Beta 后验仅作为形态审计证据，每个标的/模式只追踪一个不重叠事件，使用当前日期以前已结束的结果，超时计入非成功。" : "Signal strength ranks same-day candidates. The Beta posterior is audit evidence only and tracks one non-overlapping episode per instrument/mode, using prior resolved outcomes and counting timeouts as non-success."}</p>
-                  <div style={groupedGridStyle}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "确认与向前评分" : "Confirmation And Forward Scoring"}</div>
+                  <p className={surface.groupedPanelHintStatic}>{isZh ? "Signal strength 决定同日候选排序；Beta 后验仅作为形态审计证据，每个标的/模式只追踪一个不重叠事件，使用当前日期以前已结束的结果，超时计入非成功。" : "Signal strength ranks same-day candidates. The Beta posterior is audit evidence only and tracks one non-overlapping episode per instrument/mode, using prior resolved outcomes and counting timeouts as non-success."}</p>
+                  <div className={surface.groupedGridStatic}>
                     {srSignalFields.map((field) => (
-                      <div key={field.labelEn} style={groupedBoxStyle}>
+                      <div key={field.labelEn} className={surface.groupedBoxStatic}>
                         <label>{isZh ? field.labelZh : field.labelEn}</label>
-                        <input type="number" min={0} step="any" style={inputStyle} value={field.value} onChange={(event) => field.setValue(Number(event.target.value))} />
+                        <input type="number" min={0} step="any" className={surface.inputStatic} value={field.value} onChange={(event) => field.setValue(Number(event.target.value))} />
                       </div>
                     ))}
                   </div>
                 </div>
 
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "风险与执行" : "Risk And Execution"}</div>
-                  <label style={groupedBoxStyle}>
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "风险与执行" : "Risk And Execution"}</div>
+                  <label className={surface.groupedBoxStatic}>
                     <span><input type="checkbox" checked={srMarketFilterEnabled} onChange={(event) => setSrMarketFilterEnabled(event.target.checked)} /> {isZh ? "启用大盘 200 日均线过滤" : "Enable Market SMA200 Filter"}</span>
                     {isZh ? "过滤基准代码" : "Filter Benchmark Symbol"}
-                    <input aria-label={isZh ? "过滤基准代码" : "Filter Benchmark Symbol"} style={inputStyle} value={srMarketFilterSymbol} onChange={(event) => setSrMarketFilterSymbol(event.target.value)} />
+                    <input aria-label={isZh ? "过滤基准代码" : "Filter Benchmark Symbol"} className={surface.inputStatic} value={srMarketFilterSymbol} onChange={(event) => setSrMarketFilterSymbol(event.target.value)} />
                   </label>
-                  <p style={groupedPanelHintStyle}>{isZh ? "市场过滤默认关闭。开启后缺少当日基准数据会拒绝新增仓位。风险预算是按止损参考价估算，不能限制跳空损失。" : "Market filtering defaults off. Missing benchmark data blocks new entries when enabled. Planned stop risk does not cap gap losses."}</p>
-                  <div style={groupedGridStyle}>
+                  <p className={surface.groupedPanelHintStatic}>{isZh ? "市场过滤默认关闭。开启后缺少当日基准数据会拒绝新增仓位。风险预算是按止损参考价估算，不能限制跳空损失。" : "Market filtering defaults off. Missing benchmark data blocks new entries when enabled. Planned stop risk does not cap gap losses."}</p>
+                  <div className={surface.groupedGridStatic}>
                     {srRiskFields.map((field) => (
-                      <div key={field.labelEn} style={groupedBoxStyle}>
+                      <div key={field.labelEn} className={surface.groupedBoxStatic}>
                         <label>{isZh ? field.labelZh : field.labelEn}{field.percent ? " (%)" : ""}</label>
-                        <input type="number" min={0} max={field.percent ? 100 : undefined} step="any" style={inputStyle} value={field.percent ? Number((field.value * 100).toFixed(8)) : field.value} onChange={(event) => field.setValue(Number(event.target.value) / (field.percent ? 100 : 1))} />
+                        <input type="number" min={0} max={field.percent ? 100 : undefined} step="any" className={surface.inputStatic} value={field.percent ? Number((field.value * 100).toFixed(8)) : field.value} onChange={(event) => field.setValue(Number(event.target.value) / (field.percent ? 100 : 1))} />
                       </div>
                     ))}
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "调仓频率" : "Rebalance"}</label>
                       <SelectControl value={rebalance} onValueChange={setRebalance} options={[{ value: "daily", label: "daily" }]} />
                     </div>
-                    <div style={groupedBoxStyle}>
+                    <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "运行时机" : "Run Timing"}</label>
                       <SelectControl value={runAt} onValueChange={setRunAt} options={[{ value: "close", label: "close" }]} />
                     </div>
                   </div>
                 </div>
 
-                <div style={groupedPanelStyle}>
-                  <div style={groupedPanelTitleStyle}>{isZh ? "股票池" : "Universe"}</div>
-                  <input style={inputStyle} value={symbols} onChange={(event) => setSymbols(event.target.value)} placeholder={isZh ? "留空使用全部 common stock，或输入 AAPL,MSFT" : "Leave empty for all common stocks, or enter AAPL,MSFT"} />
+                <div className={surface.groupedPanelStatic}>
+                  <div className={surface.groupedPanelTitleStatic}>{isZh ? "股票池" : "Universe"}</div>
+                  <input className={surface.inputStatic} value={symbols} onChange={(event) => setSymbols(event.target.value)} placeholder={isZh ? "留空使用全部 common stock，或输入 AAPL,MSFT" : "Leave empty for all common stocks, or enter AAPL,MSFT"} />
                 </div>
               </div>
             </section>
           ) : (
-            <section style={cardStyle}>
-              <h3 style={{ marginTop: 0 }}>{isZh ? "高级 JSON 配置" : "Advanced JSON Config"}</h3>
-              <p style={{ marginTop: 0, color: "rgba(148, 163, 184, 0.88)", lineHeight: 1.6 }}>
+            <section className={surface.cardStatic}>
+              <h3 className={surface.surface9}>{isZh ? "高级 JSON 配置" : "Advanced JSON Config"}</h3>
+              <p className={surface.surface15}>
                 {isZh
                   ? "编辑 JSON 参数后，请校验配置；数据完整性与交易权限仍由执行入口检查。"
                   : "Validate the edited JSON parameters; execution still checks data completeness and trading permissions."}
               </p>
               <textarea
-                style={{
-                  ...inputStyle,
-                  minHeight: 320,
-                  resize: "vertical",
-                  fontFamily: "SFMono-Regular, Consolas, monospace",
-                }}
+                className={surface.static4}
                 value={rawJson}
                 onChange={(e) => setRawJson(e.target.value)}
               />
@@ -2645,57 +2531,35 @@ export default function StrategyForm({
               onChange={(params) => setRawJson(JSON.stringify(params, null, 2))} />
           )}
 
-          <button
+          <Button variant="primary"
             type="submit"
             disabled={loading}
-            style={{
-              padding: "12px 18px",
-              borderRadius: 12,
-              border: 0,
-              background: "#0f766e",
-              color: "#fff",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
+            className={surface.surface16}
           >
             {loading ? (isZh ? "提交中…" : "Submitting...") : isZh ? "保存策略" : "Save Strategy"}
-          </button>
+          </Button>
         </div>
 
         {!isEditMode || err || resp ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className={surface.surface6}>
             {!isEditMode ? (
-              <section style={cardStyle}>
-                <h3 style={{ marginTop: 0 }}>{isZh ? "提交预览" : "Submit Preview"}</h3>
+              <section className={surface.cardStatic}>
+                <h3 className={surface.surface9}>{isZh ? "提交预览" : "Submit Preview"}</h3>
                 <pre
-                  style={{
-                    margin: 0,
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                    fontSize: 13,
-                    lineHeight: 1.6,
-                    color: "#cbd5e1",
-                  }}
+                  className={surface.surface17}
                 >
                   {JSON.stringify(previewPayload, null, 2)}
                 </pre>
               </section>
             ) : null}
 
-            {err && <div style={{ color: "#fda4af" }}>{err}</div>}
+            {err && <div className={surface.surface18}>{err}</div>}
 
             {resp && (
-              <section style={cardStyle}>
-                <h3 style={{ marginTop: 0 }}>{isZh ? "后端响应" : "Backend Response"}</h3>
+              <section className={surface.cardStatic}>
+                <h3 className={surface.surface9}>{isZh ? "后端响应" : "Backend Response"}</h3>
                 <pre
-                  style={{
-                    margin: 0,
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                    fontSize: 13,
-                    lineHeight: 1.6,
-                    color: "#cbd5e1",
-                  }}
+                  className={surface.surface17}
                 >
                   {JSON.stringify(resp, null, 2)}
                 </pre>

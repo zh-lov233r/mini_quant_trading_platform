@@ -94,7 +94,23 @@ def json_signature(payload: Dict[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
+def strategy_execution_issue(strategy: Any) -> str | None:
+    if strategy.algorithm_revision is None:
+        return "algorithm_revision_unknown"
+    descriptor = _NATIVE_DESCRIPTOR_BY_TYPE.get(strategy.strategy_type)
+    if descriptor is None or descriptor["algorithm_revision"] != strategy.algorithm_revision:
+        return "algorithm_revision_unavailable"
+    return None
+
+
+def require_strategy_algorithm(strategy: Any) -> None:
+    issue = strategy_execution_issue(strategy)
+    if issue:
+        raise ValueError(issue)
+
+
 def build_runtime_payload(strategy: Any, *, params_override: Dict[str, Any] | None = None) -> RuntimeStrategy:
+    require_strategy_algorithm(strategy)
     params = strategy.params if params_override is None else params_override
     normalized_params = normalize_strategy_params(
         strategy.strategy_type,

@@ -1,0 +1,10 @@
+import {researchBrowser} from './research-browser';
+import type {EngineeringSpec, EngineeringRun, RuntimeArtifact, EngineeringPreparation} from '@/types/research-engineering';
+const base = (topicId:string) => `/api/research/topics/${encodeURIComponent(topicId)}/engineering`;
+const post = (key:string, body?:unknown):RequestInit => ({method:'POST',headers:{'Idempotency-Key':key},...(body === undefined ? {} : {body:JSON.stringify(body)})});
+export const listEngineeringRuns = (topicId:string) => researchBrowser<{items:EngineeringRun[];preparation:EngineeringPreparation}>(base(topicId),{method:'GET'});
+export const saveEngineeringSpec = (topicId:string,spec:EngineeringSpec,key:string) => researchBrowser<EngineeringRun>(base(topicId),post(key,spec));
+export const approveEngineeringRun = (topicId:string,runId:string,key:string) => researchBrowser<EngineeringRun>(`${base(topicId)}/${encodeURIComponent(runId)}/approve`,post(key));
+export const controlEngineeringRun = (topicId:string,runId:string,action:'cancel'|'retry',key:string) => researchBrowser<EngineeringRun>(`${base(topicId)}/${encodeURIComponent(runId)}/control`,post(key,{action}));
+export const getRuntimeArtifact = (artifactId:string) => researchBrowser<RuntimeArtifact>(`/api/research/runtime-artifacts/${encodeURIComponent(artifactId)}`,{method:'GET'});
+export const getEngineeringEvidence = (topicId:string,runId:string,kind:'diff'|'build_log',offset:number) => researchBrowser<{kind:'diff'|'build_log';text:string;offset:number;next_offset:number|null;total_chars:number}>(`${base(topicId)}/${encodeURIComponent(runId)}/evidence?${new URLSearchParams({kind,offset:String(offset),limit:'20000'})}`);

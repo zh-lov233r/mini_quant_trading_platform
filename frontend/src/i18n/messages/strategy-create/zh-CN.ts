@@ -5,7 +5,7 @@ export const strategyCreateZhCN = {
     back: "返回策略库",
   },
   clone: {
-    pageTitle: "基于已有策略新建",
+    pageTitle: "复制为独立策略",
     pageSubtitle: "复制现有配置，在不影响原策略和历史记录的前提下创建独立 Draft。",
     title: "正在创建独立策略",
     sourceSummary: "来源：{name} · v{version} · {type}",
@@ -223,8 +223,7 @@ export const strategyCreateZhCN = {
     pivotLeftBars: { label: "Pivot 左侧 K 线", hint: "确认 Pivot 时检查的左侧历史长度。" },
     pivotRightBars: { label: "Pivot 右侧确认 K 线", hint: "必须等待这些未来已完成 K 线后才确认 Pivot。" },
     detectionWindow: { label: "区域检测窗口", hint: "新区域仅使用同时位于检测窗口和当前股票阶段内的已确认 Pivot。" },
-    minLinePivots: { label: "最少拟合 Pivot", hint: "至少需要两个已确认 Pivot 才会拟合倾斜区域。" },
-    minLineSpanSessions: { label: "最小拟合跨度", hint: "拟合使用的 Pivot 对至少需要跨越这些交易日。" },
+    minLinePivots: { label: "最少拟合枢轴点数", hint: "默认取两个。来自不同交易日的两个已确认高点或两个已确认低点可拟合候选线。" },
     lineInlierToleranceAtr: { label: "内点容差（ATR）", hint: "确认候选区域时用于筛选成员；区域确认后不再拟合。" },
     maxAbsSlopeAtrPerSession: { label: "最大斜率", hint: "过滤每交易日变化超过指定 ATR 比例的异常直线。" },
     zoneHalfWidthAtr: { label: "区域半宽（ATR）", hint: "控制支撑/压力区域的价格宽度。" },

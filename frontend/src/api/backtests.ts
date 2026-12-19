@@ -9,6 +9,7 @@ import type {
   BacktestRunOut,
   BacktestSignalOut,
   BacktestSummaryOut,
+  BacktestEventRiskPage,
   BacktestTransactionOut,
   BacktestWorkerStatus,
   BacktestTaskPage,
@@ -16,6 +17,10 @@ import type {
   BacktestTaskStage,
   SupportResistanceBacktestOut,
 } from "@/types/backtest";
+
+export function getBacktestEventRisk(runId: string, offset = 0): Promise<BacktestEventRiskPage> {
+  return http<BacktestEventRiskPage>(`/api/backtests/${encodeURIComponent(runId)}/event-risk?limit=20&offset=${offset}`, {method: 'GET'});
+}
 
 export function createBacktest(payload: BacktestCreate): Promise<BacktestRunOut> {
   return http<BacktestRunOut>("/api/backtests", {
@@ -72,9 +77,9 @@ export function listBacktests(strategyId?: string): Promise<BacktestRunOut[]> {
   });
 }
 
-export function getBacktestWorkerStatus(): Promise<BacktestWorkerStatus> {
+export function getBacktestWorkerStatus(signal?: AbortSignal): Promise<BacktestWorkerStatus> {
   return http<BacktestWorkerStatus>("/api/backtests/worker-status", {
-    method: "GET",
+    method: "GET", signal,
   });
 }
 
@@ -89,13 +94,13 @@ export function listBacktestTasks(filters: {
   stage?: BacktestTaskStage | "active";
   limit?: number;
   offset?: number;
-} = {}): Promise<BacktestTaskPage> {
+} = {}, signal?: AbortSignal): Promise<BacktestTaskPage> {
   const query = new URLSearchParams();
   if (filters.source) query.set("source", filters.source);
   if (filters.stage) query.set("stage", filters.stage);
   query.set("limit", String(filters.limit ?? 25));
   query.set("offset", String(filters.offset ?? 0));
-  return http<BacktestTaskPage>(`/api/backtests/tasks?${query.toString()}`, { method: "GET" });
+  return http<BacktestTaskPage>(`/api/backtests/tasks?${query.toString()}`, { method: "GET", signal });
 }
 
 export function getBacktest(runId: string): Promise<BacktestDetailOut> {

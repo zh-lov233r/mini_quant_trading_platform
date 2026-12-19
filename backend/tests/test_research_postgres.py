@@ -1,3 +1,4 @@
+from backend.tests.research_fixtures import create_project
 """Concurrency tests opt in only to the named, isolated local research database."""
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -33,8 +34,10 @@ class ResearchPostgresTests(unittest.TestCase):
         self.basket=StockBasket(name=self.suffix,symbols=['AAPL'],status='active')
         params=next(x['defaults'] for x in build_strategy_catalog() if x['strategy_type']=='mean_reversion')
         self.strategy=Strategy(strategy_key=self.suffix,name='Postgres contract',strategy_type='mean_reversion',params=deepcopy(params),status='draft',version=1)
+        self.strategy.algorithm_revision=next(x['algorithm_revision'] for x in build_strategy_catalog() if x['strategy_type']=='mean_reversion')
         self.db.add_all([self.basket,self.strategy]);self.db.commit()
-        self.topic=s.create_topic(self.db,TopicCreate(question='Concurrent research contract'),self.suffix);self.db.commit()
+        self.project_id = create_project(self.db)
+        self.topic=s.create_topic(self.db,TopicCreate(project_id=self.project_id, research_kind='new_strategy',question='Concurrent research contract'),self.suffix);self.db.commit()
         self.payload=PlanDraft.model_validate(plan_payload(self.basket.id,self.strategy.id))
         self.plan=s.save_plan(self.db,self.topic['id'],self.payload,self.suffix)['plan_id'];self.db.commit()
     def tearDown(self):self.db.close()
@@ -49,9 +52,9 @@ class ResearchPostgresTests(unittest.TestCase):
         return self.db.scalar(select(ResearchStep).where(ResearchStep.plan_id==self.plan))
     def test_same_key_concurrent_create_and_conflicting_payload(self):
         key=self.suffix+'parallel'
-        results=self.parallel(lambda db,i:s.create_topic(db,TopicCreate(question='one'),key))
+        results=self.parallel(lambda db,i:s.create_topic(db,TopicCreate(project_id=self.project_id, research_kind='new_strategy',question='one'),key))
         self.assertEqual(len({r['id'] for r in results}),1)
-        with self.assertRaises(s.ResearchError):s.create_topic(self.db,TopicCreate(question='two'),key)
+        with self.assertRaises(s.ResearchError):s.create_topic(self.db,TopicCreate(project_id=self.project_id, research_kind='new_strategy',question='two'),key)
     def test_concurrent_approval_and_immutable_database_snapshot(self):
         results=self.parallel(lambda db,i:s.approve_plan(db,self.topic['id'],self.plan,'approve-same'))
         self.assertTrue(all(isinstance(r,dict) for r in results),results)

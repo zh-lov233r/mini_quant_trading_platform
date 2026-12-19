@@ -1,0 +1,35 @@
+import {useEffect,useState} from 'react';
+import {getResearchStudy} from '@/api/research-topics';
+import {Button} from '@/components/workspace/Button';
+import SignalEventDetails from './SignalEventDetails';
+import Link from '@/components/workspace/WorkspaceLink';
+import type {ResearchStudy} from '@/types/research-topics';
+import {useI18n} from '@/i18n/provider';
+import {metricName,metricValue} from '@/utils/researchWorkspace';
+import {researchStatus} from '@/i18n/messages/research';
+import styles from '@/styles/Research.module.css';
+function StudyReportBody({study,topicId}:{study:ResearchStudy;topicId:string}){
+ const {locale}=useI18n(),zh=locale==='zh-CN';
+ const number=(value:number|null)=>value===null?'—':value.toLocaleString(locale,{maximumSignificantDigits:4});
+ return <section className={styles.stack}>{study.error&&<p role='alert'>{study.error}</p>}{study.kind==='strategy_comparison'&&study.result&&<><p>{zh?'共同样本内':'Shared in-sample'}: {study.result.conditions.in_sample.startDate} — {study.result.conditions.in_sample.endDate}</p><p>{zh?'共同样本外':'Shared out-of-sample'}: {study.result.conditions.out_of_sample.startDate} — {study.result.conditions.out_of_sample.endDate}</p><p>{zh?'初始资金':'Initial capital'} {number(study.result.conditions.initial_cash)} · {study.result.conditions.benchmark_symbol}</p>{study.result.members.map(member=><article className={styles.evidence} key={member.member.key}><strong>{member.member.name} · {member.member.version===null?(zh?'类型配置':'Type configuration'):`v${member.member.version}`}</strong><p>{member.member.strategy_type} · {member.member.algorithm_revision}{member.member.key===study.result?.reference_key&&` · ${zh?'比较基准':'Reference'}`}</p>{member.samples.map(sample=><div key={`${sample.sample_kind}-${sample.cost_scenario}`}><h4>{sample.sample_kind==='in_sample'?(zh?'样本内':'In sample'):(zh?'样本外':'Out of sample')} · {sample.cost_scenario} · {researchStatus(sample.status,locale)}</h4><p>{sample.start_date} — {sample.end_date}</p>{sample.error&&<p role='alert'>{sample.error}</p>}<div className={styles.tableScroll}><table className={styles.table}><thead><tr><th>{zh?'指标':'Metric'}</th><th>{zh?'结果':'Result'}</th><th>{zh?'相对基准变化':'Change vs reference'}</th></tr></thead><tbody>{Object.entries(sample.metrics).map(([metric,value])=><tr key={metric}><th>{metricName(metric,locale)}</th><td>{metricValue(metric,value,locale)}</td><td>{metricValue(metric,sample.delta[metric]??null,locale)}</td></tr>)}</tbody></table></div>{sample.run_id&&<Link href={`/backtests/${sample.run_id}`}>{zh?'查看回测':'View backtest'}</Link>}</div>)}</article>)}<details><summary>{zh?'数据指纹':'Dataset fingerprint'}</summary><code>{study.result.data_fingerprint}</code></details></>}
+ {study.kind==='signal_effectiveness'&&study.result&&<><p>{study.result.summary.phase==='confirmation'?(zh?'封存确认样本':'Sealed confirmation sample'):(zh?'探索样本':'Exploratory sample')} · {study.result.summary.window.startDate} — {study.result.summary.window.endDate}</p><p>{zh?'方向调整后的同期基准超额价格收益；置信区间为点态 95%，显著性使用 Holm 多重检验校正。统计不代表可交易收益。':'Direction-adjusted excess price returns versus the concurrent benchmark. Intervals are pointwise 95%; significance uses Holm correction. These statistics are not tradable returns.'}</p><h4>{zh?'去重后的推断统计':'Inference on deduplicated events'}</h4><div className={styles.tableScroll}><table className={styles.table}><thead><tr>{(zh?['定义 / 方向','周期','去重事件数','均值','95% 区间','p / 校正 p','推断']:['Definition / direction','Horizon','Deduplicated events','Mean','95% interval','p / adjusted p','Inference']).map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{study.result.summary.statistics.hypotheses.map(row=><tr key={row.key}><th>{row.definition_key} / {row.direction==='bullish'?(zh?'看涨':'Bullish'):(zh?'看跌':'Bearish')}</th><td>{row.horizon}{row.primary?' *':''}</td><td>{row.count}</td><td>{metricValue('total_return',row.mean,locale)}</td><td>{metricValue('total_return',row.lower95,locale)} / {metricValue('total_return',row.upper95,locale)}</td><td>{number(row.p_value)} / {number(row.adjusted_p_value)}</td><td>{row.inference_status==='insufficient'?(zh?'证据不足':'Insufficient evidence'):row.rejected?(zh?'校正后显著':'Significant after correction'):(zh?'未显著':'Not significant')}{row.reasons.length>0&&<p>{row.reasons.join(' · ')}</p>}</td></tr>)}</tbody></table></div><p>{zh?'* 主周期；未显著或证据不足也是有效结论。':'* Primary horizon; no significance or insufficient evidence are valid conclusions.'}</p><details><summary>{zh?'样本筛选与执行用量':'Sample funnel and execution usage'}</summary><dl className={styles.metrics}>{Object.entries({...study.result.summary.funnel,...study.result.summary.usage}).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{number(value)}</dd></div>)}</dl></details><SignalEventDetails topicId={topicId} stepId={study.step_id}/><details><summary>{zh?'数据与算法身份':'Dataset and algorithm identities'}</summary><pre className={styles.pre}>{JSON.stringify({dataset_sha256:study.result.summary.dataset_sha256,definitions:study.result.summary.definitions},null,2)}</pre></details></>}
+ {!study.result&&<p>{zh?'结果将在完成并保存后显示。':'Results appear after execution finishes and saves its evidence.'}</p>}</section>;
+}
+
+function StudyReport({study,topicId,initialOpen,ordinal}:{study:ResearchStudy;topicId:string;initialOpen:boolean;ordinal:number}){
+ const {locale}=useI18n(),zh=locale==='zh-CN';
+ const [open,setOpen]=useState(initialOpen),[report,setReport]=useState<ResearchStudy|null>(study.result?study:null),[error,setError]=useState(''),[loading,setLoading]=useState(false);
+ useEffect(()=>{
+  if(!open||report||error||study.available===false)return;
+  const controller=new AbortController();let disposed=false;setLoading(true);
+  void getResearchStudy(topicId,study.step_id,controller.signal).then(value=>{if(!disposed)setReport(value);}).catch(reason=>{if(!disposed)setError(reason instanceof Error?reason.message:String(reason));}).finally(()=>{if(!disposed)setLoading(false);});
+  return()=>{disposed=true;controller.abort();};
+ },[open,report,error,topicId,study.step_id,study.available]);
+ return <details open={open} id={`study-${study.step_id}`} onToggle={event=>setOpen(event.currentTarget.open)}><summary>{ordinal}. {study.kind==='strategy_comparison'?(zh?'策略比较':'Strategy comparison'):(zh?'信号有效性':'Signal effectiveness')} · {researchStatus(study.status,locale)}</summary>
+  {open&&<>{loading&&<p role='status'>{zh?'正在读取研究报告…':'Loading study report…'}</p>}{error&&<div><p role='alert' className={styles.error}>{error}</p><Button onClick={()=>setError('')}>{zh?'重试读取报告':'Retry loading report'}</Button></div>}{report?<StudyReportBody study={report} topicId={topicId}/>:study.available===false&&<p role='alert'>{study.error||(zh?'此报告暂不可读取。':'This report is currently unavailable.')}</p>}</>}
+ </details>;
+}
+export default function StudyResults({studies,topicId}:{studies:ResearchStudy[];topicId:string}){
+ const latest=studies.filter(study=>study.available!==false).at(-1)?.step_id;
+ return <>{studies.map((study,index)=><StudyReport key={study.step_id} study={study} topicId={topicId} ordinal={index+1} initialOpen={study.step_id===latest}/>)}</>;
+}

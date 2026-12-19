@@ -8,6 +8,9 @@ __pycache__/
 *.pyd
 *.so
 *.env
+.env.*
+!.env.example
+!.env.*.example
 *.log
 *.sqlite3
 *.swp
@@ -18,11 +21,8 @@ __pycache__/
 htmlcov/
 dist/
 build/
-output/research/
-output/pdf/
-output/backups/
-output/backtest-timing-*/
-output/backtest-read-path-*/
+# Local research, validation, and performance outputs
+/output/
 tmp/explain_feature_query.txt
 tmp/pdfs/
 *.egg-info/
@@ -31,17 +31,12 @@ tmp/pdfs/
 frontend/node_modules/
 frontend/*.tsbuildinfo
 frontend/.next/
-frontend/.next-dev/
-frontend/.next-codex-*/
+frontend/.next-*/
 
 # Local raw market-data downloads
 data/massive/
 data/backtest_prepared/
 data/reports/
-
-# Isolated frontend validation outputs
-frontend/.next-signal-*/
-frontend/.next-report-build/
 
 # Immutable user report assets
 data/signal-reports/

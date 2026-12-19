@@ -1,3 +1,6 @@
+import { useWorkspaceTab } from "@/components/workspace/WorkspaceTabContext";
+import surface from "./stock-baskets.module.css";
+import { Button } from "@/components/workspace/Button";
 import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
 
@@ -28,6 +31,7 @@ export function StockBasketForm({ basket, onSaved }: { basket: StockBasketOut | 
   const [status, setStatus] = useState(basket?.status ?? "active");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const workspaceTab = useWorkspaceTab();
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -51,6 +55,7 @@ export function StockBasketForm({ basket, onSaved }: { basket: StockBasketOut | 
     try {
       setSubmitting(true);
       const created = basket ? await updateStockBasket(basket.id, payload) : await createStockBasket(payload);
+      workspaceTab?.dirty("form", false);
       onSaved(created);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : (isZh ? "保存股票组合失败" : "Failed to save the stock basket"));
@@ -59,28 +64,27 @@ export function StockBasketForm({ basket, onSaved }: { basket: StockBasketOut | 
     }
   };
 
-
   return (
     <>
-      <div style={{ marginBottom: 14 }}>
-        <h2 style={{ margin: "0 0 8px", fontSize: 24 }}>
+      <div className={surface.surface1}>
+        <h2 className={surface.surface2}>
           {basket ? (isZh ? "编辑股票组合" : "Edit Stock Basket") : (isZh ? "创建股票组合" : "Create Stock Basket")}
         </h2>
-        <p style={subtitleStyle}>
+        <p className={surface.subtitleStatic}>
           {isZh
             ? "组合可以是主题篮子、行业观察池、白名单或者你自己的高 conviction list"
             : "A basket can be a thematic list, sector watchlist, whitelist, or your own high-conviction set."}
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} style={{ display: "grid", gap: 12 }}>
+      <form onSubmit={handleSubmit} className={surface.surface3}>
         <input
           aria-label={isZh ? "组合名称" : "Basket name"}
           value={name}
           maxLength={128}
           onChange={(e) => setName(e.target.value)}
           placeholder={isZh ? "组合名称，例如 Mega Cap Core" : "Basket name, for example Mega Cap Core"}
-          style={inputStyle}
+          className={surface.inputStatic}
         />
         <textarea
           aria-label={isZh ? "组合说明" : "Basket description"}
@@ -93,7 +97,7 @@ export function StockBasketForm({ basket, onSaved }: { basket: StockBasketOut | 
               : "Describe what this basket is for, for example a US large-cap tech core basket for trend strategies"
           }
           rows={4}
-          style={{ ...inputStyle, resize: "vertical" }}
+          className={surface.static1}
         />
         <SelectControl
           aria-label={isZh ? "股票组合状态" : "Basket status"}
@@ -108,12 +112,12 @@ export function StockBasketForm({ basket, onSaved }: { basket: StockBasketOut | 
 
         <StockBasketSelector symbols={symbols} onChange={setSymbols} />
 
-        <button type="submit" disabled={submitting} style={buttonStyle}>
+        <Button variant="primary" type="submit" disabled={submitting} className={surface.buttonStatic}>
           {submitting ? (isZh ? "保存中..." : "Saving...") : isZh ? "保存到股票库" : "Save Basket"}
-        </button>
+        </Button>
       </form>
 
-      {submitError ? <p style={{ color: "#fda4af", marginTop: 12 }}>{submitError}</p> : null}
+      {submitError ? <p className={surface.surface4}>{submitError}</p> : null}
     </>
   );
 }
@@ -179,41 +183,32 @@ export default function StockBasketsPage() {
       }
     >
       {loading ? <p>{isZh ? "加载中..." : "Loading..."}</p> : null}
-      {error ? <p style={{ color: "#fda4af" }}>{error}</p> : null}
+      {error ? <p className={surface.surface5}>{error}</p> : null}
 
       {!loading && !error ? (
         <>
           <section
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-              gap: 16,
-              marginBottom: 20,
-            }}
+            className={surface.surface6}
           >
             <MetricCard
               label={isZh ? "股票组合数" : "Basket Count"}
               value={String(stats.total)}
               hint={isZh ? "股票库里当前存了多少个可复用组合" : "How many reusable baskets are currently stored"}
-              accent="#0f766e"
             />
             <MetricCard
               label="Active"
               value={String(stats.active)}
               hint={isZh ? "这些组合会直接出现在回测工作台的下拉框里" : "These baskets appear directly in the backtest selector"}
-              accent="#2563eb"
             />
             <MetricCard
               label="Archived"
               value={String(stats.archived)}
               hint={isZh ? "历史上用过、但暂时不希望继续出现在默认选择里的组合" : "Baskets used before but currently hidden from default selection"}
-              accent="#ca8a04"
             />
             <MetricCard
               label={isZh ? "平均规模" : "Average Size"}
               value={stats.avgSize}
               hint={isZh ? "平均每个组合里包含多少只股票" : "Average number of symbols per basket"}
-              accent="#b45309"
             />
           </section>
 
@@ -230,7 +225,6 @@ export default function StockBasketsPage() {
             size="form"
             triggerTone="primary"
           >
-            {editorOpen ? (
               <StockBasketForm
                 key={editingBasket?.id ?? "create"}
                 basket={editingBasket}
@@ -239,25 +233,17 @@ export default function StockBasketsPage() {
                   setEditorOpen(false);
                 }}
               />
-            ) : null}
           </WorkspaceDialog>
 
-          <section style={cardStyle}>
+          <section className={surface.card}>
               <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  marginBottom: 14,
-                }}
+                className={surface.surface7}
               >
                 <div>
-                  <h2 style={{ margin: "0 0 8px", fontSize: 24 }}>
+                  <h2 className={surface.surface2}>
                     {isZh ? "已保存的组合" : "Saved Baskets"}
                   </h2>
-                  <p style={subtitleStyle}>
+                  <p className={surface.subtitleStatic}>
                     {isZh
                       ? "回测工作台会优先列出这里状态为 `active` 的股票组合"
                       : "The backtest workspace prioritizes baskets here that are marked `active`."}
@@ -266,28 +252,22 @@ export default function StockBasketsPage() {
               </div>
 
               {items.length === 0 ? (
-                <div style={emptyStateStyle}>
+                <div className={surface.emptyStateStatic}>
                   {isZh
                     ? "还没有股票组合。先创建一个，回测时就能直接绑定到策略上"
                     : "No stock baskets yet. Create one first so backtests can bind it directly."}
                 </div>
               ) : (
-                <div style={{ display: "grid", gap: 14 }}>
+                <div className={surface.surface8}>
                   {items.map((item) => (
-                    <article key={item.id} style={listItemStyle}>
+                    <article key={item.id} className={surface.listItem}>
                       <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          gap: 12,
-                          flexWrap: "wrap",
-                          marginBottom: 10,
-                        }}
+                        className={surface.surface9}
                       >
                         <div>
-                          <h3 style={{ margin: "0 0 6px", fontSize: 20 }}>{item.name}</h3>
-                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                            <Badge tone={item.status === "active" ? "success" : "neutral"}>
+                          <h3 className={surface.surface10}>{item.name}</h3>
+                          <div className={surface.surface11}>
+                            <Badge tone={item.status === "active" ? "info" : "neutral"}>
                               {item.status}
                             </Badge>
                             <Badge tone="info">
@@ -295,27 +275,27 @@ export default function StockBasketsPage() {
                             </Badge>
                           </div>
                         </div>
-                        <div style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13, fontFamily: bodyFont }}>
+                        <div className={surface.static2}>
                           {formatDateTime(item.updated_at || item.created_at, locale)}
                         </div>
                       </div>
-                      <div style={{ color: "rgba(148, 163, 184, 0.88)", lineHeight: 1.6, marginBottom: 10, fontFamily: bodyFont }}>
+                      <div className={surface.static3}>
                         {item.description?.trim() || (isZh ? "暂无说明" : "No description yet")}
                       </div>
-                      <div style={{ color: "#e2e8f0", lineHeight: 1.7, fontFamily: bodyFont }}>
+                      <div className={surface.static4}>
                         {formatSymbolPreview(item.symbols, 20)}
                       </div>
-                      <div style={{ marginTop: 14 }}>
-                        <button
+                      <div className={surface.surface12}>
+                        <Button variant="secondary"
                           type="button"
                           disabled={item.name === "All Common Stock"}
                           title={item.name === "All Common Stock" ? (isZh ? "系统维护组合；请新建独立组合" : "System-managed basket; create a separate basket") : undefined}
-                          style={{ ...buttonStyle, minHeight: 44, opacity: item.name === "All Common Stock" ? 0.5 : 1 }}
+                          className={surface.inline1} style={{ opacity: item.name === "All Common Stock" ? 0.5 : 1 }}
                           onClick={() => {
                             setEditingBasket(item);
                             setEditorOpen(true);
                           }}
-                        >{isZh ? "编辑" : "Edit"}</button>
+                        >{isZh ? "编辑" : "Edit"}</Button>
                       </div>
                     </article>
                   ))}
@@ -329,58 +309,3 @@ export default function StockBasketsPage() {
 }
 
 const bodyFont = "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif";
-
-const cardStyle: CSSProperties = {
-  padding: 22,
-  borderRadius: 24,
-  border: "1px solid rgba(71, 85, 105, 0.3)",
-  background: "linear-gradient(180deg, rgba(8,15,24,0.92), rgba(15,23,42,0.88))",
-  color: "#e2e8f0",
-  boxShadow: "0 18px 44px rgba(2, 6, 23, 0.22)",
-};
-
-const subtitleStyle: CSSProperties = {
-  margin: 0,
-  color: "rgba(148, 163, 184, 0.88)",
-  lineHeight: 1.6,
-  fontFamily: bodyFont,
-};
-
-const inputStyle: CSSProperties = {
-  width: "100%",
-  boxSizing: "border-box",
-  padding: 12,
-  borderRadius: 14,
-  border: "1px solid rgba(71, 85, 105, 0.34)",
-  background: "rgba(8, 15, 24, 0.82)",
-  fontSize: 14,
-  color: "#e2e8f0",
-  fontFamily: bodyFont,
-};
-
-const buttonStyle: CSSProperties = {
-  padding: "12px 16px",
-  borderRadius: 14,
-  border: "none",
-  background: "#0f766e",
-  color: "#fff",
-  fontWeight: 700,
-  cursor: "pointer",
-  fontFamily: bodyFont,
-};
-
-const emptyStateStyle: CSSProperties = {
-  padding: 18,
-  borderRadius: 18,
-  background: "rgba(15, 23, 42, 0.76)",
-  color: "rgba(148, 163, 184, 0.88)",
-  fontFamily: bodyFont,
-};
-
-const listItemStyle: CSSProperties = {
-  padding: 18,
-  borderRadius: 18,
-  border: "1px solid rgba(71, 85, 105, 0.28)",
-  background: "radial-gradient(circle at top right, rgba(45,212,191,0.08), transparent 24%), rgba(8, 15, 24, 0.88)",
-  color: "#e2e8f0",
-};

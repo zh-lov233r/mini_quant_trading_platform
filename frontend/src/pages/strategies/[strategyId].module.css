@@ -1,0 +1,66 @@
+.surface1 { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-family: var(--font-ui); }
+.surface2 { color: var(--muted); font-weight: 600; }
+.surface3 { color: var(--ink); word-break: break-word; }
+.surface4 { padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); color: var(--ink); box-shadow: none; }
+.surface5 { margin-bottom: 16px; }
+.surface6 { margin: 0 0 8px; font-size: var(--font-section); }
+.surface7 { margin: 0; color: var(--muted); line-height: 1.6; font-family: var(--font-ui); }
+.surface8 { color: var(--danger); }
+.surface9 { margin-bottom: 16px; padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--success-bg); color: var(--ink); }
+.surface10 { margin: 0 0 8px; font-size: var(--font-section); }
+.surface11 { margin: 0 0 12px; color: var(--success); line-height: 1.6; }
+.surface12 { display: flex; gap: 8px; flex-wrap: wrap; }
+.surface13 { display: grid; gap: 12px; font-family: var(--font-ui); }
+.surface14 { padding: 16px; border-radius: var(--radius-panel); background: var(--panel); color: var(--muted); line-height: 1.7; }
+.surface15 { padding: 16px; border-radius: var(--radius-panel); background: var(--panel); border: 1px solid var(--line); display: grid; gap: 12px; }
+.surface16 { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.surface17 { display: grid; gap: 4px; }
+.surface18 { font-size: var(--font-section); font-weight: 500; color: var(--ink); }
+.surface19 { color: var(--muted); line-height: 1.6; font-weight: 400; }
+.surface20 { display: flex; gap: 8px; flex-wrap: wrap; }
+.surface21 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 8px; }
+.miniCard { padding: 12px; border-radius: var(--radius-panel); background: var(--panel); border: 1px solid var(--line); color: var(--ink); }
+.miniLabel { color: var(--muted); font-size: var(--font-meta); font-weight: 700; margin-bottom: 4px; }
+.miniValue { color: var(--ink); font-size: var(--font-section); font-weight: 600; line-height: 1.2; }
+.surface22 { display: grid; gap: 8px; color: var(--muted); line-height: 1.6; }
+.surface23 { display: grid; gap: 8px; }
+.surface24 { font-size: var(--font-section); font-weight: 700; color: var(--ink); }
+.surface25 { text-decoration: none; color: inherit; padding: 12px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); display: grid; gap: 8px; }
+.surface26 { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; }
+.surface27 { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.surface28 { font-weight: 700; color: var(--ink); }
+.surface29 { color: var(--muted); font-size: var(--font-body); }
+.surface30 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 8px; color: var(--muted); font-size: var(--font-body); }
+.surface31 { display: grid; gap: 12px; }
+.surface32 { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.emptyRunBlock { padding: 12px; border-radius: var(--radius-panel); background: var(--panel); color: var(--muted); line-height: 1.7; }
+.errorBlock { padding: 12px; border-radius: var(--radius-panel); background: var(--danger-bg); border: 1px solid var(--line); color: var(--danger); line-height: 1.7; }
+.eventPanel { padding: 12px; border-radius: var(--radius-panel); background: var(--panel); border: 1px solid var(--line); color: var(--ink); display: grid; gap: 8px; }
+.eventPanelTitle { color: var(--ink); font-size: var(--font-section); font-weight: 800; }
+.eventEmpty { color: var(--muted); line-height: 1.7; }
+.eventRow { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
+.surface33 { color: var(--ink); }
+.eventMeta { color: var(--muted); font-size: var(--font-body); line-height: 1.6; }
+.surface34 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.surface35 { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.surface36 { margin-bottom: 16px; color: var(--muted); line-height: 1.7; font-family: var(--font-ui); }
+.surface37 { display: grid; gap: 12px; font-family: var(--font-ui); }
+.surface38 { color: var(--muted); line-height: 1.6; }
+.surface39 { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; font-family: var(--font-ui); }
+.surface40 { display: grid; gap: 8px; }
+.surface41 { color: var(--ink); font-weight: 700; }
+.surface42 { padding: 12px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); font-size: var(--font-body); color: var(--ink); }
+.surface43 { padding: 12px 16px; font-weight: 700; cursor: pointer; min-width: 120px; }
+.surface44 { grid-column: 1 / -1; color: var(--success); font-size: var(--font-body); font-weight: 600; }
+.surface45 { grid-column: 1 / -1; color: var(--danger); font-size: var(--font-body); }
+.surface46 { grid-column: 1 / -1; color: var(--muted); line-height: 1.6; font-size: var(--font-body); }
+.surface47 { display: flex; justify-content: flex-start; }
+.surface48 { display: grid; gap: 12px; }
+.collapsedSummary { padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); color: var(--ink); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.collapsedSummaryText { color: var(--muted); line-height: 1.7; flex: 1 1 280px; }
+.collapseButton { padding: 8px 12px; font-weight: 700; cursor: pointer; }
+.surface49 { margin: 0; padding: 16px; border-radius: var(--radius-panel); background: var(--panel); color: var(--ink); overflow-x: auto; font-size: var(--font-body); line-height: 1.65; }
+.inline1 { padding: 8px 12px; border-radius: var(--radius-control); border: 1px solid var(--control-line); font-weight: 700; cursor: pointer; }
+.inline2 { padding: 12px; border-radius: var(--radius-panel); }
+.inline3 { padding: 12px; border-radius: var(--radius-panel); }
+.inline4 { padding: 12px 16px; border-radius: var(--radius-control); border: 1px solid var(--control-line); color: var(--ink); font-weight: 700; min-width: 156px; }

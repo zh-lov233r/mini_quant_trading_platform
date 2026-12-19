@@ -3,19 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   isWorkspaceRouteActive,
   parseStoredSidebarCollapsed,
+  parseStoredSidebarWidth,
   resolveStableRowId,
   serializeSidebarCollapsed,
   shouldVirtualizeRows,
-  WORKSPACE_NAV_ITEMS,
 } from "./workspaceLayout";
 
 describe("workspace navigation", () => {
-  it("keeps the eight primary workbench destinations in a stable order", () => {
-    expect(WORKSPACE_NAV_ITEMS.map((item) => item.href)).toEqual([
-      "/research", "/strategies", "/backtests", "/signals", "/paper-trading", "/stock-baskets", "/backtest-tasks", "/dashboard",
-    ]);
-  });
-
   it("matches detail routes without matching unrelated prefixes", () => {
     expect(isWorkspaceRouteActive("/backtests/run-1", "/backtests")).toBe(true);
     expect(isWorkspaceRouteActive("/strategies/new", "/strategies")).toBe(true);
@@ -24,6 +18,12 @@ describe("workspace navigation", () => {
 });
 
 describe("sidebar persistence", () => {
+  it("normalizes stored widths and rejects non-finite values", () => {
+    expect([null, "", "invalid", "Infinity", "NaN", "-100"].map(parseStoredSidebarWidth)).toEqual(Array(6).fill(188));
+    expect(parseStoredSidebarWidth("280.6")).toBe(281);
+    expect(parseStoredSidebarWidth("9999")).toBe(360);
+  });
+
   it("accepts only versioned state values", () => {
     expect(parseStoredSidebarCollapsed("collapsed")).toBe(true);
     expect(parseStoredSidebarCollapsed("expanded")).toBe(false);

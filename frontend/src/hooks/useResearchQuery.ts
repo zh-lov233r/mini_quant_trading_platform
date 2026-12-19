@@ -1,24 +1,33 @@
+import {ApiError} from '@/api/client';
+import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** One request at a time; obsolete routes and hidden/terminal pages never poll. */
 export function useResearchQuery<T>(fetcher: () => Promise<T>, terminal: (data: T) => boolean, enabled = true) {
+  const enabledRef=useRef(enabled);enabledRef.current=enabled;
+  const active = useWorkspaceActive(); const activeRef = useRef(active); activeRef.current = active;
   const [data, setData] = useState<T | null>(null); const [error, setError] = useState('');
   const [loading, setLoading] = useState(false); const generation = useRef(0); const inFlight = useRef<number | null>(null);
   const terminalRef = useRef(terminal); terminalRef.current = terminal;
-  const dataRef = useRef<T | null>(null);
+  const dataRef = useRef<T | null>(null); const stopPolling = useRef(false);
   const refresh = useCallback(async () => {
     const epoch = generation.current;
-    if (!enabled || inFlight.current === epoch) return;
+    if (!enabledRef.current || inFlight.current === epoch) return;
     inFlight.current = epoch; setLoading(true);
-    try { const next = await fetcher(); if (generation.current === epoch) { dataRef.current = next; setData(next); setError(''); } }
-    catch (err) { if (generation.current === epoch) setError(err instanceof Error ? err.message : String(err)); }
+    try { const next = await fetcher(); if (generation.current === epoch) { stopPolling.current = false; dataRef.current = next; setData(next); setError(''); } }
+    catch (err) { if (generation.current === epoch) { stopPolling.current = err instanceof ApiError && [400,403,404,413,422].includes(err.status); setError(err instanceof Error ? err.message : String(err)); } }
     finally { if (generation.current === epoch) { inFlight.current = null; setLoading(false); } }
-  }, [fetcher, enabled]);
+  }, [fetcher]);
   useEffect(() => {
-    const epoch = ++generation.current; dataRef.current = null; setData(null); setError(''); void refresh();
-    const poll = () => { if (!document.hidden && (!dataRef.current || !terminalRef.current(dataRef.current))) void refresh(); };
-    const timer = window.setInterval(poll, 5000); document.addEventListener('visibilitychange', poll);
-    return () => { generation.current = epoch + 1; window.clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
+    const epoch = ++generation.current; dataRef.current = null; stopPolling.current = false; setData(null); setError(''); if (activeRef.current) void refresh();
+    return () => { generation.current = epoch + 1; };
   }, [refresh]);
+  useEffect(() => {
+    if (!active || !enabled) return;
+    const poll = () => { if (!stopPolling.current && !document.hidden && (!dataRef.current || !terminalRef.current(dataRef.current))) void refresh(); };
+    if (!document.hidden) void refresh();
+    const timer = window.setInterval(poll, 5000); document.addEventListener('visibilitychange', poll);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
+  }, [refresh, active, enabled]);
   return { data, error, loading, refresh };
 }

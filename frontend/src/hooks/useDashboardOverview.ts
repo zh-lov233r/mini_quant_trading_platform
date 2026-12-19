@@ -1,8 +1,10 @@
+import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getDashboardOverview } from "@/api/dashboard";
 import type { DashboardOverview } from "@/types/dashboard";
 
 export function useDashboardOverview() {
+  const workspaceActive = useWorkspaceActive();
   const [data, setData] = useState<DashboardOverview | null>(null);
   const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(true);
@@ -23,6 +25,7 @@ export function useDashboardOverview() {
     }
   }, []);
   useEffect(() => {
+    if (!workspaceActive) return;
     mounted.current = true;
     void refresh();
     const poll = () => { if (document.visibilityState === "visible") void refresh(); };
@@ -33,6 +36,6 @@ export function useDashboardOverview() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", poll);
     };
-  }, [refresh]);
+  }, [refresh, workspaceActive]);
   return { data, failed, refreshing, refresh };
 }

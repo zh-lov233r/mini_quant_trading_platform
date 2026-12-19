@@ -1,7 +1,7 @@
 .paperTradingWorkspace {
   display: grid;
   grid-template-columns: minmax(0, 1.45fr) minmax(360px, 0.95fr);
-  gap: 18px;
+  gap: 16px;
   align-items: start;
 }
 
@@ -20,9 +20,9 @@
 }
 
 .strategyPayloadGrid {
-  gap: 18px;
+  gap: 16px;
   align-items: start;
-  margin-top: 18px;
+  margin-top: 16px;
 }
 
 @media (max-width: 767px) {

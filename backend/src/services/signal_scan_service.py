@@ -4,14 +4,15 @@ from collections import Counter
 from datetime import date, datetime, timezone
 import json
 import math
+import os
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
 import quant_kernel
-from sqlalchemy import select, text, bindparam
+from sqlalchemy import select, text, bindparam, or_
 from sqlalchemy.orm import Session
 
 from src.models.tables import (Instrument, StockBasket, Strategy, SignalScanPlan, SignalScanRun,
-    SignalScanStrategyRun, SignalObservation, SignalDataReady, SignalMarketSession)
+    SignalScanStrategyRun, SignalObservation, SignalDataReady, SignalMarketSession, SignalReport, MarketDataMaintenanceState)
 from src.schemas.signals import ScanCreate, PlanCreate
 from src.services.feature_snapshot_sql import FEATURE_SNAPSHOT_PROJECTION_SQL
 from src.services.prepared_dataset_service import build_in_memory_prepared_dataset
@@ -24,41 +25,166 @@ CATALOG = {x["strategy_type"]: x for x in build_strategy_catalog()}
 CHART_SESSIONS = 1000
 
 
+def strategy_snapshot(row: Strategy) -> dict:
+    if row.status == "archived":
+        raise ValueError(f"strategy_archived: {row.strategy_key}")
+    runtime = build_runtime_payload(row)
+    runtime["algorithm_revision"] = row.algorithm_revision
+    return json_value(runtime)
+
+
 def strategy_snapshots(db: Session, ids: list[UUID]) -> list[dict]:
-    result = []
-    for identity in ids:
-        row = db.get(Strategy, identity)
-        if row is None:
-            raise ValueError("strategy not found")
-        runtime = build_runtime_payload(row)
-        # The selected basket is the universe; parameters remain frozen separately.
-        result.append(json_value(runtime))
-    return result
+    rows = {row.id: row for row in db.scalars(select(Strategy).where(Strategy.id.in_(ids)))}
+    if len(rows) != len(ids):
+        raise ValueError("strategy not found")
+    return [strategy_snapshot(rows[identity]) for identity in ids]
 
 
-def members(db: Session, basket_id: UUID, market: str) -> list[dict]:
-    basket = db.get(StockBasket, basket_id)
-    if basket is None:
-        raise ValueError("stock basket not found")
-    rows = list(db.scalars(select(Instrument).where(Instrument.ticker_canonical.in_(basket.symbols))))
-    if len(rows) != len(set(basket.symbols)) or not rows:
-        raise ValueError("basket contains unresolved instruments or is empty")
-    if any(("CN" if r.currency == "CNY" else "US") != market for r in rows):
-        raise ValueError("a scan must contain instruments from one market")
+def instrument_market(row: Instrument) -> str | None:
+    return {"USD": "US", "CNY": "CN"}.get(row.currency)
+
+
+def members(db: Session, basket_id: UUID | None, market: str, *, universe_mode="basket", session: date | None = None) -> list[dict]:
+    if universe_mode == "market":
+        session = session or datetime.now(timezone.utc).date()
+        rows = list(db.scalars(select(Instrument).where(
+            Instrument.currency == {"US": "USD", "CN": "CNY"}[market],
+            Instrument.locale == market.lower(), Instrument.market == "stocks", Instrument.asset_type == "CS",
+            or_(Instrument.listed_at.is_(None), Instrument.listed_at <= session),
+            or_(Instrument.delisted_at.is_(None), Instrument.delisted_at >= session),
+            or_(Instrument.is_active.is_(True), Instrument.delisted_at.is_not(None)))))
+        if not rows:
+            raise ValueError("market_universe_empty: no date-valid common stocks in the local directory")
+    else:
+        basket = db.get(StockBasket, basket_id)
+        if basket is None:
+            raise ValueError("stock basket not found")
+        rows = list(db.scalars(select(Instrument).where(Instrument.ticker_canonical.in_(basket.symbols))))
+        if len(rows) != len(set(basket.symbols)) or not rows:
+            raise ValueError("basket contains unresolved instruments or is empty")
+        if any(instrument_market(r) != market for r in rows):
+            raise ValueError("a scan must contain instruments from one market")
     return [dict(instrument_id=r.id, symbol=r.ticker_canonical, name=r.name, exchange=r.exchange,
                  asset_type=r.asset_type) for r in sorted(rows, key=lambda r:r.id)]
 
 
-def create_plan(db: Session, payload: PlanCreate) -> SignalScanPlan:
+def validate_strategy_market(db: Session, runtime: dict, market: str) -> None:
+    risk = runtime["params"]["risk"]
+    if runtime["strategy_type"] == "support_resistance" and risk["market_filter_enabled"]:
+        symbol = risk["market_filter_symbol"]
+        benchmark = db.scalar(select(Instrument).where(Instrument.ticker_canonical == symbol))
+        if benchmark is None:
+            raise ValueError(f"market_filter_unavailable: {symbol}")
+        if instrument_market(benchmark) != market:
+            raise ValueError(f"cross_market_filter_unsupported: {symbol} is not in {market}")
+
+
+def resolve_plan_strategies(db: Session, plan: SignalScanPlan) -> list[dict]:
+    if plan.version_policy == "current":
+        keys = [selection["strategy_key"] for selection in plan.strategies]
+        # A single statement sees one coherent set of family selections during concurrent switches.
+        rows = {row.strategy_key: row for row in db.scalars(select(Strategy).where(
+            Strategy.strategy_key.in_(keys), Strategy.is_current.is_(True)))}
+        for key in keys:
+            if key not in rows:
+                raise ValueError(f"current_strategy_missing: {key}")
+        runtimes = [strategy_snapshot(rows[key]) for key in keys]
+    else:
+        runtimes = plan.strategies
+    for runtime in runtimes:
+        descriptor = CATALOG.get(runtime["strategy_type"])
+        if descriptor is None or str(runtime.get("algorithm_revision", descriptor["algorithm_revision"])) != str(descriptor["algorithm_revision"]):
+            raise ValueError(f"algorithm_revision_unavailable: {runtime['strategy_key']}")
+        normalize_strategy_params(runtime["strategy_type"], runtime["params"])
+        validate_strategy_market(db, runtime, plan.market)
+    return runtimes
+
+
+def plan_values(db: Session, payload: PlanCreate) -> dict:
     from src.services.signal_report_delivery import validate_smtp
-    members(db, payload.basket_id, payload.market)
+    members(db, payload.basket_id, payload.market, universe_mode=payload.universe_mode)
     if payload.enabled:
         validate_smtp(payload.recipients)
-    row = SignalScanPlan(name=payload.name, market=payload.market, basket_id=payload.basket_id,
-        strategies=strategy_snapshots(db, payload.strategy_ids), language=payload.language,
+    strategies = ([dict(strategy_key=key) for key in payload.strategy_keys] if payload.version_policy == "current"
+                  else strategy_snapshots(db, payload.strategy_ids))
+    values = dict(name=payload.name, market=payload.market, basket_id=payload.basket_id,
+        universe_mode=payload.universe_mode, version_policy=payload.version_policy,
+        strategies=strategies, language=payload.language,
         recipients=payload.recipients, retention_sessions=payload.retention_sessions, enabled=payload.enabled)
+    resolve_plan_strategies(db, SignalScanPlan(**values))
+    return values
+
+
+def create_plan(db: Session, payload: PlanCreate) -> SignalScanPlan:
+    row = SignalScanPlan(**plan_values(db, payload))
     db.add(row); db.flush()
     return row
+
+
+def update_plan(db: Session, row: SignalScanPlan, payload: PlanCreate) -> SignalScanPlan:
+    for key, value in plan_values(db, payload).items():
+        setattr(row, key, value)
+    row.updated_at = datetime.now(timezone.utc)
+    db.flush()
+    return row
+
+
+def closed_market_session(db: Session, market: str, session: date) -> SignalMarketSession:
+    row = db.get(SignalMarketSession, (market, session))
+    if row is None or not row.is_open or not row.opens_at or not row.closes_at or not row.source:
+        raise ValueError("market_calendar_unavailable: a verified open session is required")
+    opening = row.opens_at.replace(tzinfo=timezone.utc) if row.opens_at.tzinfo is None else row.opens_at
+    closing = row.closes_at.replace(tzinfo=timezone.utc) if row.closes_at.tzinfo is None else row.closes_at
+    if closing <= opening or closing > datetime.now(timezone.utc):
+        raise ValueError("market_session_not_closed: wait for the verified market close")
+    return row
+
+
+def latest_ready(db: Session, market: str) -> SignalDataReady | None:
+    return db.scalar(select(SignalDataReady).where(SignalDataReady.market == market, SignalDataReady.valid.is_(True))
+                     .order_by(SignalDataReady.session_date.desc()).limit(1))
+
+
+def plan_status(db: Session, plan: SignalScanPlan) -> dict:
+    scan = db.execute(select(SignalScanRun.id, SignalScanRun.status, SignalScanRun.error, SignalScanRun.session_date)
+        .where(SignalScanRun.plan_id == plan.id)
+        .order_by(SignalScanRun.session_date.desc(), SignalScanRun.created_at.desc()).limit(1)).first()
+    result = dict(runtime_status="waiting_data", runtime_reason=None,
+        last_scan_id=scan.id if scan else None, last_session_date=scan.session_date if scan else None)
+    if scan and scan.status in ("queued", "running"):
+        return {**result, "runtime_status": scan.status, "runtime_reason": scan.error}
+    if not plan.enabled:
+        return {**result, "runtime_status": "disabled"}
+    if os.getenv("SIGNAL_SCAN_SCHEDULER_ENABLED", "false").lower() != "true":
+        return {**result, "runtime_status": "blocked", "runtime_reason": "SIGNAL_SCAN_SCHEDULER_ENABLED=false"}
+    try:
+        resolve_plan_strategies(db, plan)
+        if plan.universe_mode == "basket":
+            members(db, plan.basket_id, plan.market)
+        from src.services.signal_report_delivery import validate_smtp
+        validate_smtp(plan.recipients)
+    except ValueError as exc:
+        return {**result, "runtime_status": "blocked", "runtime_reason": str(exc)}
+    ready = latest_ready(db, plan.market)
+    if ready is None:
+        return {**result, "runtime_reason": "market_data_not_ready"}
+    state = db.get(MarketDataMaintenanceState, 1)
+    if state is None or state.status != "ready" or state.validation_scope != "full":
+        return {**result, "runtime_reason": "market_data_not_ready: full market validation is required"}
+    try:
+        closed_market_session(db, plan.market, ready.session_date)
+    except ValueError as exc:
+        return {**result, "runtime_reason": str(exc)}
+    if not scan or scan.session_date != ready.session_date:
+        return result
+    report = db.execute(select(SignalReport.published_at, SignalReport.status, SignalReport.error)
+        .where(SignalReport.scan_id == scan.id, SignalReport.automatic.is_(True))
+        .order_by(SignalReport.created_at.desc()).limit(1)).first()
+    status = scan.status if scan.status in ("failed", "partial") else "published" if report and report.published_at else "running"
+    reason = scan.error
+    if report and report.status == "failed":
+        status, reason = "failed", report.error
+    return {**result, "runtime_status": status, "runtime_reason": reason}
 
 
 def enqueue_scan(db: Session, payload: ScanCreate, request_key: str, *, plan: SignalScanPlan | None = None) -> SignalScanRun:
@@ -67,19 +193,26 @@ def enqueue_scan(db: Session, payload: ScanCreate, request_key: str, *, plan: Si
         return existing
     assert_market_data_submission_allowed(db)
     session = payload.session_date
-    ready = db.scalar(select(SignalDataReady).where(SignalDataReady.market == payload.market, SignalDataReady.valid.is_(True))
-                      .order_by(SignalDataReady.session_date.desc()).limit(1))
+    ready = latest_ready(db, payload.market)
     if session is None:
         if ready is None:
             raise ValueError("no completed market session; choose an explicit historical date")
         session = ready.session_date
     if session > datetime.now(timezone.utc).date():
         raise ValueError("future session is not allowed")
-    frozen_members = members(db, payload.basket_id, payload.market)
-    runtimes = plan.strategies if plan else strategy_snapshots(db, payload.strategy_ids)
-    manifest = dict(schema_version=1, members=frozen_members, basket_id=str(payload.basket_id),
+    selected_ready = db.get(SignalDataReady, (payload.market, session))
+    if plan:
+        if selected_ready is None or not selected_ready.valid:
+            raise ValueError("market_data_not_ready: automatic scans require valid market completion")
+        closed_market_session(db, payload.market, session)
+    frozen_members = members(db, payload.basket_id, payload.market, universe_mode=payload.universe_mode, session=session)
+    runtimes = resolve_plan_strategies(db, plan) if plan else strategy_snapshots(db, payload.strategy_ids)
+    for runtime in runtimes:
+        validate_strategy_market(db, runtime, payload.market)
+    manifest = dict(schema_version=1, members=frozen_members, basket_id=str(payload.basket_id) if payload.basket_id else None,
+        universe_mode=payload.universe_mode, version_policy=plan.version_policy if plan else "fixed",
         strategies=runtimes, session_date=session.isoformat(), market=payload.market,
-        data_version=ready.version if ready and ready.session_date == session else None,
+        data_version=selected_ready.version if selected_ready and selected_ready.valid else None,
         member_snapshot_at=datetime.now(timezone.utc).isoformat(),
         price_semantics="forward_adjusted_per_field_fallback_unadjusted",
         initialization="all_available_history_through_session", chart_sessions=CHART_SESSIONS,
@@ -167,8 +300,26 @@ def evaluate_instrument(rows: list[dict], runtime: dict, dataset=None, market_co
     return dict(quant_kernel.observe_market(dataset, runtime))
 
 
+class ScanInputUnavailable(ValueError):
+    """A frozen scan cannot be retried against a different input generation."""
+
+
+def validate_scan_inputs(db: Session, scan: SignalScanRun) -> None:
+    version = scan.manifest["data_version"]
+    if version is not None or scan.plan_id is not None:
+        ready = db.get(SignalDataReady, (scan.market, scan.session_date))
+        if ready is None or not ready.valid or version is None or ready.version != version:
+            raise ScanInputUnavailable("market_data_changed: create a new scan after market data is ready")
+    if scan.plan_id is not None:
+        try:
+            closed_market_session(db, scan.market, scan.session_date)
+        except ValueError as exc:
+            raise ScanInputUnavailable(str(exc)) from exc
+
+
 def execute_scan(db: Session, scan: SignalScanRun, read_db: Session, heartbeat=lambda progress:None) -> None:
     acquire_market_data_read_lock(read_db, allow_draining=True)
+    validate_scan_inputs(read_db, scan)
     market_session=read_db.get(SignalMarketSession,(scan.market,scan.session_date))
     confirmed_at=market_session.closes_at if market_session else None
     ranges={}

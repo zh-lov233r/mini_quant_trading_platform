@@ -39,6 +39,9 @@ from src.services.backtest_engine import (
 from src.services.backtest_equity_service import (
     load_downsampled_chart_points,
 )
+from src.services.research_read_service import sealed_windows
+from src.services.event_risk_execution import EventRiskPolicy
+from src.event_risk.schemas import FrozenEventRevisionOut
 from src.services.backtest_job_service import (
     delete_terminal_backtest_run,
     enqueue_backtest_job,
@@ -87,6 +90,7 @@ class BacktestProgressOut(BaseModel):
     completed_days: Optional[int] = None
     total_days: Optional[int] = None
     trade_date: Optional[str] = None
+    preparing_stage: Optional[Literal['input_validation', 'input_loading', 'warmup']] = None
     finalizing_stage: Optional[
         Literal[
             "zone_versions",
@@ -217,8 +221,29 @@ class BacktestResearchContextOut(BaseModel):
     cost_scenario: str | None
 
 
+class BacktestEventRiskOut(BaseModel):
+    policy: EventRiskPolicy
+    context_sha256: str
+    snapshot_sha256: str
+    coverage_qualified: bool
+    coverage_counts: dict[str, int]
+    covered_instruments: int
+    blocked_entries: int | None
+    exit_signals: int | None
+
+
+class BacktestEventRiskPageOut(BaseModel):
+    run_id: UUID
+    event_risk: BacktestEventRiskOut
+    items: list[FrozenEventRevisionOut]
+    total: int
+    limit: int
+    offset: int
+
+
 class BacktestSummaryOut(BacktestRunOut):
     research_context: BacktestResearchContextOut | None = None
+    event_risk: BacktestEventRiskOut | None = None
     latest_snapshot: Optional[dict[str, Any]] = None
     transaction_count: int = 0
 
@@ -466,176 +491,6 @@ def _load_comparison_curves_read_only(
     return result
 
 
-def _build_benchmark_snapshot_overrides(
-    benchmark_symbol: str | None,
-    initial_cash: float | None,
-    snapshots: list[PortfolioSnapshot],
-    curve_points: list[dict[str, Any]] | None,
-) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    if not benchmark_symbol or not initial_cash or initial_cash <= 0 or not snapshots or not curve_points:
-        return {}, {}
-
-    normalized_symbol = str(benchmark_symbol).strip().upper()
-    if not normalized_symbol:
-        return {}, {}
-
-    ordered_snapshots = [snapshot for snapshot in snapshots if snapshot.ts is not None]
-    if not ordered_snapshots:
-        return {}, {}
-
-    point_by_ts = {
-        str(point["ts"]): point
-        for point in curve_points
-        if isinstance(point, dict) and isinstance(point.get("ts"), str)
-    }
-    if not point_by_ts:
-        return {}, {}
-
-    overrides: dict[str, dict[str, Any]] = {}
-    benchmark_base_close = next(
-        (
-            float(point["close"])
-            for point in curve_points
-            if point.get("close") is not None
-        ),
-        None,
-    )
-    benchmark_last_close: float | None = None
-    benchmark_last_equity: float | None = None
-    benchmark_last_return: float | None = None
-    benchmark_points = 0
-
-    for snapshot in ordered_snapshots:
-        snapshot_ts = snapshot.ts.isoformat()
-        point = point_by_ts.get(snapshot_ts)
-        if point is None:
-            continue
-
-        benchmark_close = float(point["close"]) if point.get("close") is not None else None
-        benchmark_equity = float(point["equity"]) if point.get("equity") is not None else None
-        benchmark_return = float(point["return"]) if point.get("return") is not None else None
-        if benchmark_close is None or benchmark_equity is None or benchmark_return is None:
-            continue
-
-        strategy_return = (float(snapshot.equity) / float(initial_cash)) - 1
-        overrides[snapshot_ts] = {
-            "benchmark_symbol": normalized_symbol,
-            "benchmark_close": benchmark_close,
-            "benchmark_equity": benchmark_equity,
-            "benchmark_return": benchmark_return,
-            "benchmark_excess_return": strategy_return - benchmark_return,
-        }
-        benchmark_last_close = benchmark_close
-        benchmark_last_equity = benchmark_equity
-        benchmark_last_return = benchmark_return
-        benchmark_points += 1
-
-    summary = {
-        "benchmark_symbol": normalized_symbol,
-        "benchmark_points": benchmark_points,
-        "benchmark_initial_close": benchmark_base_close,
-        "benchmark_final_close": benchmark_last_close,
-        "benchmark_final_equity": benchmark_last_equity,
-        "benchmark_total_return": benchmark_last_return,
-    }
-    return overrides, summary
-
-
-def _resolve_comparison_curves_and_summary(
-    db: Session,
-    run: StrategyRun,
-    equity_curve: list[PortfolioSnapshot],
-    summary_metrics: dict[str, Any],
-    has_stored_benchmark: bool,
-) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any], dict[str, dict[str, Any]], bool]:
-    initial_cash = float(run.initial_cash) if run.initial_cash is not None else None
-    updated_summary_metrics = dict(summary_metrics)
-    benchmark_overrides: dict[str, dict[str, Any]] = {}
-    cache_updated = False
-
-    cached_comparison_curves = _extract_cached_comparison_curves(updated_summary_metrics)
-    benchmark_symbol = _benchmark_symbol_for_run(run)
-    benchmark_symbol_normalized = _normalize_symbols([benchmark_symbol])[0] if benchmark_symbol else None
-    display_symbols = list(_comparison_symbols_for_run(run))
-    required_symbols = _normalize_symbols([*display_symbols, benchmark_symbol_normalized])
-    missing_symbols = [symbol for symbol in required_symbols if symbol not in cached_comparison_curves]
-
-    computed_comparison_curves: dict[str, list[dict[str, Any]]] = {}
-    ordered_snapshots = [snapshot for snapshot in equity_curve if snapshot.ts is not None]
-    if missing_symbols and initial_cash and ordered_snapshots:
-        start_date = ordered_snapshots[0].ts.astimezone(NEW_YORK).date()
-        end_date = ordered_snapshots[-1].ts.astimezone(NEW_YORK).date()
-        bars_by_symbol = get_historical_data(
-            db,
-            missing_symbols,
-            start_date,
-            end_date,
-            adjusted=True,
-        )
-        computed_comparison_curves = _build_comparison_curves_from_bars(
-            initial_cash,
-            equity_curve,
-            bars_by_symbol,
-            missing_symbols,
-        )
-        if computed_comparison_curves:
-            updated_summary_metrics["comparison_curves"] = {
-                **cached_comparison_curves,
-                **computed_comparison_curves,
-            }
-            cache_updated = True
-
-    all_comparison_curves = {
-        **cached_comparison_curves,
-        **computed_comparison_curves,
-    }
-    comparison_curves = {
-        symbol: all_comparison_curves[symbol]
-        for symbol in display_symbols
-        if symbol in all_comparison_curves
-    }
-
-    if benchmark_symbol and not has_stored_benchmark:
-        benchmark_overrides, benchmark_summary = _build_benchmark_snapshot_overrides(
-            benchmark_symbol,
-            initial_cash,
-            equity_curve,
-            all_comparison_curves.get(benchmark_symbol_normalized),
-        )
-        for key, value in benchmark_summary.items():
-            if updated_summary_metrics.get(key) != value:
-                updated_summary_metrics[key] = value
-                cache_updated = True
-        if (
-            updated_summary_metrics.get("benchmark_total_return") is not None
-            and updated_summary_metrics.get("total_return") is not None
-            and updated_summary_metrics.get("excess_return") is None
-        ):
-            updated_summary_metrics["excess_return"] = (
-                float(updated_summary_metrics["total_return"])
-                - float(updated_summary_metrics["benchmark_total_return"])
-            )
-            cache_updated = True
-
-    return comparison_curves, updated_summary_metrics, benchmark_overrides, cache_updated
-
-
-def _merge_benchmark_fields(
-    serialized_snapshot: dict[str, Any],
-    benchmark_fields: dict[str, Any] | None,
-) -> dict[str, Any]:
-    if not benchmark_fields:
-        return serialized_snapshot
-
-    metrics = dict(serialized_snapshot.get("metrics") or {})
-    merged = dict(serialized_snapshot)
-    for key, value in benchmark_fields.items():
-        merged[key] = value
-        metrics[key] = value
-    merged["metrics"] = metrics
-    return merged
-
-
 def _serialize_transaction(txn: Transaction) -> dict[str, Any]:
     return {
         "id": str(txn.id),
@@ -686,6 +541,18 @@ def _incremental_summary_metrics(metrics: dict[str, Any] | None) -> dict[str, An
         for key, value in (metrics or {}).items()
         if key not in {"comparison_curves", "symbols_loaded"}
     }
+
+
+def _event_risk_summary(run):
+    context = (run.config_snapshot or {}).get('event_risk_context')
+    if context is None:
+        return None
+    snapshot = context['snapshot']
+    metrics = run.summary_metrics or {}
+    return BacktestEventRiskOut(policy=context['policy'], context_sha256=context['sha256'],
+        snapshot_sha256=snapshot['sha256'], coverage_qualified=snapshot['coverage']['qualified'],
+        coverage_counts=snapshot['coverage']['counts'], covered_instruments=len(snapshot['instrument_ids']),
+        blocked_entries=metrics.get('event_risk_blocked_entries'), exit_signals=metrics.get('event_risk_exit_signals'))
 
 
 def _encode_cursor(*values: Any) -> str:
@@ -800,37 +667,9 @@ def _to_backtest_detail_out(
     base = _to_backtest_run_out(run, strategy_name)
     dump = base.model_dump() if hasattr(base, "model_dump") else base.dict()
     summary_metrics = dict(dump.get("summary_metrics") or {})
-    has_stored_benchmark = any(
-        (snapshot.metrics or {}).get("benchmark_equity") is not None
-        for snapshot in equity_curve
-    )
-    comparison_curves, summary_metrics, benchmark_overrides, cache_updated = _resolve_comparison_curves_and_summary(
-        db,
-        run,
-        equity_curve,
-        summary_metrics,
-        has_stored_benchmark,
-    )
-    if cache_updated:
-        run.summary_metrics = summary_metrics
-        db.add(run)
-        db.commit()
-
-    serialized_equity_curve = [
-        _merge_benchmark_fields(
-            _serialize_snapshot(snapshot),
-            benchmark_overrides.get(snapshot.ts.isoformat()) if snapshot.ts else None,
-        )
-        for snapshot in equity_curve
-    ]
-    serialized_latest_snapshot = (
-        _merge_benchmark_fields(
-            _serialize_snapshot(latest_snapshot),
-            benchmark_overrides.get(latest_snapshot.ts.isoformat()) if latest_snapshot and latest_snapshot.ts else None,
-        )
-        if latest_snapshot is not None
-        else None
-    )
+    comparison_curves = _load_comparison_curves_read_only(db, run, max_points=1500)
+    serialized_equity_curve = [_serialize_snapshot(snapshot) for snapshot in equity_curve]
+    serialized_latest_snapshot = _serialize_snapshot(latest_snapshot) if latest_snapshot is not None else None
     return BacktestDetailOut(
         **{**dump, "summary_metrics": summary_metrics},
         latest_snapshot=serialized_latest_snapshot,
@@ -886,6 +725,10 @@ def list_backtests(
 
     if strategy_id:
         stmt = stmt.where(StrategyRun.strategy_id == strategy_id)
+        # Strategy details display these runs as evidence. Filter before pagination.
+        for start, end in sealed_windows(db):
+            stmt = stmt.where(or_(StrategyRun.window_start.is_(None), StrategyRun.window_end.is_(None),
+                                  StrategyRun.window_end < start, StrategyRun.window_start > end))
     if mode:
         stmt = stmt.where(StrategyRun.mode == mode)
     if status_filter:
@@ -1027,7 +870,25 @@ def get_backtest_summary(run_id: UUID, db: Session = Depends(get_db)):
         latest_snapshot=_serialize_snapshot(latest_snapshot) if latest_snapshot else None,
         transaction_count=int(transaction_count),
         research_context=backtest_research_context(db, run_id),
+        event_risk=_event_risk_summary(run),
     )
+
+
+@router.get('/{run_id}/event-risk', response_model=BacktestEventRiskPageOut)
+def get_backtest_event_risk(run_id: UUID, limit: int = Query(default=20, ge=1, le=100),
+                          offset: int = Query(default=0, ge=0), db: Session = Depends(get_db)):
+    run, _ = _get_run_with_strategy(db, run_id)
+    from src.research.service import guard_window, ResearchError
+    try:
+        guard_window(db, run.window_start, run.window_end)
+    except ResearchError as exc:
+        raise HTTPException(exc.status, detail=exc.payload()) from exc
+    risk = _event_risk_summary(run)
+    if risk is None:
+        raise HTTPException(404, detail='This run has no frozen event risk policy')
+    events = run.config_snapshot['event_risk_context']['snapshot']['events']
+    return BacktestEventRiskPageOut(run_id=run.id, event_risk=risk, items=events[offset:offset + limit],
+        total=len(events), limit=limit, offset=offset)
 
 
 @router.get("/{run_id}/equity", response_model=list[dict[str, Any]])

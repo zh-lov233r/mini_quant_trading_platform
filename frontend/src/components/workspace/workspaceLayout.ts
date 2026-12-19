@@ -1,4 +1,7 @@
 export const SIDEBAR_STORAGE_KEY = "quant.workspace.sidebar.v1";
+export const SIDEBAR_WIDTH_STORAGE_KEY = "quant.workspace.sidebar-width.v1";
+export const SIDEBAR_DEFAULT_WIDTH = 188;
+export const SIDEBAR_MAX_WIDTH = 360;
 export const DEFAULT_VIRTUALIZE_ABOVE = 200;
 
 export type WorkspaceNavKey =
@@ -8,6 +11,8 @@ export type WorkspaceNavKey =
   | "stockBaskets"
   | "backtests"
   | "backtestTasks"
+  | "knowledge"
+  | "eventRisk"
   | "research"
   | "paperTrading";
 
@@ -19,11 +24,13 @@ export interface WorkspaceNavItem {
 
 export const WORKSPACE_NAV_ITEMS: WorkspaceNavItem[] = [
   { href: "/research", key: "research", group: "research" },
+  { href: "/knowledge", key: "knowledge", group: "research" },
   { href: "/strategies", key: "strategies", group: "research" },
   { href: "/backtests", key: "backtests", group: "research" },
   { href: "/signals", key: "signals", group: "observe" },
   { href: "/paper-trading", key: "paperTrading", group: "observe" },
   { href: "/stock-baskets", key: "stockBaskets", group: "tools" },
+  { href: "/event-risk", key: "eventRisk", group: "tools" },
   { href: "/backtest-tasks", key: "backtestTasks", group: "tools" },
   { href: "/dashboard", key: "dashboard", group: "tools" },
 ];
@@ -42,6 +49,15 @@ export function parseStoredSidebarCollapsed(value: string | null): boolean | nul
 
 export function serializeSidebarCollapsed(collapsed: boolean): string {
   return collapsed ? "collapsed" : "expanded";
+}
+
+export function clampSidebarWidth(width: number): number {
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_DEFAULT_WIDTH, Math.round(width)));
+}
+
+export function parseStoredSidebarWidth(value: string | null): number {
+  const width = Number(value);
+  return Number.isFinite(width) ? clampSidebarWidth(width) : SIDEBAR_DEFAULT_WIDTH;
 }
 
 export function shouldVirtualizeRows(

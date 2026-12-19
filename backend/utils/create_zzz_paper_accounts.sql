@@ -20,13 +20,14 @@ CREATE TABLE IF NOT EXISTS paper_trading_accounts (
 CREATE TABLE IF NOT EXISTS strategy_portfolios (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     paper_account_id uuid NOT NULL REFERENCES paper_trading_accounts(id) ON DELETE CASCADE,
+    project_id varchar(64), -- FK is installed after research_projects by the project-center schema.
     name varchar(64) NOT NULL,
     description text,
-    status varchar(16) NOT NULL DEFAULT 'active',
+    status varchar(16) NOT NULL DEFAULT 'draft',
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT uq_strategy_portfolios_name UNIQUE (name),
-    CONSTRAINT ck_strategy_portfolios_status CHECK (status IN ('active', 'archived'))
+    CONSTRAINT ck_strategy_portfolios_status CHECK (status IN ('draft', 'active', 'archived'))
 );
 
 INSERT INTO paper_trading_accounts (
@@ -63,7 +64,7 @@ SELECT
     account.id,
     'default',
     'Default virtual sleeve for paper trading',
-    'active'
+    'draft'
 FROM paper_trading_accounts account
 WHERE account.name = 'default-paper-account'
 ON CONFLICT (name) DO NOTHING;

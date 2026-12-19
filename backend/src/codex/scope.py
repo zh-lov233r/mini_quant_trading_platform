@@ -37,7 +37,7 @@ def check_active(db, identity):
 
 
 def check_operation(db, operation):
-    if operation.startswith(("save_plan:", "cancel:")):
+    if operation.startswith(("save_plan:", "plan_persist_level:", "cancel:")):
         check_write(db, operation.split(":", 1)[1])
     elif operation.startswith("ai_result:"):
         task = db.get(AITask, operation.split(":", 1)[1])

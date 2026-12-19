@@ -1,0 +1,21 @@
+.tableScroll { min-width: 0; max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-panel); }
+.table { width: 100%; border-collapse: collapse; text-align: left; font-size: var(--font-body); background: var(--panel); }
+.table th { font-size: var(--font-meta); font-weight: 500; color: var(--muted); background: var(--raised); }
+.table th, .table td { padding: 8px 12px; border-bottom: 1px solid var(--line); height: 36px; vertical-align: top; }
+.table tbody tr:hover { background: var(--raised); }
+.name { min-width: 210px; max-width: 320px; overflow-wrap: anywhere; }
+.number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.nowrap { white-space: nowrap; }
+.meta { color: var(--muted); font-size: var(--font-meta); overflow-wrap: anywhere; }
+.category { display: inline-flex; align-items: center; gap: 8px; font-size: var(--font-meta); white-space: nowrap; }
+.dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--category-color, var(--accent)); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 180px; }
+.preview { composes: button ghost from "../components/workspace/Button.module.css"; text-align: left; justify-content: flex-start; padding: 0; overflow-wrap: anywhere; }
+.reading { font-size: var(--font-reading); line-height: 1.7; }
+.tabs { display: flex; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.tabs a, .tabs button { padding: 8px 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); background: transparent; text-decoration: none; min-height: var(--workspace-control-height); }
+.tabs [aria-current=page], .tabs [aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); }
+.filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.state { padding: 16px; color: var(--muted); border: 1px solid var(--line); border-radius: var(--radius-panel); }
+.error { color: var(--danger); background: var(--danger-bg); }
+@media(max-width:767px) { .table th, .table td { min-height: 44px; } .actions { min-width: 140px; } }

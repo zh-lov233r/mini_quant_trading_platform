@@ -1,0 +1,21 @@
+.surface2 { color: var(--danger); }
+.strategyName { background-image: radial-gradient(ellipse 240px 90px at top left, rgba(var(--category-rgb), .28), rgba(var(--category-rgb), .09) 45%, rgba(var(--category-rgb), 0) 100%); }
+.surface3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.surface4 { margin-bottom: 16px; padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); color: var(--ink); box-shadow: none; }
+.surface5 { margin-bottom: 12px; }
+.surface6 { margin: 0 0 4px; font-size: var(--font-section); }
+.surface7 { margin: 0; color: var(--muted); font-size: var(--font-body); line-height: 1.6; font-family: var(--font-ui); }
+.surface8 { display: flex; flex-wrap: wrap; gap: 8px; }
+.surface9 { min-width: 24px; padding: 4px 8px; border-radius: var(--radius-control); background: var(--panel); color: var(--ink); font-size: var(--font-meta); text-align: center; }
+.surface10 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.surface11 { padding: 4px 8px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); font-size: var(--font-body); color: var(--ink); font-family: var(--font-ui); }
+.surface12 { padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+.surface13 { margin-bottom: 12px; color: var(--muted); font-family: var(--font-ui); }
+.inline1 { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: var(--radius-control); color: var(--ink); cursor: pointer; font-weight: 750; font-family: var(--font-ui); }
+.inline2 { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: var(--radius-control); cursor: pointer; font-weight: 750; font-family: var(--font-ui); }
+.inline3 { width: 8px; height: 8px; border-radius: var(--radius-control); }
+.inline4 { min-width: 24px; padding: 4px 8px; border-radius: var(--radius-control); font-size: var(--font-meta); text-align: center; }
+.matchLink { display: inline-block; margin-top: 6px; color: var(--accent); font-size: var(--font-meta); }
+@media (max-width: 767px) {
+  .libraryResults { padding-bottom: calc(var(--workspace-floating-bottom, 12px) + var(--workspace-control-height, 44px) + 16px); }
+}

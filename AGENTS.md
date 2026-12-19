@@ -112,7 +112,7 @@ Correctness and reproducibility are more important than performance or UI conven
 Alpaca paper orders still mutate broker-side account, order, position, and buying-power state.
 
 - Never submit an order, enable automatic submission, activate a portfolio, cancel an order, or clear a broker position unless the user explicitly requests that external action.
-- Starting the backend also starts the paper-trading scheduler. Its current code defaults both `PAPER_TRADING_SCHEDULER_ENABLED` and `PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS` to `true`.
+- Starting the backend creates the paper-trading scheduler. `PAPER_TRADING_SCHEDULER_ENABLED`, `PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS`, and the independent `PAPER_TRADING_RECONCILIATION_ENABLED` switch default to `false`. Reconciliation only reads the broker but writes verified facts to the local ledger.
 - Before starting the backend or Docker stack in an environment that may contain Alpaca credentials, explicitly set:
 
 ```env

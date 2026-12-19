@@ -20,6 +20,12 @@ from src.api.research import router as research_router
 from src.research.api import router as research_topics_router
 from src.codex.api import router as codex_router
 from src.research.project_api import router as research_projects_router
+from src.api.project_paper import router as project_paper_router
+from src.knowledge.api import router as knowledge_router
+from src.event_risk.api import router as event_risk_router
+from src.research.context_api import router as research_context_router
+from src.research.context_file_api import router as research_context_file_router
+from src.research.engineering_api import router as research_engineering_router
 from src.api.stock_baskets import router as stock_baskets_router
 from src.api.stock_screening import router as stock_screening_router
 from src.api.strategy_allocations import router as strategy_allocations_router
@@ -76,6 +82,12 @@ app.include_router(research_router)
 app.include_router(research_topics_router)
 app.include_router(codex_router)
 app.include_router(research_projects_router)
+app.include_router(project_paper_router)
+app.include_router(knowledge_router)
+app.include_router(event_risk_router)
+app.include_router(research_context_router)
+app.include_router(research_context_file_router)
+app.include_router(research_engineering_router)
 
 # -----------------------------
 # 启动/停止事件

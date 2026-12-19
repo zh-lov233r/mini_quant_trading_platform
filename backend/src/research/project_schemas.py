@@ -3,6 +3,7 @@ from uuid import UUID
 from typing import Literal
 from pydantic import Field, model_validator
 from src.research.schemas import StrictModel, WorkspaceTopicOut
+from src.research.project_asset_schemas import ProjectOverview
 
 
 class ProjectInput(StrictModel):
@@ -34,6 +35,9 @@ class ProjectOut(ProjectInput):
     topic_count: int = 0
     attention_count: int = 0
     progressing_count: int = 0
+    last_activity_at: datetime | None = None
+    summary_preview: str | None = None
+    navigation_title: str = ''
 
 
 class ProjectPage(StrictModel):
@@ -44,8 +48,8 @@ class ProjectPage(StrictModel):
 
 
 class MembershipInput(StrictModel):
-    project_id: UUID | None
-    previous_project_id: UUID | None
+    project_id: UUID
+    previous_project_id: UUID
 
 
 class Finding(StrictModel):
@@ -93,6 +97,7 @@ class ProjectDetail(StrictModel):
     current_summary: SummaryOut | None
     counts: dict[str, int]
     previews: dict[str, list[WorkspaceTopicOut]]
+    overview: ProjectOverview
 
 
 class SummarySelection(StrictModel):
@@ -132,6 +137,28 @@ class ProjectEvidenceItem(StrictModel):
 
 class ProjectEvidencePage(StrictModel):
     items: list[ProjectEvidenceItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class ResearchNavigationItem(StrictModel):
+    entry_id: str
+    draft_id: str | None
+    topic_id: str | None
+    project_id: str
+    kind: Literal['draft', 'topic']
+    title: str
+    stage: str
+    notice: str
+    ai_state: str
+    needs_attention: bool
+    progressing: bool
+    last_activity_at: datetime
+
+
+class ResearchNavigationPage(StrictModel):
+    items: list[ResearchNavigationItem]
     total: int
     limit: int
     offset: int

@@ -12,8 +12,8 @@ export function listResearchExperiments(): Promise<ResearchExperiment[]> {
   return http<ResearchExperiment[]>("/api/research/experiments", { method: "GET" });
 }
 
-export function getResearchWorkerStatus(): Promise<ResearchWorkerStatus> {
-  return http<ResearchWorkerStatus>("/api/research/worker-status", { method: "GET" });
+export function getResearchWorkerStatus(signal?: AbortSignal): Promise<ResearchWorkerStatus> {
+  return http<ResearchWorkerStatus>("/api/research/worker-status", { method: "GET", signal });
 }
 
 export function cancelResearchTrial(experimentId: string, trialId: string): Promise<ExperimentTrial> {

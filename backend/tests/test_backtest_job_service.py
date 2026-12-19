@@ -2,15 +2,18 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 import unittest
+from unittest.mock import patch
+from uuid import uuid4
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from src.models.tables import BacktestJob, Base, Strategy, StrategyRun
+from src.models.tables import BacktestJob, Base, Strategy, StrategyRun, ResearchExperiment, ResearchPlan, ExperimentRound, ExperimentCandidate
 from src.services.backtest_job_service import (
     _with_worker_performance,
     claim_next_backtest_job,
     enqueue_backtest_job,
+    execute_backtest_job,
     normalize_backtest_progress,
     progress_update_interval_seconds,
     recover_expired_jobs,
@@ -162,6 +165,85 @@ class BacktestJobServiceTests(unittest.TestCase):
         self.assertEqual(job.progress["phase"], "queued")
         self.assertEqual(job.progress["percent"], 0.0)
         self.assertIsNone(job.progress["completed_days"])
+
+    def _verification_job(self):
+        experiment = ResearchExperiment(research_topic_id='fixture', idempotency_key=str(uuid4()))
+        self.db.add(experiment); self.db.flush()
+        round_ = ExperimentRound(experiment_id=experiment.id, ordinal=1)
+        self.db.add(round_); self.db.flush()
+        candidate = ExperimentCandidate(experiment_id=experiment.id, round_id=round_.id,
+            ordinal=1, params_hash='fixture')
+        self.db.add(candidate); self.db.flush()
+        run = self._run()
+        job = enqueue_backtest_job(self.db, run=run, source='verification', max_attempts=1,
+            payload={'strategy_id': str(self.strategy.id), 'candidate_id': str(candidate.id),
+                     'start_date': '2025-01-01', 'end_date': '2025-01-02'})
+        candidate.aggregate_metrics = {'verification': {'status': 'queued', 'runId': str(run.id)}}
+        job.status = 'running'; job.attempt = 1; job.claimed_by = 'fixture'
+        job.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        self.db.commit()
+        return job, candidate
+
+    def test_verification_lease_recovery_updates_candidate_terminal_state(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                job, candidate = self._verification_job()
+                if cancel:
+                    job.cancel_requested_at = datetime.now(UTC); self.db.commit()
+                recover_expired_jobs(self.db)
+                self.db.refresh(candidate)
+                self.assertEqual(candidate.aggregate_metrics['verification']['status'], 'cancelled' if cancel else 'failed')
+
+    def test_verification_engine_failure_is_visible_and_retryable(self):
+        job, candidate = self._verification_job()
+        with patch('src.services.backtest_job_service.SessionLocal', side_effect=lambda: Session(self.engine)), \
+                patch('src.services.backtest_job_service.Thread'), \
+                patch('src.services.backtest_job_service.run_backtest', side_effect=ValueError('Native input rejected')), \
+                patch('src.services.backtest_job_service.log.exception'):
+            execute_backtest_job(job.id, worker_id='fixture')
+        self.db.expire_all()
+        self.assertEqual(candidate.aggregate_metrics['verification']['status'], 'failed')
+        self.assertEqual(candidate.aggregate_metrics['verification']['error'], 'Native input rejected')
+        retried = retry_failed_backtest_job(self.db, job.run_id)
+        self.assertEqual(candidate.aggregate_metrics['verification']['status'], 'queued')
+        self.assertEqual(candidate.aggregate_metrics['verification']['runId'], str(retried.id))
+
+    def test_worker_scope_comes_from_research_ownership_and_frozen_input_not_payload_flag(self):
+        for source, prepared, expected in [('manual', 'approved', 'full'), ('research', None, 'full'),
+                ('research', 'comparison', 'full'), ('research', 'approved', 'forward_only')]:
+            with self.subTest(source=source, prepared=prepared):
+                run=self._run()
+                payload={'strategy_id':str(self.strategy.id),'start_date':'2025-01-01','end_date':'2025-01-02',
+                    'required_validation_scope':'forward_only'}
+                if prepared:
+                    payload['prepared_dataset']={'manifest':
+                        {'research_scope_fingerprint':'approved'} if prepared == 'approved' else {}}
+                job=enqueue_backtest_job(self.db,run=run,source=source,payload=payload,max_attempts=1)
+                job.status='running';job.attempt=1;job.claimed_by='scope-test';self.db.commit()
+                with patch('src.services.backtest_job_service.SessionLocal',side_effect=lambda:Session(self.engine)), \
+                        patch('src.services.backtest_job_service.Thread'), \
+                        patch('src.services.backtest_job_service.run_backtest',side_effect=ValueError('stop after scope assertion')) as native, \
+                        patch('src.services.backtest_job_service.log.exception'):
+                    execute_backtest_job(job.id,worker_id='scope-test')
+                    self.assertEqual(native.call_args.kwargs['required_validation_scope'],expected)
+
+    def test_expired_verification_does_not_start_native_execution(self):
+        job, candidate = self._verification_job()
+        plan = ResearchPlan(topic_id='fixture', revision=1,
+            spec={'stop_policy': {'maxDurationSeconds': 60}}, snapshot={},
+            approved_at=datetime.now(UTC) - timedelta(minutes=2))
+        self.db.add(plan); self.db.flush()
+        job.payload = {**job.payload, 'research_plan_id': plan.id}
+        self.db.commit()
+        with patch('src.services.backtest_job_service.SessionLocal', side_effect=lambda: Session(self.engine)), \
+                patch('src.services.backtest_job_service.run_backtest') as native, \
+                patch('src.services.backtest_job_service.log.exception'):
+            execute_backtest_job(job.id, worker_id='fixture')
+            native.assert_not_called()
+        self.db.expire_all()
+        self.assertEqual(job.status, 'failed')
+        self.assertEqual(candidate.aggregate_metrics['verification']['status'], 'failed')
+        self.assertIn('duration has elapsed', candidate.aggregate_metrics['verification']['error'])
 
     def test_manual_retry_creates_one_new_queued_run_and_preserves_failure(self) -> None:
         run = self._run()

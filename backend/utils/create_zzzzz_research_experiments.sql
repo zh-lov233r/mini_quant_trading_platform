@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS experiment_candidates (
     experiment_id UUID NOT NULL REFERENCES research_experiments(id) ON DELETE CASCADE,
     round_id UUID NOT NULL REFERENCES experiment_rounds(id) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL,
+    is_baseline BOOLEAN NOT NULL DEFAULT FALSE,
     parameter_overrides JSONB NOT NULL DEFAULT '{}'::jsonb,
     params JSONB NOT NULL DEFAULT '{}'::jsonb,
     params_hash VARCHAR(64) NOT NULL,

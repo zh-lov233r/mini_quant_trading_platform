@@ -1,5 +1,6 @@
+import surface from "./strategy-allocations.module.css";
 import { useEffect } from "react";
-import { useRouter } from "next/router";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 
 import { useI18n } from "@/i18n/provider";
 
@@ -12,7 +13,7 @@ export default function StrategyAllocationsRedirectPage() {
   }, [router]);
 
   return (
-    <p style={{ padding: 24 }}>
+    <p className={surface.surface1}>
       {locale === "zh-CN"
         ? "正在跳转到 Paper Trading 工作台..."
         : "Redirecting to the Paper Trading workspace..."}

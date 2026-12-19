@@ -1,0 +1,10 @@
+import http from './client';
+import {researchBrowser} from './research-browser';
+import type {ProjectStrategyPage,ProjectStrategyLink,ProjectStrategyPurpose,ProjectPaperPage} from '@/types/project-workbench';
+const base=(id:string)=>`/api/research/projects/${encodeURIComponent(id)}`;
+const write=(method:string,body?:unknown):RequestInit=>({method,headers:{'Idempotency-Key':crypto.randomUUID()},...(body===undefined?{}:{body:JSON.stringify(body)})});
+export const getProjectStrategies=(projectId:string,offset=0)=>http<ProjectStrategyPage>(`${base(projectId)}/strategies?limit=20&offset=${offset}`,{method:'GET'});
+export const linkProjectStrategy=(projectId:string,strategyId:string,purpose:ProjectStrategyPurpose,note:string)=>researchBrowser<ProjectStrategyLink>(`${base(projectId)}/strategies`,write('POST',{strategy_id:strategyId,purpose,note}));
+export const updateProjectStrategy=(projectId:string,strategyId:string,link:ProjectStrategyLink)=>researchBrowser<ProjectStrategyLink>(`${base(projectId)}/strategies/${encodeURIComponent(strategyId)}`,write('PUT',link));
+export const unlinkProjectStrategy=(projectId:string,strategyId:string,revision:number)=>researchBrowser<{strategy_id:string;removed:boolean}>(`${base(projectId)}/strategies/${encodeURIComponent(strategyId)}?revision=${revision}`,write('DELETE'));
+export const getProjectPaper=(projectId:string,offset=0,limit=20)=>http<ProjectPaperPage>(`${base(projectId)}/paper?limit=${limit}&offset=${offset}`,{method:'GET'});

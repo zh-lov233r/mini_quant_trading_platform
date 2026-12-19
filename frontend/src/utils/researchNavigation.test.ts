@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { defaultChatExpanded, defaultResearchTab, selectedResearchTab, researchView, pageOffset, safeExperimentReturn } from './researchNavigation';
+import { researchActionHref,defaultChatExpanded, defaultResearchTab, selectedResearchTab, researchView, pageOffset, safeExperimentReturn } from './researchNavigation';
 import { compareTrialGroups, selectedCandidates, toggleCandidate } from './researchComparison';
 import type { ExperimentCandidate, ExperimentTrial } from '@/types/research';
 describe('research navigation and comparison', () => {
   it('uses phase defaults while preserving an explicit tab', () => {
     expect(defaultResearchTab('approval')).toBe('plan'); expect(defaultResearchTab('completed')).toBe('conclusion');
-    expect(defaultResearchTab('cancelled')).toBe('evidence'); expect(defaultResearchTab('engineering')).toBe('activity');
+    expect(defaultResearchTab('cancelled')).toBe('evidence'); expect(defaultResearchTab('engineering')).toBe('overview');
     expect(selectedResearchTab('activity', 'approval')).toBe('activity'); expect(selectedResearchTab('bad', 'analysis')).toBe('evidence');
     expect(defaultChatExpanded('analysis')).toBe(true); expect(defaultChatExpanded('experiment')).toBe(false);
     expect(researchView('bad')).toBe('attention'); expect(pageOffset('-20')).toBe(0); expect(pageOffset('41')).toBe(40);
@@ -16,7 +16,7 @@ describe('research navigation and comparison', () => {
     for (const url of ['https://evil.test'+base, '//evil.test'+base, '/research/experiments/other', '/research/experiments/e/../other']) expect(safeExperimentReturn(url, 'e')).toBe(base);
   });
   it('bounds cross-round selection and ignores candidates from another experiment', () => {
-    const candidates = ['a','b','c','d','e'].map((id, i): ExperimentCandidate => ({id,experimentId:'x',roundId:`r${i}`,ordinal:i,overrides:{},params:{},paramsHash:id,rationale:null,aggregateMetrics:{},paretoRank:null,promotedStrategyId:null}));
+    const candidates = ['a','b','c','d','e'].map((id, i): ExperimentCandidate => ({id,experimentId:'x',roundId:`r${i}`,ordinal:i,overrides:{},params:{},paramsHash:id,rationale:null,aggregateMetrics:{},paretoRank:null,promotedStrategyId:null,isBaseline:false}));
     expect(selectedCandidates('a,b,other,c,d,e', candidates).map(c => c.id)).toEqual(['a','b','c']);
     expect(toggleCandidate(['a','b','c','d'], 'e')).toEqual(['a','b','c','d']); expect(toggleCandidate(['a','b'], 'a')).toEqual(['b']);
   });
@@ -28,4 +28,19 @@ describe('research navigation and comparison', () => {
     expect(compareTrialGroups([trial], ['a'], 'in_sample', '')).toEqual([]);
     expect(compareTrialGroups([trial], ['a'], '', '')[0][1][0].metrics.total_return).toBeNull();
   });
+});
+
+it('requires a unique completed matching baseline and preserves missing metrics', async () => {
+  const {baselineMetricDelta} = await import('./researchComparison');
+  const trial: ExperimentTrial = {id:'candidate',trialKey:'candidate',ordinal:1,status:'completed',sampleKind:'out_of_sample',costScenario:'base',params:{},paramsHash:'p',windowStart:'2024-01-01',windowEnd:'2024-12-31',costConfig:{slippageBps:5},backtestRunId:null,backtestDeletedAt:null,candidateId:'candidate',metrics:{total_return:.15},attempt:1,errorCode:null,errorMessage:null,cancelRequestedAt:null};
+  const baseline = {...trial,id:'baseline',candidateId:'baseline',metrics:{total_return:.1}};
+  expect(baselineMetricDelta(trial,[baseline],'total_return')).toBeCloseTo(.05);
+  for (const rows of [[],[baseline,baseline],[{...baseline,status:'failed'}],[{...baseline,windowEnd:'2024-10-01'}],[{...baseline,metrics:{total_return:null}}]]) expect(baselineMetricDelta(trial,rows,'total_return')).toBeNull();
+});
+
+it('routes project actions to the exact topic and its required panel',()=>{
+ expect(researchActionHref('topic/id','discussion')).toBe('/research/topic%2Fid');
+ expect(researchActionHref('topic','engineering')).toBe('/research/topic?tab=plan');
+ expect(researchActionHref('topic','progress')).toBe('/research/topic?tab=evidence');
+ expect(researchActionHref('topic','conclusion')).toBe('/research/topic?tab=conclusion');
 });

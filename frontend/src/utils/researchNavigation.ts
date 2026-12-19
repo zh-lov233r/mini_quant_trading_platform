@@ -1,6 +1,10 @@
-import type { ResearchPhase } from '@/types/research-topics';
+import type { ResearchGuide,ResearchPhase } from '@/types/research-topics';
 export const researchTabs = ['overview', 'plan', 'evidence', 'conclusion', 'activity'] as const;
 export type ResearchTab = typeof researchTabs[number];
+export function researchActionHref(topicId:string,target:ResearchGuide['primary_target']):string{
+ const tab={discussion:'',plan:'plan',engineering:'plan',progress:'evidence',conclusion:'conclusion'}[target];
+ return `/research/${encodeURIComponent(topicId)}${tab?`?tab=${tab}`:''}`;
+}
 export function queryText(value: string | string[] | undefined): string { return typeof value === 'string' ? value : ''; }
 export function researchView(value: string | string[] | undefined) {
   return value === 'all' || value === 'running' || value === 'completed' ? value : 'attention';
@@ -12,7 +16,7 @@ export function defaultResearchTab(phase?: ResearchPhase): ResearchTab {
   if (phase === 'approval') return 'plan';
   if (phase === 'experiment' || phase === 'analysis' || phase === 'cancelled') return 'evidence';
   if (phase === 'completed') return 'conclusion';
-  return phase === 'engineering' ? 'activity' : 'overview';
+  return 'overview';
 }
 export function selectedResearchTab(value: string | string[] | undefined, phase?: ResearchPhase): ResearchTab {
   return researchTabs.find(tab => tab === value) ?? defaultResearchTab(phase);

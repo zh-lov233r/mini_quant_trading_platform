@@ -19,7 +19,7 @@ namespace sr = quant_kernel::support_resistance;
 namespace quant_kernel {
 namespace {
 
-constexpr int kDetectorImplementationRevision = 14;
+constexpr int kDetectorImplementationRevision = 15;
 constexpr int kRegimeLogicRevision = 4;
 constexpr const char* kEntryChannelSemantics = "support_upper_to_resistance_lower_v1";
 
@@ -535,7 +535,6 @@ sr::Config parse_support_resistance_config(const py::dict& signal, const py::dic
     result.pivot_right_bars = integer_or(signal, "pivot_right_bars", result.pivot_right_bars);
     result.detection_window = integer_or(signal, "detection_window", result.detection_window);
     result.min_line_pivots = integer_or(signal, "min_line_pivots", result.min_line_pivots);
-    result.min_line_span_sessions = integer_or(signal, "min_line_span_sessions", result.min_line_span_sessions);
     result.line_inlier_tolerance_atr = number_or(signal, "line_inlier_tolerance_atr", result.line_inlier_tolerance_atr);
     result.max_abs_slope_atr_per_session = number_or(signal, "max_abs_slope_atr_per_session", result.max_abs_slope_atr_per_session);
     result.zone_half_width_atr = number_or(signal, "zone_half_width_atr", result.zone_half_width_atr);
@@ -567,6 +566,12 @@ sr::RiskContext parse_support_risk_context(const py::dict& payload) {
 }
 
 void hydrate_support_resistance_symbol_state(sr::SymbolState& state, const py::dict& payload) {
+    const py::object births = value_for(payload, "frozen_zone_births");
+    if (!births.is_none()) {
+        state.replay_frozen_geometry = true;
+        for (const py::handle raw : py::reinterpret_borrow<py::iterable>(births))
+            state.frozen_zone_births.push_back(zone_from_python(raw));
+    }
     const py::object zone_timeline = value_for(payload, "zone_timeline");
     if (!zone_timeline.is_none()) {
         for (const py::handle raw : py::reinterpret_borrow<py::iterable>(zone_timeline)) {
@@ -776,7 +781,7 @@ void bind_support_resistance(py::module_& module) {
         result["regime_logic_revision"] = kRegimeLogicRevision;
         result["max_zones_per_kind"] = integer_or(signal, "max_zones_per_kind", 3);
         result["pivot_tolerance_atr"] = number_or(signal, "pivot_tolerance_atr", 0.05);
-        for (const char* key : {"pivot_left_bars", "pivot_right_bars", "detection_window", "min_line_pivots", "min_line_span_sessions", "line_inlier_tolerance_atr", "max_abs_slope_atr_per_session", "zone_half_width_atr", "decay_half_life"}) {
+        for (const char* key : {"pivot_left_bars", "pivot_right_bars", "detection_window", "min_line_pivots", "line_inlier_tolerance_atr", "max_abs_slope_atr_per_session", "zone_half_width_atr", "decay_half_life"}) {
             if (signal.contains(key)) result[py::str(key)] = signal[py::str(key)];
         }
         return result;

@@ -1,9 +1,16 @@
+import { useWorkspaceTab } from "@/components/workspace/WorkspaceTabContext";
+import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
+import { paperExecutionLabel, paperExecutionCountsLabel } from "@/utils/paperExecution";
+import surface from "./paper-trading.module.css";
+import { Button } from "@/components/workspace/Button";
+import { useWorkspaceConfirm } from "@/components/workspace/ConfirmProvider";
 import type { CSSProperties, FormEvent } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/workspace/WorkspaceLink";
 
 import {
   createPaperAccount,
+  reconcilePaperAccount,
   createStrategyPortfolio,
   deletePaperAccount,
   deleteStrategyPortfolio,
@@ -44,6 +51,7 @@ import type {
   PaperTradingAccountOut,
   PaperTradingAccountUpdate,
   PaperTradingWorkspaceOut,
+  PaperReconcileOut,
   StrategyPortfolioCreate,
   StrategyPortfolioWorkspaceOut,
 } from "@/types/paper-account";
@@ -55,6 +63,7 @@ import type {
 } from "@/types/paper-trading";
 import type { StrategyOut } from "@/types/strategy";
 import { formatDateTime, formatPercent, getStrategyCategoryPresentation } from "@/utils/strategy";
+import {allocationPercentInput} from '@/utils/paperAllocations';
 
 function toDateInputValue(dt: Date): string {
   return dt.toISOString().slice(0, 10);
@@ -63,15 +72,11 @@ function toDateInputValue(dt: Date): string {
 const TODAY_INPUT_VALUE = toDateInputValue(new Date());
 const LAST_SELECTED_PAPER_ACCOUNT_KEY = "paper-trading:last-selected-account-id";
 const LIVE_WORKSPACE_REFRESH_MS = 15_000;
-const DASHBOARD_METRIC_CARD_PROPS = {
-  labelFontSize: 12,
-  valueFontSize: 31,
-  hintFontSize: 14,
-} as const;
 
 type WorkbenchPage = "account" | "portfolios";
 
 export default function PaperTradingPage() {
+  const confirm = useWorkspaceConfirm();
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const txt = useCallback(
@@ -104,6 +109,8 @@ export default function PaperTradingPage() {
   const [secretKeyEnv, setSecretKeyEnv] = useState("ALPACA_SECRET_KEY");
   const [baseUrl, setBaseUrl] = useState("https://paper-api.alpaca.markets");
   const [timeoutSeconds, setTimeoutSeconds] = useState(20);
+  const workspaceTab = useWorkspaceTab();
+  const workspaceActive = useWorkspaceActive();
   const [accountNotes, setAccountNotes] = useState("");
 
   const [portfolioName, setPortfolioName] = useState("");
@@ -114,10 +121,13 @@ export default function PaperTradingPage() {
   const [selectedStrategyId, setSelectedStrategyId] = useState("");
   const [singleTradeDate, setSingleTradeDate] = useState(TODAY_INPUT_VALUE);
   const [multiTradeDate, setMultiTradeDate] = useState(TODAY_INPUT_VALUE);
-  const [submitSingleOrders, setSubmitSingleOrders] = useState(true);
-  const [submitMultiOrders, setSubmitMultiOrders] = useState(true);
+  const [submitSingleOrders, setSubmitSingleOrders] = useState(false);
+  const [submitMultiOrders, setSubmitMultiOrders] = useState(false);
   const [continueOnError, setContinueOnError] = useState(false);
   const [latestTradeDate, setLatestTradeDate] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+  const [reconcilePreview, setReconcilePreview] = useState<PaperReconcileOut | null>(null);
+  const [reconcileError, setReconcileError] = useState<string | null>(null);
   const [latestSingleRun, setLatestSingleRun] = useState<PaperTradingRunOut | null>(null);
   const [latestMultiRun, setLatestMultiRun] =
     useState<MultiStrategyPaperTradingRunOut | null>(null);
@@ -370,10 +380,10 @@ export default function PaperTradingPage() {
       return;
     }
     void refreshWorkspace(selectedAccountId);
-  }, [refreshWorkspace, selectedAccountId]);
+  }, [refreshWorkspace, selectedAccountId, workspaceActive]);
 
   useEffect(() => {
-    if (!selectedAccountId || typeof window === "undefined") {
+    if (!workspaceActive || !selectedAccountId || typeof window === "undefined") {
       return;
     }
 
@@ -384,6 +394,7 @@ export default function PaperTradingPage() {
       void refreshWorkspace(selectedAccountId, { silent: true });
     };
 
+    handleVisibilityChange();
     const intervalId = window.setInterval(() => {
       if (document.visibilityState !== "visible") {
         return;
@@ -397,7 +408,7 @@ export default function PaperTradingPage() {
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [refreshWorkspace, selectedAccountId]);
+  }, [refreshWorkspace, selectedAccountId, workspaceActive]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -501,7 +512,8 @@ export default function PaperTradingPage() {
       if (isEditingAccount) {
         populateAccountForm(saved);
       } else {
-        resetAccountForm();
+        workspaceTab?.dirty("form", false);
+    resetAccountForm();
       }
     } catch (err: any) {
       setAccountError(
@@ -522,7 +534,7 @@ export default function PaperTradingPage() {
     }
 
     const account = accounts.find((item) => item.id === selectedAccountId);
-    const confirmed = window.confirm(
+    const confirmed = await confirm(
       txt(
         `确认删除账户 "${account?.name || selectedAccountId}" 吗？它下面的 portfolios 和 allocations 也会一起删除。`,
         `Delete account "${account?.name || selectedAccountId}"? Its portfolios and allocations will be deleted as well.`
@@ -536,7 +548,8 @@ export default function PaperTradingPage() {
       setDeletingAccount(true);
       await deletePaperAccount(selectedAccountId);
       if (editingAccountId === selectedAccountId) {
-        resetAccountForm();
+        workspaceTab?.dirty("form", false);
+    resetAccountForm();
       }
       const remainingAccounts = accounts.filter((item) => item.id !== selectedAccountId);
       const nextAccountId = remainingAccounts[0]?.id || "";
@@ -565,6 +578,7 @@ export default function PaperTradingPage() {
   };
 
   const handleCancelAccountEdit = () => {
+    workspaceTab?.dirty("form", false);
     resetAccountForm();
   };
 
@@ -584,7 +598,6 @@ export default function PaperTradingPage() {
       name: portfolioName.trim(),
       description: portfolioDescription.trim() || null,
       strategy_ids: portfolioStrategyIds,
-      status: "active",
     };
 
     if (!payload.name) {
@@ -596,6 +609,7 @@ export default function PaperTradingPage() {
       setCreatingPortfolio(true);
       const saved = await createStrategyPortfolio(payload);
       await refreshWorkspace(selectedAccountId);
+      workspaceTab?.dirty("form", false);
       setPortfolioName("");
       setPortfolioDescription("");
       setPortfolioStrategyIds([]);
@@ -611,7 +625,7 @@ export default function PaperTradingPage() {
   };
 
   const handleDeletePortfolio = async (portfolio: StrategyPortfolioWorkspaceOut) => {
-    const confirmed = window.confirm(
+    const confirmed = await confirm(
       txt(
         `确认删除 portfolio "${portfolio.name}" 吗？它下面的 allocations 会一起删除。`,
         `Delete portfolio "${portfolio.name}"? Its allocations will be deleted as well.`
@@ -674,6 +688,21 @@ export default function PaperTradingPage() {
     }
   };
 
+  useEffect(() => { setReconcilePreview(null); setReconcileError(null); }, [selectedAccountId]);
+
+  const handleReconcile = async (apply: boolean) => {
+    if (!selectedAccountId) return;
+    setReconciling(true);
+    setReconcileError(null);
+    try {
+      const result = await reconcilePaperAccount(selectedAccountId, apply);
+      setReconcilePreview(result);
+      if (apply) await refreshWorkspace(selectedAccountId);
+    } catch (error) {
+      setReconcileError(error instanceof Error ? error.message : txt("对账失败", "Reconciliation failed"));
+    } finally { setReconciling(false); }
+  };
+
   const handleRunMulti = async () => {
     setExecutionError(null);
 
@@ -710,6 +739,10 @@ export default function PaperTradingPage() {
   const brokerCurrency = brokerAccount?.currency || "USD";
   const portfolioHistory = displayedWorkspace?.portfolio_history || null;
   const brokerIsolation = displayedWorkspace?.broker_isolation || null;
+  const ledgerSync = displayedWorkspace?.ledger_sync;
+  const reconciliationReport = reconcilePreview ?? ledgerSync;
+  const ledgerSyncFailed = Boolean(reconcileError || ledgerSync?.status === "failed");
+  const liveExecutionBlocked = ledgerSyncFailed || displayedWorkspace?.ledger_sync?.status !== "ok" || displayedWorkspace?.ledger_sync?.isolation_status === "blocked" || brokerIsolation?.status === "blocked";
   const liveOpenPnL = useMemo(
     () =>
       (displayedWorkspace?.positions || []).reduce(
@@ -755,7 +788,7 @@ export default function PaperTradingPage() {
   const getAllocationDraftValue = useCallback(
     (portfolioId: string, strategyId: string, allocationPct: number) => {
       const key = getAllocationDraftKey(portfolioId, strategyId);
-      return allocationDrafts[key] ?? String(Math.round(allocationPct * 10000) / 100);
+      return allocationDrafts[key] ?? allocationPercentInput(allocationPct);
     },
     [allocationDrafts, getAllocationDraftKey]
   );
@@ -861,13 +894,13 @@ export default function PaperTradingPage() {
           allocation_pct: parsed / 100,
           capital_base: item.capital_base ?? null,
           allow_fractional: item.allow_fractional,
-          auto_run_enabled: getAutoRunDraftValue(
+          auto_run_enabled: portfolio.status === "draft" ? false : getAutoRunDraftValue(
             portfolio.id,
             item.strategy_id,
             item.auto_run_enabled
           ),
           notes: item.notes ?? null,
-          status: item.allocation_status || "active",
+          status: portfolio.status === "draft" ? "draft" : item.allocation_status,
         });
       }
 
@@ -907,9 +940,9 @@ export default function PaperTradingPage() {
       )}
       actions={
         <>
-          <button type="button" onClick={() => void handleRefreshClick()} style={headerButtonStyle}>
+          <Button variant="secondary" type="button" onClick={() => void handleRefreshClick()} className={surface.headerButton}>
             {txt("刷新", "Refresh")}
-          </button>
+          </Button>
           {activeWorkbenchPage !== "portfolios" ? <WorkspaceDialog triggerLabel={txt("账户与风险", "Account & Risk")} title={txt("账户与风险", "Account & Risk")}>
             <ContextStack>
               <ContextGroup title={currentAccount?.name || txt("账户概览", "Account Overview")}>
@@ -952,17 +985,17 @@ export default function PaperTradingPage() {
         </>
       }
     >
-      {loading ? <div style={panelStyle}>{txt("加载中...", "Loading...")}</div> : null}
-      {error ? <div style={{ ...panelStyle, ...errorPanelStyle }}>{error}</div> : null}
+      {loading ? <div className={surface.panel}>{txt("加载中...", "Loading...")}</div> : null}
+      {error ? <div className={surface.surface1}>{error}</div> : null}
 
       {!loading && accounts.length === 0 ? (
-        <div style={emptyHeroStyle}>
-          <div style={{ maxWidth: 720 }}>
-            <div style={eyebrowStyle}>{txt("从账户开始", "Start From Accounts")}</div>
-            <h2 style={heroTitleStyle}>
+        <div className={surface.emptyHero}>
+          <div className={surface.surface2}>
+            <div className={surface.eyebrow}>{txt("从账户开始", "Start From Accounts")}</div>
+            <h2 className={surface.heroTitle}>
               {txt("先接入一套 Alpaca paper account", "Connect an Alpaca paper account first")}
             </h2>
-            <p style={heroBodyStyle}>
+            <p className={surface.heroBody}>
               {txt(
                 "新工作台不再自动创建 default 账户或 default portfolio。你创建的每个账户和 portfolio 都是显式数据，也都可以删除。",
                 "The new workspace no longer auto-creates default accounts or portfolios. Every account and portfolio is explicit and deletable."
@@ -970,260 +1003,271 @@ export default function PaperTradingPage() {
             </p>
           </div>
 
-          <form onSubmit={handleSaveAccount} style={formCardStyle}>
-            <div style={sectionTitleRowStyle}>
-              <h3 style={sectionTitleStyle}>{txt("创建 Paper Account", "Create Paper Account")}</h3>
+          <form onSubmit={handleSaveAccount} className={surface.formCard}>
+            <div className={surface.sectionTitleRow}>
+              <h3 className={surface.sectionTitle}>{txt("创建 Paper Account", "Create Paper Account")}</h3>
               <Badge tone="info">Alpaca</Badge>
             </div>
-            <label style={fieldStyle}>
-              <span style={fieldLabelStyle}>{txt("账户名", "Account Name")}</span>
+            <label className={surface.field}>
+              <span className={surface.fieldLabel}>{txt("账户名", "Account Name")}</span>
               <input
                 value={accountName}
                 onChange={(event) => setAccountName(event.target.value)}
                 placeholder={txt("例如 us-paper-main", "For example us-paper-main")}
-                style={inputStyle}
+                className={surface.input}
               />
             </label>
-            <label style={fieldStyle}>
-              <span style={fieldLabelStyle}>{txt("API Key 环境变量", "API Key Env")}</span>
+            <label className={surface.field}>
+              <span className={surface.fieldLabel}>{txt("API Key 环境变量", "API Key Env")}</span>
               <input
                 value={apiKeyEnv}
                 onChange={(event) => setApiKeyEnv(event.target.value)}
                 placeholder="ALPACA_KEY_1"
-                style={inputStyle}
+                className={surface.input}
               />
             </label>
-            <label style={fieldStyle}>
-              <span style={fieldLabelStyle}>{txt("Secret Key 环境变量", "Secret Key Env")}</span>
+            <label className={surface.field}>
+              <span className={surface.fieldLabel}>{txt("Secret Key 环境变量", "Secret Key Env")}</span>
               <input
                 value={secretKeyEnv}
                 onChange={(event) => setSecretKeyEnv(event.target.value)}
                 placeholder="ALPACA_SECRET_1"
-                style={inputStyle}
+                className={surface.input}
               />
             </label>
-            <label style={fieldStyle}>
-              <span style={fieldLabelStyle}>{txt("Base URL", "Base URL")}</span>
+            <label className={surface.field}>
+              <span className={surface.fieldLabel}>{txt("Base URL", "Base URL")}</span>
               <input
                 value={baseUrl}
                 onChange={(event) => setBaseUrl(event.target.value)}
                 placeholder="https://paper-api.alpaca.markets"
-                style={inputStyle}
+                className={surface.input}
               />
             </label>
-            <label style={fieldStyle}>
-              <span style={fieldLabelStyle}>{txt("超时秒数", "Timeout Seconds")}</span>
+            <label className={surface.field}>
+              <span className={surface.fieldLabel}>{txt("超时秒数", "Timeout Seconds")}</span>
               <input
                 value={timeoutSeconds}
                 onChange={(event) => setTimeoutSeconds(Number(event.target.value))}
                 type="number"
                 min="1"
                 step="1"
-                style={inputStyle}
+                className={surface.input}
               />
             </label>
-            <label style={fieldStyle}>
-              <span style={fieldLabelStyle}>{txt("备注", "Notes")}</span>
+            <label className={surface.field}>
+              <span className={surface.fieldLabel}>{txt("备注", "Notes")}</span>
               <textarea
                 value={accountNotes}
                 onChange={(event) => setAccountNotes(event.target.value)}
                 rows={3}
-                style={{ ...inputStyle, resize: "vertical" }}
+                className={surface.surface3}
               />
             </label>
-            {accountError ? <div style={errorTextStyle}>{accountError}</div> : null}
-            <button type="submit" disabled={creatingAccount} style={primaryButtonStyle}>
+            {accountError ? <div className={surface.errorText}>{accountError}</div> : null}
+            <Button variant="primary" type="submit" disabled={creatingAccount} className={surface.primaryButton}>
               {creatingAccount
                 ? txt("创建中...", "Creating...")
                 : txt("创建账户", "Create Account")}
-            </button>
+            </Button>
           </form>
         </div>
       ) : null}
 
       {!loading && accounts.length > 0 ? (
-        <div style={{ display: "grid", gap: 18 }}>
-          <section style={heroPanelStyle}>
-            <div style={toolbarRowStyle}>
+        <div className={surface.surface4}>
+          <section className={surface.heroPanel} aria-label={txt("本地账本对账", "Local ledger reconciliation")}>
+            <h2>{txt("本地账本对账", "Local ledger reconciliation")}</h2>
+            <p>{txt("读取券商数据不会更新本地成交账本。对账只读取券商并同步本地记录，不下单或撤单。", "Fetching broker data does not update the local fill ledger. Reconciliation reads the broker and updates local records without placing or canceling orders.")}</p>
+            <div className={surface.toolbarActions}>
+              <Badge className={surface.executionBadge} tone={!ledgerSyncFailed && ledgerSync?.status === "ok" ? "success" : "warning"}>
+                {ledgerSyncFailed ? txt("同步失败，已阻止新单", "Synchronization failed; new orders blocked") : ledgerSync?.status === "ok" ? txt("账本已同步", "Ledger synchronized") : txt("账本待同步", "Ledger needs synchronization")}
+              </Badge>
+              <span>{txt("最近成功", "Last success")}: {displayedWorkspace?.ledger_sync?.last_success_at ? formatDateTime(displayedWorkspace.ledger_sync.last_success_at, locale) : "—"}</span>
+              <span>{txt("未终态订单", "Unsettled orders")}: {displayedWorkspace?.ledger_sync?.pending_order_count ?? "—"}</span>
+              <Button variant="secondary" disabled={reconciling} onClick={() => void handleReconcile(false)}>{txt("预览对账差异", "Preview reconciliation")}</Button>
+              <Button variant="secondary" disabled={reconciling} onClick={() => void handleReconcile(true)}>{txt("同步本地账本", "Synchronize local ledger")}</Button>
+            </div>
+            {reconciliationReport?.isolation_status === "blocked" ? <p className={surface.warningStrip}>{txt("新单已阻止：存在持仓差异或待确认提交", "New orders blocked: position differences or unconfirmed submissions")}</p> : null}
+            {reconcileError || displayedWorkspace?.ledger_sync?.error ? <p role="alert">{reconcileError || displayedWorkspace?.ledger_sync?.error}</p> : null}
+            {reconciliationReport ? <div aria-live="polite">
+              {reconcilePreview ? <p>{reconcilePreview.applied ? txt("本地同步完成", "Local synchronization completed") : txt("预览完成，未写入", "Preview completed, no records written")}: {reconcilePreview.changed_orders.length} {txt("笔订单变化", "order changes")}</p> : null}
+              {reconciliationReport.changed_orders.map(order => <p key={order.order_id}>{order.symbol}: {order.before} → {order.after} ({order.filled_qty})</p>)}
+              {reconciliationReport.position_differences.map(position => <p key={position.symbol}>{position.symbol}: {txt("本地 / 券商", "Local / broker")} {position.local_qty} / {position.broker_qty}</p>)}
+              {reconciliationReport.warnings.map(warning => <p key={warning}>{warning}</p>)}
+            </div> : null}
+          </section>
+          <section className={surface.heroPanel}>
+            <div className={surface.toolbarRow}>
               <div>
-                <div style={eyebrowStyle}>{txt("当前账户", "Current Account")}</div>
-                <h2 style={sectionHeroTitleStyle}>
+                <div className={surface.eyebrow}>{txt("当前账户", "Current Account")}</div>
+                <h2 className={surface.sectionHeroTitle}>
                   {currentAccount?.name || displayedWorkspace?.account.name || "-"}
                 </h2>
-                <p style={heroMetaStyle}>
+                <p className={surface.heroMeta}>
                   {txt("支持切换账户、查看实时账户状态和本地工作台数据。", "Switch accounts and inspect both live broker data and local workspace records.")}
                 </p>
               </div>
-              <div style={toolbarActionsStyle}>
+              <div className={surface.toolbarActions}>
                 <Badge tone={displayedWorkspace?.broker_sync.status === "ok" ? "success" : "warning"}>
                   {displayedWorkspace?.broker_sync.status === "ok"
-                    ? txt("Alpaca 已同步", "Alpaca Synced")
-                    : txt("Alpaca 同步失败", "Alpaca Sync Failed")}
+                    ? txt("券商数据已读取", "Broker data fetched")
+                    : txt("券商读取失败", "Broker fetch failed")}
                 </Badge>
                 {displayedWorkspace?.broker_sync.fetched_at ? (
-                  <span style={mutedTextStyle}>
-                    {txt("最近同步", "Last sync")} {formatDateTime(displayedWorkspace.broker_sync.fetched_at, locale)}
+                  <span className={surface.mutedText}>
+                    {txt("最近读取", "Last fetched")} {formatDateTime(displayedWorkspace.broker_sync.fetched_at, locale)}
                   </span>
                 ) : null}
-                <span style={mutedTextStyle}>
+                <span className={surface.mutedText}>
                   {txt("市场价格与收益每 15 秒自动刷新", "Market prices and P/L refresh every 15 seconds")}
                 </span>
-                <div style={accountSwitcherWrapStyle} ref={accountMenuRef}>
-                  <button
+                <div className={surface.accountSwitcherWrap} ref={accountMenuRef}>
+                  <Button variant="secondary"
                     type="button"
                     onClick={() => setAccountMenuOpen((current) => !current)}
-                    style={accountMenuButtonStyle(accountMenuOpen)}
+                    className={surface.accountMenuButtonBase} style={accountMenuButtonStyle(accountMenuOpen)}
                   >
-                    <span style={accountMenuButtonTextStyle}>
+                    <span className={surface.accountMenuButtonText}>
                       {currentAccount?.name || txt("暂无账户", "No accounts yet")}
                     </span>
-                    <span style={accountMenuChevronStyle(accountMenuOpen)}>▾</span>
-                  </button>
+                    <span className={surface.accountMenuChevronBase} style={accountMenuChevronStyle(accountMenuOpen)}>▾</span>
+                  </Button>
                   {accountMenuOpen ? (
-                    <div style={accountMenuListStyle}>
+                    <div className={surface.accountMenuList}>
                       {accounts.length === 0 ? (
-                        <div style={accountMenuEmptyStyle}>
+                        <div className={surface.accountMenuEmpty}>
                           {txt("暂无账户", "No accounts yet")}
                         </div>
                       ) : (
                         accounts.map((item) => (
-                          <button
+                          <Button variant="secondary"
                             key={item.id}
                             type="button"
                             onClick={() => handleSelectAccount(item.id)}
-                            style={accountMenuItemStyle(item.id === selectedAccountId)}
+                            className={surface.accountMenuItemBase} style={accountMenuItemStyle(item.id === selectedAccountId)}
                           >
                             {item.name}
-                          </button>
+                          </Button>
                         ))
                       )}
                     </div>
                   ) : null}
                 </div>
-                <button
+                <Button variant="secondary"
                   type="button"
                   onClick={handleEditAccount}
-                  style={secondaryButtonStyle}
+                  className={surface.primaryButton}
                 >
                   {txt("编辑账户", "Edit Account")}
-                </button>
-                <button
+                </Button>
+                <Button variant="danger"
                   type="button"
                   onClick={() => void handleDeleteAccount()}
                   disabled={deletingAccount}
-                  style={dangerButtonStyle}
+                  className={surface.dangerButton}
                 >
                   {deletingAccount
                     ? txt("删除中...", "Deleting...")
                     : txt("删除账户", "Delete Account")}
-                </button>
+                </Button>
               </div>
             </div>
             {displayedWorkspace?.broker_sync.error ? (
-              <div style={warningStripStyle}>{displayedWorkspace.broker_sync.error}</div>
+              <div className={surface.warningStrip}>{displayedWorkspace.broker_sync.error}</div>
             ) : null}
           </section>
 
-          <section style={workbenchSwitchBarStyle}>
-            <button
+          <section className={surface.workbenchSwitchBar}>
+            <Button variant="secondary"
               type="button"
               onClick={() => setActiveWorkbenchPage("account")}
-              style={workbenchPageButtonStyle(activeWorkbenchPage === "account")}
+              className={surface.workbenchPageButtonBase} style={workbenchPageButtonStyle(activeWorkbenchPage === "account")}
             >
               {txt("账户概览", "Account Overview")}
-            </button>
-            <button
+            </Button>
+            <Button variant="secondary"
               type="button"
               onClick={() => setActiveWorkbenchPage("portfolios")}
-              style={workbenchPageButtonStyle(activeWorkbenchPage === "portfolios")}
+              className={surface.workbenchPageButtonBase} style={workbenchPageButtonStyle(activeWorkbenchPage === "portfolios")}
             >
               {txt("Portfolio 管理", "Portfolio Management")}
-            </button>
+            </Button>
           </section>
 
           {activeWorkbenchPage === "account" ? (
             <>
-              <section style={metricGridStyle}>
+              <section className={surface.metricGrid}>
                 <MetricCard
-                  {...DASHBOARD_METRIC_CARD_PROPS}
+
                   label={txt("账户权益", "Account Equity")}
                   value={formatMoney(brokerAccount?.equity, brokerCurrency)}
                   hint={txt("来自 Alpaca 实时账户的 equity。", "Live equity from the Alpaca account.")}
-                  accent="#0f766e"
                 />
                 <MetricCard
-                  {...DASHBOARD_METRIC_CARD_PROPS}
+
                   label={txt("实时浮盈", "Live Unrealized P/L")}
                   value={formatSignedMoney(liveOpenPnL, brokerCurrency)}
                   hint={txt(
                     `按当前市场价格汇总全部持仓的未实现盈亏。当前收益率 ${formatSignedPercent(liveOpenReturnPct, 2)}。`,
                     `Aggregated unrealized P/L across all open positions at current market prices. Current return ${formatSignedPercent(liveOpenReturnPct, 2)}.`
                   )}
-                  accent={liveOpenPnL >= 0 ? "#22c55e" : "#f97316"}
                 />
                 <MetricCard
-                  {...DASHBOARD_METRIC_CARD_PROPS}
+
                   label={txt("今日权益变化", "Today's Equity Change")}
                   value={formatSignedMoney(liveDailyPnL, brokerCurrency)}
                   hint={txt(
                     `相对上一笔 equity 快照的账户级变化，当前为 ${formatSignedPercent(liveDailyReturnPct, 2)}。`,
                     `Account-level change versus the last equity snapshot, currently ${formatSignedPercent(liveDailyReturnPct, 2)}.`
                   )}
-                  accent={typeof liveDailyPnL === "number" && liveDailyPnL >= 0 ? "#38bdf8" : "#fb7185"}
                 />
                 <MetricCard
-                  {...DASHBOARD_METRIC_CARD_PROPS}
+
                   label={txt("实时持仓市值", "Live Position Value")}
                   value={formatMoney(liveMarketValue, brokerCurrency)}
                   hint={txt(
                     "按 Alpaca 当前市场价格计算的全部持仓市值。",
                     "Combined market value of all open positions using current Alpaca prices."
                   )}
-                  accent="#7c3aed"
                 />
                 <MetricCard
-                  {...DASHBOARD_METRIC_CARD_PROPS}
+
                   label={txt("可用现金", "Cash")}
                   value={formatMoney(brokerAccount?.cash, brokerCurrency)}
                   hint={txt("可用现金会直接影响后续 paper order 的可执行性。", "Available cash directly affects what can be submitted next.")}
-                  accent="#ea580c"
                 />
                 <MetricCard
-                  {...DASHBOARD_METRIC_CARD_PROPS}
+
                   label={txt("Buying Power", "Buying Power")}
                   value={formatMoney(brokerAccount?.buying_power, brokerCurrency)}
                   hint={txt("当前账户 buying power。", "Current account buying power.")}
-                  accent="#0284c7"
                 />
                 <MetricCard
-                  {...DASHBOARD_METRIC_CARD_PROPS}
+
                   label={txt("当前 portfolios", "Current Portfolios")}
                   value={String(displayedWorkspace?.stats.portfolio_count || 0)}
                   hint={txt("这是当前账户下挂接的 portfolio 数量。", "Number of portfolios attached to this account.")}
-                  accent="#7c3aed"
                 />
               </section>
 
-              <section style={panelStyle}>
-                <div style={sectionTitleRowStyle}>
+              <section className={surface.panel}>
+                <div className={surface.sectionTitleRow}>
                   <div>
-                    <h3 style={sectionTitleStyle}>{txt("账户资金变动", "Account Equity History")}</h3>
-                    <p style={sectionSubtitleStyle}>
+                    <h3 className={surface.sectionTitle}>{txt("账户资金变动", "Account Equity History")}</h3>
+                    <p className={surface.sectionSubtitle}>
                       {portfolioHistory?.range_label === "SINCE_INCEPTION"
                         ? txt("从账户创建至今的 Alpaca 账户资金变化。", "Alpaca account equity from account creation through now.")
                         : txt("账户创建已超过一年，当前展示最近一年的资金变化。", "The account is older than one year, so this chart shows the most recent year.")}
                     </p>
                   </div>
                   {portfolioHistory ? (
-                    <div style={chartSummaryStyle}>
-                      <div style={chartHeadlineStyle}>
+                    <div className={surface.chartSummary}>
+                      <div className={surface.chartHeadline}>
                         {formatMoney(portfolioHistory.end_value, brokerCurrency)}
                       </div>
                       <div
-                        style={{
-                          ...chartDeltaStyle,
-                          color: portfolioHistory.absolute_change >= 0 ? "#34d399" : "#fb7185",
-                        }}
+                        className={surface.inline1} style={{ color: portfolioHistory.absolute_change >= 0 ? "var(--success)" : "var(--danger)" }}
                       >
                         {portfolioHistory.absolute_change >= 0 ? "+" : ""}
                         {formatMoney(portfolioHistory.absolute_change, brokerCurrency)} ·{" "}
@@ -1242,7 +1286,7 @@ export default function PaperTradingPage() {
                     text={txt}
                   />
                 ) : (
-                  <div style={emptyBlockStyle}>
+                  <div className={surface.emptyBlock}>
                     {txt(
                       "当前还没有可展示的账户资金历史，可能是 Alpaca 尚未返回 portfolio history。",
                       "There is no account equity history to show yet. Alpaca may not have returned portfolio history."
@@ -1253,23 +1297,19 @@ export default function PaperTradingPage() {
 
               {brokerIsolation ? (
                 <section
-                  style={{
-                    ...panelStyle,
-                    borderColor:
-                      brokerIsolation.status === "clean"
-                        ? "rgba(45, 212, 191, 0.18)"
-                        : "rgba(251, 191, 36, 0.28)",
-                  }}
+                  className={surface.inline2} style={{ borderColor: brokerIsolation.status === "clean"
+                        ? "var(--line)"
+                        : "var(--line)" }}
                 >
-                  <div style={sectionTitleRowStyle}>
-                    <h3 style={sectionTitleStyle}>{txt("账户隔离状态", "Broker Isolation")}</h3>
+                  <div className={surface.sectionTitleRow}>
+                    <h3 className={surface.sectionTitle}>{txt("账户隔离状态", "Broker Isolation")}</h3>
                     <Badge
                       tone={brokerIsolation.status === "clean" ? "success" : "warning"}
                     >
                       {brokerIsolationStatusLabel(brokerIsolation.status, txt)}
                     </Badge>
                   </div>
-                  <div style={detailGridStyle}>
+                  <div className={surface.detailGrid}>
                     <DetailItem
                       label={txt("历史外部订单", "Recent External Orders")}
                       value={String(brokerIsolation.recent_external_order_count)}
@@ -1296,15 +1336,15 @@ export default function PaperTradingPage() {
                     />
                   </div>
                   {brokerIsolation.warnings.length > 0 ? (
-                    <div style={{ display: "grid", gap: 10, marginTop: 16 }}>
+                    <div className={surface.surface5}>
                       {brokerIsolation.warnings.map((warning) => (
-                        <div key={warning} style={mutedTextStyle}>
+                        <div key={warning} className={surface.mutedText}>
                           {warning}
                         </div>
                       ))}
                     </div>
                   ) : (
-                    <div style={{ ...mutedTextStyle, marginTop: 16 }}>
+                    <div className={surface.surface6}>
                       {txt(
                         "当前没有发现会影响本地 paper ledger 的外部订单或持仓。",
                         "No broker-side activity outside the local paper ledger was detected."
@@ -1315,13 +1355,13 @@ export default function PaperTradingPage() {
               ) : null}
 
               <div className={responsiveGridStyles.paperTradingWorkspace}>
-                <div style={{ display: "grid", gap: 18, minWidth: 0 }}>
-                  <section style={panelStyle}>
-                    <div style={sectionTitleRowStyle}>
-                      <h3 style={sectionTitleStyle}>{txt("账户明细", "Account Details")}</h3>
+                <div className={surface.surface7}>
+                  <section className={surface.panel}>
+                    <div className={surface.sectionTitleRow}>
+                      <h3 className={surface.sectionTitle}>{txt("账户明细", "Account Details")}</h3>
                       <Badge tone="info">{brokerAccount?.account_number || "Alpaca"}</Badge>
                     </div>
-                    <div style={detailGridStyle}>
+                    <div className={surface.detailGrid}>
                       <DetailItem label={txt("状态", "Status")} value={brokerAccount?.status || "-"} />
                       <DetailItem label={txt("币种", "Currency")} value={brokerAccount?.currency || "-"} />
                       <DetailItem label={txt("Portfolio Value", "Portfolio Value")} value={formatMoney(brokerAccount?.portfolio_value, brokerCurrency)} />
@@ -1335,9 +1375,9 @@ export default function PaperTradingPage() {
                     </div>
                   </section>
 
-                  <section style={panelStyle}>
-                    <div style={sectionTitleRowStyle}>
-                      <h3 style={sectionTitleStyle}>{txt("本地交易明细", "Local Transaction History")}</h3>
+                  <section className={surface.panel}>
+                    <div className={surface.sectionTitleRow}>
+                      <h3 className={surface.sectionTitle}>{txt("本地交易明细", "Local Transaction History")}</h3>
                       <Badge>{String(displayedWorkspace?.recent_transactions.length || 0)}</Badge>
                     </div>
                     <DataTable
@@ -1361,10 +1401,7 @@ export default function PaperTradingPage() {
                         formatMoney(item.price, brokerCurrency),
                         <span
                           key={`${item.id}-cash-flow`}
-                          style={{
-                            color: item.net_cash_flow >= 0 ? "#22c55e" : "#f97316",
-                            fontWeight: 700,
-                          }}
+                          className={surface.inline3} style={{ color: item.net_cash_flow >= 0 ? "var(--success)" : "var(--danger)" }}
                         >
                           {formatMoney(item.net_cash_flow, brokerCurrency)}
                         </span>,
@@ -1374,10 +1411,10 @@ export default function PaperTradingPage() {
                   </section>
                 </div>
 
-                <div style={{ display: "grid", gap: 18, minWidth: 0 }}>
-                  <section style={panelStyle}>
-                    <div style={sectionTitleRowStyle}>
-                      <h3 style={sectionTitleStyle}>{txt("Alpaca 持仓", "Alpaca Positions")}</h3>
+                <div className={surface.surface7}>
+                  <section className={surface.panel}>
+                    <div className={surface.sectionTitleRow}>
+                      <h3 className={surface.sectionTitle}>{txt("Alpaca 持仓", "Alpaca Positions")}</h3>
                       <Badge>{String(displayedWorkspace?.positions.length || 0)}</Badge>
                     </div>
                     <DataTable
@@ -1404,19 +1441,13 @@ export default function PaperTradingPage() {
                         formatMoney(item.market_value, brokerCurrency),
                         <span
                           key={`${item.symbol}-pl`}
-                          style={{
-                            color: (item.unrealized_pl || 0) >= 0 ? "#22c55e" : "#f97316",
-                            fontWeight: 700,
-                          }}
+                          className={surface.inline4} style={{ color: (item.unrealized_pl || 0) >= 0 ? "var(--success)" : "var(--danger)" }}
                         >
                           {formatMoney(item.unrealized_pl, brokerCurrency)}
                         </span>,
                         <span
                           key={`${item.symbol}-plpc`}
-                          style={{
-                            color: (item.unrealized_plpc || 0) >= 0 ? "#22c55e" : "#f97316",
-                            fontWeight: 700,
-                          }}
+                          className={surface.inline5} style={{ color: (item.unrealized_plpc || 0) >= 0 ? "var(--success)" : "var(--danger)" }}
                         >
                           {formatSignedPercent(item.unrealized_plpc ?? null, 2)}
                         </span>,
@@ -1425,9 +1456,9 @@ export default function PaperTradingPage() {
                     />
                   </section>
 
-                  <section style={panelStyle}>
-                    <div style={sectionTitleRowStyle}>
-                      <h3 style={sectionTitleStyle}>{txt("最近订单", "Recent Orders")}</h3>
+                  <section className={surface.panel}>
+                    <div className={surface.sectionTitleRow}>
+                      <h3 className={surface.sectionTitle}>{txt("最近订单", "Recent Orders")}</h3>
                       <Badge>{String(displayedWorkspace?.recent_orders.length || 0)}</Badge>
                     </div>
                     <DataTable
@@ -1453,14 +1484,14 @@ export default function PaperTradingPage() {
                     />
                   </section>
 
-                  <section style={panelStyle}>
-                    <div style={sectionTitleRowStyle}>
-                      <h3 style={sectionTitleStyle}>{txt("快速执行", "Quick Execution")}</h3>
+                  <section className={surface.panel}>
+                    <div className={surface.sectionTitleRow}>
+                      <h3 className={surface.sectionTitle}>{txt("快速执行", "Quick Execution")}</h3>
                       <Badge tone="warning">{txt("可选 dry run", "Dry Run Ready")}</Badge>
                     </div>
-                    <form onSubmit={handleRunSingle} style={formGridStyle}>
-                      <div style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("Portfolio", "Portfolio")}</span>
+                    <form onSubmit={handleRunSingle} className={surface.formGrid}>
+                      <div className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("Portfolio", "Portfolio")}</span>
                         <SearchableSelect
                           value={selectedPortfolioName}
                           onValueChange={setSelectedPortfolioName}
@@ -1472,7 +1503,7 @@ export default function PaperTradingPage() {
                               `${item.active_allocation_count} active allocations`,
                             ),
                             keywords: [item.id],
-                            accent: "#2dd4bf",
+                            accent: "var(--accent)",
                           }))}
                           ariaLabel={txt("选择 Portfolio", "Select portfolio")}
                           placeholder={txt("请选择 Portfolio", "Select a portfolio")}
@@ -1482,8 +1513,8 @@ export default function PaperTradingPage() {
                           disabled={runnablePortfolios.length === 0}
                         />
                       </div>
-                      <div style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("策略", "Strategy")}</span>
+                      <div className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("策略", "Strategy")}</span>
                         <SearchableSelect
                           value={selectedStrategyId}
                           onValueChange={setSelectedStrategyId}
@@ -1505,25 +1536,25 @@ export default function PaperTradingPage() {
                           disabled={activeStrategies.length === 0}
                         />
                       </div>
-                      <label style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("单策略日期", "Single Run Date")}</span>
+                      <label className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("单策略日期", "Single Run Date")}</span>
                         <input
                           type="date"
                           value={singleTradeDate}
                           onChange={(event) => setSingleTradeDate(event.target.value)}
-                          style={inputStyle}
+                          className={surface.input}
                         />
                       </label>
-                      <label style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("多策略日期", "Multi Run Date")}</span>
+                      <label className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("多策略日期", "Multi Run Date")}</span>
                         <input
                           type="date"
                           value={multiTradeDate}
                           onChange={(event) => setMultiTradeDate(event.target.value)}
-                          style={inputStyle}
+                          className={surface.input}
                         />
                       </label>
-                      <label style={checkboxStyle}>
+                      <label className={surface.checkbox}>
                         <input
                           type="checkbox"
                           checked={submitSingleOrders}
@@ -1531,7 +1562,7 @@ export default function PaperTradingPage() {
                         />
                         <span>{txt("单策略真实提交到 Alpaca", "Submit single run orders to Alpaca")}</span>
                       </label>
-                      <label style={checkboxStyle}>
+                      <label className={surface.checkbox}>
                         <input
                           type="checkbox"
                           checked={submitMultiOrders}
@@ -1539,7 +1570,7 @@ export default function PaperTradingPage() {
                         />
                         <span>{txt("多策略真实提交到 Alpaca", "Submit multi-run orders to Alpaca")}</span>
                       </label>
-                      <label style={checkboxStyle}>
+                      <label className={surface.checkbox}>
                         <input
                           type="checkbox"
                           checked={continueOnError}
@@ -1548,66 +1579,71 @@ export default function PaperTradingPage() {
                         <span>{txt("多策略遇错继续", "Continue multi-run after errors")}</span>
                       </label>
                       {latestTradeDate ? (
-                        <div style={mutedTextStyle}>
+                        <div className={surface.mutedText}>
                           {txt("最新可用交易日", "Latest available trade date")}: {latestTradeDate}
                         </div>
                       ) : null}
-                      {executionError ? <div style={errorTextStyle}>{executionError}</div> : null}
-                      <div style={buttonRowStyle}>
-                        <button type="submit" disabled={runningSingle} style={primaryButtonStyle}>
+                      {executionError ? <div className={surface.errorText}>{executionError}</div> : null}
+                      <div className={surface.buttonRow}>
+                        <Button variant="primary" type="submit" disabled={runningSingle || (submitSingleOrders && liveExecutionBlocked)} className={surface.primaryButton}>
                           {runningSingle
                             ? txt("执行中...", "Running...")
                             : txt("运行单策略", "Run Single")}
-                        </button>
-                        <button
+                        </Button>
+                        <Button variant="secondary"
                           type="button"
                           onClick={() => void handleRunMulti()}
-                          disabled={runningMulti}
-                          style={secondaryButtonStyle}
+                          disabled={runningMulti || (submitMultiOrders && liveExecutionBlocked)}
+                          className={surface.primaryButton}
                         >
                           {runningMulti
                             ? txt("调度中...", "Dispatching...")
                             : txt("运行多策略", "Run Multi")}
-                        </button>
+                        </Button>
                       </div>
                     </form>
 
+                    {(submitSingleOrders || submitMultiOrders) && liveExecutionBlocked ? <p role="alert">{txt("真实 Paper 执行已阻止：请先同步账本并处理持仓差异。", "Paper execution is blocked: synchronize the ledger and resolve position differences first.")}</p> : null}
                     {latestSingleRun ? (
-                      <div style={resultCardStyle}>
-                        <div style={badgeRowStyle}>
-                          <Badge tone={latestSingleRun.status === "completed" ? "success" : "warning"}>
-                            {latestSingleRun.status}
+                      <div className={surface.resultCard}>
+                        <div className={surface.badgeRow}>
+                          <Badge tone={latestSingleRun.status === "completed" ? "neutral" : "warning"}>
+                            {paperExecutionLabel(latestSingleRun.execution_status, locale)}
                           </Badge>
                           <Badge tone="info">{latestSingleRun.portfolio_name}</Badge>
                         </div>
-                        <div style={detailGridStyle}>
+                        <div className={surface.detailGrid}>
                           <DetailItem label={txt("信号数", "Signals")} value={String(latestSingleRun.signal_count)} />
                           <DetailItem label={txt("订单数", "Orders")} value={String(latestSingleRun.order_count)} />
                           <DetailItem label={txt("提交数", "Submitted")} value={String(latestSingleRun.submitted_order_count)} />
-                          <DetailItem label={txt("待开盘校验", "Pending open check")} value={String(latestSingleRun.pending_order_count)} />
+                          <DetailItem label={txt("失败订单", "Failed orders")} value={String(latestSingleRun.failed_order_count)} />
+                          <DetailItem label={txt("待执行 / 待确认", "Pending execution / confirmation")} value={String(latestSingleRun.pending_order_count)} />
+                          <DetailItem label={txt("交易执行明细", "Execution counts")} value={paperExecutionCountsLabel(latestSingleRun.execution_counts, locale)} />
+                          <DetailItem label={txt("执行原因", "Execution details")} value={latestSingleRun.execution_errors.join("; ") || "—"} />
                           <DetailItem label={txt("最终权益", "Final Equity")} value={formatMoney(latestSingleRun.final_equity, brokerCurrency)} />
                         </div>
                       </div>
                     ) : null}
 
                     {latestMultiRun ? (
-                      <div style={resultCardStyle}>
-                        <div style={badgeRowStyle}>
+                      <div className={surface.resultCard}>
+                        <div className={surface.badgeRow}>
                           <Badge tone={latestMultiRun.failed_runs > 0 ? "warning" : "success"}>
-                            {latestMultiRun.completed_runs}/{latestMultiRun.total_runs}
+                            {txt("已完成计算", "Evaluations finished")}: {latestMultiRun.completed_runs}/{latestMultiRun.total_runs}
                           </Badge>
                           <Badge tone="info">{latestMultiRun.portfolio_name}</Badge>
                         </div>
-                        <div style={mutedTextStyle}>
+                        <div className={surface.mutedText}>
                           {txt("失败数", "Failed")}: {latestMultiRun.failed_runs}
+                          {latestMultiRun.results.map(result => <p key={result.run_id}>{paperExecutionLabel(result.execution_status, locale)} · {paperExecutionCountsLabel(result.execution_counts, locale)}{result.execution_errors.length ? ` · ${result.execution_errors.join("; ")}` : ""}</p>)}
                         </div>
                       </div>
                     ) : null}
                   </section>
 
-                  <section style={panelStyle}>
-                    <div style={sectionTitleRowStyle}>
-                      <h3 style={sectionTitleStyle}>
+                  <section className={surface.panel}>
+                    <div className={surface.sectionTitleRow}>
+                      <h3 className={surface.sectionTitle}>
                         {isEditingAccount
                           ? txt("编辑当前账户", "Edit Current Account")
                           : txt("新增账户", "Add Another Account")}
@@ -1616,69 +1652,69 @@ export default function PaperTradingPage() {
                         {isEditingAccount ? txt("更新配置", "Update Config") : txt("支持切换", "Switchable")}
                       </Badge>
                     </div>
-                    <form onSubmit={handleSaveAccount} style={formGridStyle}>
-                      <label style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("账户名", "Account Name")}</span>
+                    <form onSubmit={handleSaveAccount} className={surface.formGrid}>
+                      <label className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("账户名", "Account Name")}</span>
                         <input
                           value={accountName}
                           onChange={(event) => setAccountName(event.target.value)}
                           placeholder={txt("例如 us-paper-alt", "For example us-paper-alt")}
-                          style={inputStyle}
+                          className={surface.input}
                         />
                       </label>
-                      <label style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("API Key Env", "API Key Env")}</span>
+                      <label className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("API Key Env", "API Key Env")}</span>
                         <input
                           value={apiKeyEnv}
                           onChange={(event) => setApiKeyEnv(event.target.value)}
                           placeholder="ALPACA_KEY_1"
-                          style={inputStyle}
+                          className={surface.input}
                         />
                       </label>
-                      <label style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("Secret Key Env", "Secret Key Env")}</span>
+                      <label className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("Secret Key Env", "Secret Key Env")}</span>
                         <input
                           value={secretKeyEnv}
                           onChange={(event) => setSecretKeyEnv(event.target.value)}
                           placeholder="ALPACA_SECRET_1"
-                          style={inputStyle}
+                          className={surface.input}
                         />
                       </label>
-                      <label style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("Base URL", "Base URL")}</span>
+                      <label className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("Base URL", "Base URL")}</span>
                         <input
                           value={baseUrl}
                           onChange={(event) => setBaseUrl(event.target.value)}
                           placeholder="https://paper-api.alpaca.markets"
-                          style={inputStyle}
+                          className={surface.input}
                         />
                       </label>
-                      <label style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("超时秒数", "Timeout Seconds")}</span>
+                      <label className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("超时秒数", "Timeout Seconds")}</span>
                         <input
                           value={timeoutSeconds}
                           onChange={(event) => setTimeoutSeconds(Number(event.target.value))}
                           type="number"
                           min="1"
                           step="1"
-                          style={inputStyle}
+                          className={surface.input}
                         />
                       </label>
-                      <label style={fieldStyle}>
-                        <span style={fieldLabelStyle}>{txt("备注", "Notes")}</span>
+                      <label className={surface.field}>
+                        <span className={surface.fieldLabel}>{txt("备注", "Notes")}</span>
                         <textarea
                           value={accountNotes}
                           onChange={(event) => setAccountNotes(event.target.value)}
                           rows={2}
-                          style={{ ...inputStyle, resize: "vertical" }}
+                          className={surface.surface3}
                         />
                       </label>
-                      {accountError ? <div style={errorTextStyle}>{accountError}</div> : null}
-                      <div style={buttonRowStyle}>
-                        <button
+                      {accountError ? <div className={surface.errorText}>{accountError}</div> : null}
+                      <div className={surface.buttonRow}>
+                        <Button variant="primary"
                           type="submit"
                           disabled={creatingAccount || editingAccount}
-                          style={primaryButtonStyle}
+                          className={surface.primaryButton}
                         >
                           {isEditingAccount
                             ? editingAccount
@@ -1687,15 +1723,15 @@ export default function PaperTradingPage() {
                             : creatingAccount
                               ? txt("创建中...", "Creating...")
                               : txt("新增账户", "Add Account")}
-                        </button>
+                        </Button>
                         {isEditingAccount ? (
-                          <button
+                          <Button variant="secondary"
                             type="button"
                             onClick={handleCancelAccountEdit}
-                            style={secondaryButtonStyle}
+                            className={surface.primaryButton}
                           >
                             {txt("取消编辑", "Cancel")}
-                          </button>
+                          </Button>
                         ) : null}
                       </div>
                     </form>
@@ -1710,14 +1746,14 @@ export default function PaperTradingPage() {
               <WorkspaceDialog
                 triggerLabel={txt("创建 Portfolio", "Create Portfolio")}
                 title={txt("创建 Portfolio", "Create Portfolio")}
-                description={txt("为当前 Paper Account 创建并初始化策略组合。", "Create and seed a strategy portfolio for the current Paper Account.")}
+                description={txt("为当前 Paper Account 创建草稿组合，所有策略分配均为草稿且关闭自动运行。", "Create a draft portfolio with draft allocations and automatic runs disabled.")}
                 size="form"
                 triggerTone="primary"
               >
-                <div style={sectionTitleRowStyle}>
+                <div className={surface.sectionTitleRow}>
                   <div>
-                    <h3 style={sectionTitleStyle}>{txt("创建 Portfolio", "Create Portfolio")}</h3>
-                    <p style={sectionSubtitleStyle}>
+                    <h3 className={surface.sectionTitle}>{txt("创建 Portfolio", "Create Portfolio")}</h3>
+                    <p className={surface.sectionSubtitle}>
                       {txt(
                         "这个子页面专门管理当前账户下的 portfolios。创建、删除和选择执行目标都在这里完成。",
                         "This subpage is dedicated to managing portfolios under the current account. Creation, deletion, and execution-target selection all happen here."
@@ -1726,32 +1762,32 @@ export default function PaperTradingPage() {
                   </div>
                   <Badge tone="info">{currentAccount?.name || displayedWorkspace?.account.name || "-"}</Badge>
                 </div>
-                <form onSubmit={handleCreatePortfolio} style={formGridStyle}>
-                  <label style={fieldStyle}>
-                    <span style={fieldLabelStyle}>{txt("组合名称", "Portfolio Name")}</span>
+                <form onSubmit={handleCreatePortfolio} className={surface.formGrid}>
+                  <label className={surface.field}>
+                    <span className={surface.fieldLabel}>{txt("组合名称", "Portfolio Name")}</span>
                     <input
                       value={portfolioName}
                       onChange={(event) => setPortfolioName(event.target.value)}
                       placeholder={txt("例如 us-growth", "For example us-growth")}
-                      style={inputStyle}
+                      className={surface.input}
                     />
                   </label>
-                  <label style={fieldStyle}>
-                    <span style={fieldLabelStyle}>{txt("说明", "Description")}</span>
+                  <label className={surface.field}>
+                    <span className={surface.fieldLabel}>{txt("说明", "Description")}</span>
                     <textarea
                       value={portfolioDescription}
                       onChange={(event) => setPortfolioDescription(event.target.value)}
                       rows={3}
-                      style={{ ...inputStyle, resize: "vertical" }}
+                      className={surface.surface3}
                     />
                   </label>
-                  <div style={fieldStyle}>
-                    <span style={fieldLabelStyle}>{txt("初始化策略", "Seed Strategies")}</span>
-                    <div style={seedPanelStyle}>
+                  <div className={surface.field}>
+                    <span className={surface.fieldLabel}>{txt("初始化策略", "Seed Strategies")}</span>
+                    <div className={surface.seedPanel}>
                       {activeStrategies.map((item) => {
                         const checked = portfolioStrategyIds.includes(item.id);
                         return (
-                          <label key={item.id} style={seedItemStyle}>
+                          <label key={item.id} className={surface.seedItem}>
                             <input
                               type="checkbox"
                               checked={checked}
@@ -1769,22 +1805,22 @@ export default function PaperTradingPage() {
                       })}
                     </div>
                   </div>
-                  {portfolioError ? <div style={errorTextStyle}>{portfolioError}</div> : null}
-                  <div style={buttonRowStyle}>
-                    <button type="submit" disabled={creatingPortfolio} style={primaryButtonStyle}>
+                  {portfolioError ? <div className={surface.errorText}>{portfolioError}</div> : null}
+                  <div className={surface.buttonRow}>
+                    <Button variant="primary" type="submit" disabled={creatingPortfolio} className={surface.primaryButton}>
                       {creatingPortfolio
                         ? txt("创建中...", "Creating...")
                         : txt("创建 Portfolio", "Create Portfolio")}
-                    </button>
+                    </Button>
                   </div>
                 </form>
               </WorkspaceDialog>
 
-              <section style={panelStyle}>
-                <div style={sectionTitleRowStyle}>
+              <section className={surface.panel}>
+                <div className={surface.sectionTitleRow}>
                   <div>
-                    <h3 style={sectionTitleStyle}>{txt("当前账户的 Portfolios", "Portfolios In This Account")}</h3>
-                    <p style={sectionSubtitleStyle}>
+                    <h3 className={surface.sectionTitle}>{txt("当前账户的 Portfolios", "Portfolios In This Account")}</h3>
+                    <p className={surface.sectionSubtitle}>
                       {txt(
                         "切换账户后，这里的 portfolio 列表和创建目标都会自动切换。",
                         "After you switch accounts, both the portfolio list here and the creation target update automatically."
@@ -1795,28 +1831,28 @@ export default function PaperTradingPage() {
                 </div>
 
                 {workspaceLoading ? (
-                  <p style={mutedTextStyle}>{txt("正在刷新账户工作台...", "Refreshing workspace...")}</p>
+                  <p className={surface.mutedText}>{txt("正在刷新账户工作台...", "Refreshing workspace...")}</p>
                 ) : null}
 
                 {currentPortfolios.length === 0 ? (
-                  <div style={emptyBlockStyle}>
+                  <div className={surface.emptyBlock}>
                     {txt(
                       "当前账户下还没有 portfolio。先在左侧创建一个。",
                       "There are no portfolios under this account yet. Create one on the left first."
                     )}
                   </div>
                 ) : (
-                  <div style={portfolioGridStyle}>
+                  <div className={surface.portfolioGrid}>
                     {currentPortfolios.map((portfolio) => (
-                      <article key={portfolio.id} style={portfolioCardStyle}>
-                        <div style={sectionTitleRowStyle}>
+                      <article key={portfolio.id} className={surface.portfolioCard}>
+                        <div className={surface.sectionTitleRow}>
                           <div>
-                            <h4 style={portfolioTitleStyle}>{portfolio.name}</h4>
-                            <p style={portfolioBodyStyle}>
+                            <h4 className={surface.portfolioTitle}>{portfolio.name}</h4>
+                            <p className={surface.portfolioBody}>
                               {portfolio.description || txt("暂无说明", "No description yet")}
                             </p>
                           </div>
-                          <div style={buttonRowStyle}>
+                          <div className={surface.buttonRow}>
                             <Link
                               href={{
                                 pathname: "/paper-trading/portfolios/[portfolioId]",
@@ -1825,39 +1861,36 @@ export default function PaperTradingPage() {
                                   accountId: portfolio.paper_account_id,
                                 },
                               }}
-                              style={{
-                                ...smallSecondaryButtonStyle,
-                                textDecoration: "none",
-                              }}
+                              className={surface.surface8}
                             >
                               {txt("查看详情", "View Details")}
                             </Link>
-                            <button
+                            <Button variant="secondary"
                               type="button"
                               onClick={() => {
                                 setSelectedPortfolioName(portfolio.name);
                                 setActiveWorkbenchPage("account");
                               }}
-                              style={smallSecondaryButtonStyle}
+                              className={surface.smallSecondaryButton}
                             >
                               {selectedPortfolioName === portfolio.name
                                 ? txt("当前执行组合", "Selected For Runs")
                                 : txt("用于执行", "Use For Runs")}
-                            </button>
-                            <button
+                            </Button>
+                            <Button variant="danger"
                               type="button"
                               onClick={() => void handleDeletePortfolio(portfolio)}
                               disabled={deletingPortfolioId === portfolio.id}
-                              style={smallDangerButtonStyle}
+                              className={surface.smallDangerButton}
                             >
                               {deletingPortfolioId === portfolio.id
                                 ? txt("删除中...", "Deleting...")
                                 : txt("删除", "Delete")}
-                            </button>
+                            </Button>
                           </div>
                         </div>
-                        <div style={badgeRowStyle}>
-                          <Badge tone={portfolio.status === "active" ? "success" : "warning"}>
+                        <div className={surface.badgeRow}>
+                          <Badge tone={portfolio.status === "active" ? "info" : "warning"}>
                             {portfolio.status}
                           </Badge>
                           {selectedPortfolioName === portfolio.name ? (
@@ -1872,7 +1905,7 @@ export default function PaperTradingPage() {
                             )}
                           </Badge>
                         </div>
-                        <div style={detailGridStyle}>
+                        <div className={surface.detailGrid}>
                           <DetailItem
                             label={txt("最新虚拟权益", "Latest Virtual Equity")}
                             value={formatMoney(portfolio.latest_run_equity, brokerCurrency)}
@@ -1891,54 +1924,56 @@ export default function PaperTradingPage() {
                           />
                           <DetailItem
                             label={txt("最近运行", "Latest Run")}
-                            value={portfolio.latest_run_status || "-"}
+                            value={paperExecutionLabel(portfolio.latest_execution_status, locale)}
                           />
+                          <DetailItem label={txt("交易执行明细", "Execution counts")} value={paperExecutionCountsLabel(portfolio.latest_execution_counts, locale)} />
+                          <DetailItem label={txt("执行原因", "Execution details")} value={portfolio.latest_execution_errors?.join("; ") || "—"} />
                           <DetailItem
                             label={txt("最近交易", "Latest Trade")}
                             value={formatDateTime(portfolio.latest_transaction_at, locale)}
                           />
                         </div>
                         {portfolio.strategies.length > 0 ? (
-                          <div style={strategyListStyle}>
-                            <div style={allocationSummaryRowStyle}>
-                              <div style={mutedTextStyle}>
+                          <div className={surface.strategyList}>
+                            <div className={surface.allocationSummaryRow}>
+                              <div className={surface.mutedText}>
                                 {txt("当前总配比", "Current Total Allocation")}:{" "}
                                 <strong
                                   style={{
                                     color:
                                       getPortfolioDraftTotal(portfolio) > 100.0001
-                                        ? "#fda4af"
-                                        : "#f8fafc",
+                                        ? "var(--danger)"
+                                        : "var(--ink)",
                                   }}
                                 >
                                   {formatNumber(getPortfolioDraftTotal(portfolio), 2)}%
                                 </strong>
                               </div>
-                              <div style={mutedTextStyle}>
+                              <div className={surface.mutedText}>
                                 {txt(
                                   "日调度开关只影响每日 scheduler，不影响手动 Run Single / Run Multi。",
                                   "Daily auto-run only affects the scheduler, not manual Run Single / Run Multi."
                                 )}
                               </div>
-                              <button
+                              <Button variant="secondary"
                                 type="button"
                                 onClick={() => void handleSavePortfolioAllocations(portfolio)}
                                 disabled={savingPortfolioId === portfolio.id}
-                                style={smallSecondaryButtonStyle}
+                                className={surface.smallSecondaryButton}
                               >
                                 {savingPortfolioId === portfolio.id
                                   ? txt("保存中...", "Saving...")
                                   : txt("保存配比", "Save Allocations")}
-                              </button>
+                              </Button>
                             </div>
                             {allocationErrors[portfolio.id] ? (
-                              <div style={errorTextStyle}>{allocationErrors[portfolio.id]}</div>
+                              <div className={surface.errorText}>{allocationErrors[portfolio.id]}</div>
                             ) : null}
                             {portfolio.strategies.map((item) => (
-                              <div key={`${portfolio.id}-${item.strategy_id}`} style={strategyRowStyle}>
-                                <div style={{ flex: "1 1 220px" }}>
-                                  <div style={strategyNameStyle}>{item.strategy_name}</div>
-                                  <div style={mutedTextStyle}>
+                              <div key={`${portfolio.id}-${item.strategy_id}`} className={surface.strategyRow}>
+                                <div className={surface.surface9}>
+                                  <div className={surface.strategyName}>{item.strategy_name}</div>
+                                  <div className={surface.mutedText}>
                                     {item.strategy_type} · {item.allocation_status} ·{" "}
                                     {getAutoRunDraftValue(
                                       portfolio.id,
@@ -1949,10 +1984,11 @@ export default function PaperTradingPage() {
                                       : txt("日调度关闭", "Daily Auto-Run Off")}
                                   </div>
                                 </div>
-                                <div style={strategyControlsStyle}>
-                                  <label style={autoRunToggleStyle}>
+                                <div className={surface.strategyControls}>
+                                  <label className={surface.autoRunToggle}>
                                     <input
                                       type="checkbox"
+                                      disabled={portfolio.status === "draft"}
                                       checked={getAutoRunDraftValue(
                                         portfolio.id,
                                         item.strategy_id,
@@ -1968,7 +2004,7 @@ export default function PaperTradingPage() {
                                     />
                                     <span>{txt("每日自动跑", "Daily Auto-Run")}</span>
                                   </label>
-                                  <div style={allocationEditorStyle}>
+                                  <div className={surface.allocationEditor}>
                                     <input
                                       type="number"
                                       min="0"
@@ -1986,9 +2022,9 @@ export default function PaperTradingPage() {
                                           event.target.value
                                         )
                                       }
-                                      style={allocationInputStyle}
+                                      className={surface.allocationInput}
                                     />
-                                    <span style={allocationSuffixStyle}>%</span>
+                                    <span className={surface.allocationSuffix}>%</span>
                                   </div>
                                 </div>
                               </div>
@@ -2010,9 +2046,9 @@ export default function PaperTradingPage() {
 
 function DetailItem({ label, value }: { label: string; value: string }) {
   return (
-    <div style={detailItemStyle}>
-      <div style={detailLabelStyle}>{label}</div>
-      <div style={detailValueStyle}>{value}</div>
+    <div className={surface.detailItem}>
+      <div className={surface.detailLabel}>{label}</div>
+      <div className={surface.detailValue}>{value}</div>
     </div>
   );
 }
@@ -2135,23 +2171,23 @@ function AccountBalanceChart({
   const xAxisY = height - paddingBottom;
 
   return (
-    <div style={{ display: "grid", gap: 14 }}>
-      <div style={chartMetaRowStyle}>
-        <div style={mutedTextStyle}>
+    <div className={surface.surface10}>
+      <div className={surface.allocationSummaryRow}>
+        <div className={surface.mutedText}>
           {text("起点", "Start")}: {titleFormatter(history.start_value, currency)} ·{" "}
           {formatDateTime(history.start_at, locale)}
         </div>
-        <div style={mutedTextStyle}>
+        <div className={surface.mutedText}>
           {text("终点", "End")}: {titleFormatter(history.end_value, currency)} ·{" "}
           {formatDateTime(history.end_at, locale)}
         </div>
       </div>
-      <div style={chartWrapStyle}>
-        <svg viewBox={`0 0 ${width} ${height}`} style={{ width: "100%", height: 300, display: "block" }}>
+      <div className={surface.chartWrap}>
+        <svg viewBox={`0 0 ${width} ${height}`} className={surface.surface11}>
           <defs>
             <linearGradient id="account-balance-fill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="rgba(45, 212, 191, 0.32)" />
-              <stop offset="100%" stopColor="rgba(45, 212, 191, 0.02)" />
+              <stop offset="0%" stopColor="var(--chart-equity)" stopOpacity={0.32} />
+              <stop offset="100%" stopColor="var(--chart-equity)" stopOpacity={0.02} />
             </linearGradient>
           </defs>
           {tickValues.map((tick, index) => {
@@ -2165,14 +2201,14 @@ function AccountBalanceChart({
                   x2={width - paddingRight}
                   y1={y}
                   y2={y}
-                  stroke="rgba(148, 163, 184, 0.14)"
+                  stroke="var(--line)"
                   strokeDasharray="4 6"
                 />
                 <text
                   x={width - paddingRight}
                   y={y - 6}
                   textAnchor="end"
-                  fill="rgba(203, 213, 225, 0.72)"
+                  fill="var(--muted)"
                   fontSize="12"
                   fontFamily="Avenir Next, Segoe UI, Helvetica Neue, sans-serif"
                 >
@@ -2186,7 +2222,7 @@ function AccountBalanceChart({
             <path
               d={linePath}
               fill="none"
-              stroke="#2dd4bf"
+              stroke="var(--chart-equity)"
               strokeWidth="3"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -2194,8 +2230,8 @@ function AccountBalanceChart({
           ) : null}
           {points.length ? (
             <>
-              <circle cx={points[0].x} cy={points[0].y} r="4" fill="#93c5fd" />
-              <circle cx={points[points.length - 1].x} cy={points[points.length - 1].y} r="4.5" fill="#2dd4bf" />
+              <circle cx={points[0].x} cy={points[0].y} r="4" fill="var(--chart-benchmark-1)" />
+              <circle cx={points[points.length - 1].x} cy={points[points.length - 1].y} r="4.5" fill="var(--chart-equity)" />
             </>
           ) : null}
           {xAxisTicks.length ? (
@@ -2205,7 +2241,7 @@ function AccountBalanceChart({
                 x2={width - paddingRight}
                 y1={xAxisY}
                 y2={xAxisY}
-                stroke="rgba(148, 163, 184, 0.18)"
+                stroke="var(--line)"
               />
               {xAxisTicks.map((tick) => (
                 <g key={`${tick.index}-${tick.label}`}>
@@ -2214,13 +2250,13 @@ function AccountBalanceChart({
                     x2={tick.point.x}
                     y1={xAxisY}
                     y2={xAxisY + 6}
-                    stroke="rgba(148, 163, 184, 0.32)"
+                    stroke="var(--line)"
                   />
                   <text
                     x={tick.point.x}
                     y={xAxisY + 22}
                     textAnchor={tick.textAnchor}
-                    fill="rgba(203, 213, 225, 0.72)"
+                    fill="var(--muted)"
                     fontSize="12"
                     fontFamily="Avenir Next, Segoe UI, Helvetica Neue, sans-serif"
                   >
@@ -2232,13 +2268,13 @@ function AccountBalanceChart({
           ) : null}
         </svg>
       </div>
-      <div style={chartFooterStyle}>
-        <div style={mutedTextStyle}>
+      <div className={surface.allocationSummaryRow}>
+        <div className={surface.mutedText}>
           {history.range_label === "SINCE_INCEPTION"
             ? text("区间: 自创建以来", "Range: Since inception")
             : text("区间: 最近一年", "Range: Last 1 year")}
         </div>
-        <div style={mutedTextStyle}>
+        <div className={surface.mutedText}>
           {text("样本点", "Points")}: {numberFormatter(history.points.length, 0)}
         </div>
       </div>
@@ -2276,10 +2312,10 @@ function brokerOrderOriginLabel(
   }
 
   return (
-    <div style={{ display: "grid", gap: 4 }}>
+    <div className={surface.surface12}>
       <span>{label}</span>
       {order.portfolio_name ? (
-        <span style={mutedTextStyle}>{order.portfolio_name}</span>
+        <span className={surface.mutedText}>{order.portfolio_name}</span>
       ) : null}
     </div>
   );
@@ -2297,10 +2333,10 @@ function brokerPositionOriginLabel(
   }
 
   return (
-    <div style={{ display: "grid", gap: 4 }}>
+    <div className={surface.surface12}>
       <span>{label}</span>
       {typeof position.local_qty === "number" ? (
-        <span style={mutedTextStyle}>
+        <span className={surface.mutedText}>
           {text("本地数量", "Local Qty")}: {position.local_qty.toFixed(4)}
         </span>
       ) : null}
@@ -2308,603 +2344,26 @@ function brokerPositionOriginLabel(
   );
 }
 
-const headerButtonStyle: CSSProperties = {
-  padding: "10px 16px",
-  borderRadius: 999,
-  border: "1px solid rgba(94, 234, 212, 0.28)",
-  background: "rgba(15, 118, 110, 0.18)",
-  color: "#ccfbf1",
-  cursor: "pointer",
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const heroPanelStyle: CSSProperties = {
-  padding: 22,
-  borderRadius: 28,
-  border: "1px solid rgba(251, 191, 36, 0.18)",
-  background:
-    "radial-gradient(circle at top right, rgba(251, 191, 36, 0.18), transparent 28%), linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(17, 24, 39, 0.86))",
-  boxShadow: "0 24px 60px rgba(2, 6, 23, 0.24)",
-};
-
-const panelStyle: CSSProperties = {
-  minWidth: 0,
-  padding: 22,
-  borderRadius: 26,
-  border: "1px solid rgba(148, 163, 184, 0.14)",
-  background: "linear-gradient(180deg, rgba(11, 23, 35, 0.9), rgba(15, 23, 42, 0.86))",
-  boxShadow: "0 18px 42px rgba(2, 6, 23, 0.22)",
-};
-
-const errorPanelStyle: CSSProperties = {
-  borderColor: "rgba(248, 113, 113, 0.24)",
-  color: "#fecaca",
-};
-
-const emptyHeroStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(320px, 100%), 1fr))",
-  gap: 20,
-  alignItems: "start",
-};
-
-const heroTitleStyle: CSSProperties = {
-  margin: "0 0 10px",
-  fontSize: 34,
-  lineHeight: 1.05,
-  color: "#f8fafc",
-};
-
-const heroBodyStyle: CSSProperties = {
-  margin: 0,
-  color: "rgba(226, 232, 240, 0.82)",
-  lineHeight: 1.8,
-  fontSize: 15,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const eyebrowStyle: CSSProperties = {
-  marginBottom: 10,
-  color: "#fbbf24",
-  fontSize: 12,
-  letterSpacing: "0.12em",
-  textTransform: "uppercase",
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const sectionHeroTitleStyle: CSSProperties = {
-  margin: "0 0 8px",
-  fontSize: 25,
-  color: "#f8fafc",
-};
-
-const heroMetaStyle: CSSProperties = {
-  margin: 0,
-  color: "rgba(226, 232, 240, 0.76)",
-  lineHeight: 1.7,
-  fontSize: 14,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const toolbarRowStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  gap: 16,
-  flexWrap: "wrap",
-  alignItems: "flex-start",
-};
-
-const toolbarActionsStyle: CSSProperties = {
-  display: "flex",
-  gap: 10,
-  flexWrap: "wrap",
-  alignItems: "center",
-  justifyContent: "flex-end",
-};
-
-const accountSwitcherWrapStyle: CSSProperties = {
-  display: "block",
-  minWidth: 240,
-  position: "relative",
-};
-
 function accountMenuButtonStyle(open: boolean): CSSProperties {
-  return {
-    width: "100%",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
-    padding: "10px 14px",
-    borderRadius: 16,
-    border: open
-      ? "1px solid rgba(45, 212, 191, 0.28)"
-      : "1px solid rgba(148, 163, 184, 0.18)",
-    background: "rgba(15, 23, 42, 0.82)",
-    color: "#f8fafc",
-    cursor: "pointer",
-    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  };
+  return { border: open
+      ? "1px solid var(--control-line)"
+      : "1px solid var(--control-line)" };
 }
-
-const accountMenuButtonTextStyle: CSSProperties = {
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-  textAlign: "left",
-  flex: "1 1 auto",
-};
 
 function accountMenuChevronStyle(open: boolean): CSSProperties {
-  return {
-    color: "rgba(203, 213, 225, 0.82)",
-    transform: open ? "rotate(180deg)" : "rotate(0deg)",
-    transition: "transform var(--motion-fast) ease",
-  };
+  return { transform: open ? "rotate(180deg)" : "rotate(0deg)" };
 }
-
-const accountMenuListStyle: CSSProperties = {
-  position: "absolute",
-  top: "calc(100% + 8px)",
-  right: 0,
-  minWidth: "100%",
-  display: "grid",
-  gap: 6,
-  padding: 8,
-  borderRadius: 18,
-  border: "1px solid rgba(71, 85, 105, 0.32)",
-  background: "linear-gradient(180deg, rgba(8,15,24,0.96), rgba(15,23,42,0.94))",
-  boxShadow: "0 18px 36px rgba(2, 6, 23, 0.34)",
-  zIndex: 5,
-};
-
-const accountMenuEmptyStyle: CSSProperties = {
-  padding: "10px 12px",
-  borderRadius: 12,
-  color: "rgba(203, 213, 225, 0.72)",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
 
 function accountMenuItemStyle(active: boolean): CSSProperties {
-  return {
-    width: "100%",
-    padding: "10px 12px",
-    borderRadius: 12,
-    border: active
-      ? "1px solid rgba(45, 212, 191, 0.24)"
-      : "1px solid transparent",
-    background: active ? "rgba(15, 118, 110, 0.16)" : "rgba(15, 23, 42, 0.42)",
-    color: active ? "#99f6e4" : "#f8fafc",
-    textAlign: "left",
-    cursor: "pointer",
-    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-    fontWeight: active ? 700 : 500,
-  };
+  return { border: active
+      ? "1px solid var(--line)"
+      : "1px solid transparent", background: active ? "var(--selected)" : "var(--raised)", color: active ? "var(--accent)" : "var(--ink)", fontWeight: active ? 700 : 500 };
 }
-
-const warningStripStyle: CSSProperties = {
-  marginTop: 14,
-  padding: "12px 14px",
-  borderRadius: 18,
-  background: "rgba(127, 29, 29, 0.18)",
-  border: "1px solid rgba(248, 113, 113, 0.18)",
-  color: "#fecaca",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  lineHeight: 1.6,
-};
-
-const metricGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-  gap: 16,
-};
-
-const sectionTitleRowStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-  alignItems: "center",
-  marginBottom: 16,
-};
-
-const sectionTitleStyle: CSSProperties = {
-  margin: 0,
-  fontSize: 20,
-  color: "#f8fafc",
-};
-
-const sectionSubtitleStyle: CSSProperties = {
-  margin: "6px 0 0",
-  color: "rgba(203, 213, 225, 0.72)",
-  lineHeight: 1.6,
-  fontSize: 14,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const chartSummaryStyle: CSSProperties = {
-  display: "grid",
-  gap: 6,
-  justifyItems: "end",
-};
-
-const chartHeadlineStyle: CSSProperties = {
-  color: "#f8fafc",
-  fontSize: 25,
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const chartDeltaStyle: CSSProperties = {
-  fontSize: 15,
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const chartMetaRowStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-  alignItems: "center",
-};
-
-const chartWrapStyle: CSSProperties = {
-  borderRadius: 22,
-  border: "1px solid rgba(45, 212, 191, 0.12)",
-  background:
-    "radial-gradient(circle at top, rgba(45, 212, 191, 0.08), transparent 30%), rgba(8, 15, 24, 0.82)",
-  padding: 12,
-  overflow: "hidden",
-};
-
-const chartFooterStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-  alignItems: "center",
-};
-
-const detailGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-  gap: 12,
-};
-
-const detailItemStyle: CSSProperties = {
-  padding: 14,
-  borderRadius: 18,
-  background: "rgba(15, 23, 42, 0.76)",
-  border: "1px solid rgba(148, 163, 184, 0.12)",
-};
-
-const detailLabelStyle: CSSProperties = {
-  marginBottom: 6,
-  color: "rgba(203, 213, 225, 0.72)",
-  fontSize: 12,
-  letterSpacing: "0.08em",
-  textTransform: "uppercase",
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const detailValueStyle: CSSProperties = {
-  color: "#f8fafc",
-  fontSize: 16,
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const mutedTextStyle: CSSProperties = {
-  color: "rgba(203, 213, 225, 0.74)",
-  lineHeight: 1.6,
-  fontSize: 13,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const workbenchSwitchBarStyle: CSSProperties = {
-  display: "flex",
-  gap: 10,
-  flexWrap: "wrap",
-  alignItems: "center",
-};
 
 function workbenchPageButtonStyle(active: boolean): CSSProperties {
-  return {
-    padding: "11px 16px",
-    borderRadius: 999,
-    border: active
-      ? "1px solid rgba(45, 212, 191, 0.28)"
-      : "1px solid rgba(148, 163, 184, 0.18)",
-    background: active
-      ? "linear-gradient(135deg, rgba(15,118,110,0.22), rgba(8,145,178,0.16))"
-      : "rgba(15, 23, 42, 0.72)",
-    color: active ? "#99f6e4" : "#e2e8f0",
-    fontWeight: 700,
-    cursor: "pointer",
-    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  };
+  return { border: active
+      ? "1px solid var(--control-line)"
+      : "1px solid var(--control-line)", background: active
+      ? "var(--panel)"
+      : "var(--panel)", color: active ? "var(--accent)" : "var(--ink)" };
 }
-
-const portfolioGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(0, 1fr)",
-  gap: 14,
-};
-
-const portfolioCardStyle: CSSProperties = {
-  padding: 18,
-  borderRadius: 22,
-  border: "1px solid rgba(94, 234, 212, 0.14)",
-  background:
-    "radial-gradient(circle at top right, rgba(45, 212, 191, 0.12), transparent 25%), rgba(8, 15, 24, 0.88)",
-  display: "grid",
-  gap: 14,
-};
-
-const portfolioTitleStyle: CSSProperties = {
-  margin: "0 0 6px",
-  fontSize: 18,
-  color: "#f8fafc",
-};
-
-const portfolioBodyStyle: CSSProperties = {
-  margin: 0,
-  color: "rgba(203, 213, 225, 0.76)",
-  lineHeight: 1.6,
-  fontSize: 14,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const badgeRowStyle: CSSProperties = {
-  display: "flex",
-  gap: 8,
-  flexWrap: "wrap",
-};
-
-const strategyListStyle: CSSProperties = {
-  display: "grid",
-  gap: 10,
-};
-
-const allocationSummaryRowStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-  alignItems: "center",
-};
-
-const strategyRowStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  gap: 10,
-  alignItems: "center",
-  flexWrap: "wrap",
-  padding: 12,
-  borderRadius: 16,
-  background: "rgba(15, 23, 42, 0.62)",
-  border: "1px solid rgba(148, 163, 184, 0.1)",
-};
-
-const strategyNameStyle: CSSProperties = {
-  color: "#f8fafc",
-  fontWeight: 700,
-  marginBottom: 4,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const strategyControlsStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 12,
-  flexWrap: "wrap",
-  justifyContent: "flex-end",
-};
-
-const allocationEditorStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  flex: "0 0 auto",
-};
-
-const autoRunToggleStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  color: "#cbd5e1",
-  fontSize: 13,
-  fontWeight: 600,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const allocationInputStyle: CSSProperties = {
-  width: 96,
-  padding: "10px 12px",
-  borderRadius: 12,
-  border: "1px solid rgba(148, 163, 184, 0.18)",
-  background: "rgba(15, 23, 42, 0.84)",
-  color: "#f8fafc",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  fontWeight: 700,
-  textAlign: "right",
-};
-
-const allocationSuffixStyle: CSSProperties = {
-  color: "rgba(203, 213, 225, 0.72)",
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const formCardStyle: CSSProperties = {
-  ...panelStyle,
-  display: "grid",
-  gap: 12,
-};
-
-const formGridStyle: CSSProperties = {
-  display: "grid",
-  gap: 12,
-};
-
-const fieldStyle: CSSProperties = {
-  display: "grid",
-  gap: 8,
-};
-
-const fieldLabelStyle: CSSProperties = {
-  color: "#f8fafc",
-  fontWeight: 700,
-  fontSize: 14,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const inputStyle: CSSProperties = {
-  width: "100%",
-  padding: "12px 14px",
-  borderRadius: 16,
-  border: "1px solid rgba(148, 163, 184, 0.18)",
-  background: "rgba(15, 23, 42, 0.84)",
-  color: "#f8fafc",
-  fontSize: 14,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const checkboxStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 10,
-  color: "#e2e8f0",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const primaryButtonStyle: CSSProperties = {
-  padding: "12px 16px",
-  borderRadius: 16,
-  border: "none",
-  background: "linear-gradient(135deg, #0f766e, #0891b2)",
-  color: "#f8fafc",
-  fontWeight: 700,
-  cursor: "pointer",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const secondaryButtonStyle: CSSProperties = {
-  padding: "12px 16px",
-  borderRadius: 16,
-  border: "1px solid rgba(148, 163, 184, 0.18)",
-  background: "rgba(15, 23, 42, 0.82)",
-  color: "#f8fafc",
-  fontWeight: 700,
-  cursor: "pointer",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const smallSecondaryButtonStyle: CSSProperties = {
-  ...secondaryButtonStyle,
-  padding: "8px 12px",
-  borderRadius: 999,
-};
-
-const dangerButtonStyle: CSSProperties = {
-  padding: "11px 16px",
-  borderRadius: 16,
-  border: "1px solid rgba(248, 113, 113, 0.24)",
-  background: "rgba(127, 29, 29, 0.22)",
-  color: "#fecaca",
-  cursor: "pointer",
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const smallDangerButtonStyle: CSSProperties = {
-  ...dangerButtonStyle,
-  padding: "8px 12px",
-  borderRadius: 999,
-};
-
-const errorTextStyle: CSSProperties = {
-  color: "#fda4af",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  lineHeight: 1.6,
-};
-
-const emptyBlockStyle: CSSProperties = {
-  padding: 18,
-  borderRadius: 18,
-  background: "rgba(15, 23, 42, 0.7)",
-  color: "rgba(203, 213, 225, 0.78)",
-  lineHeight: 1.7,
-  fontSize: 14,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const tableWrapStyle: CSSProperties = {
-  overflowX: "auto",
-};
-
-const tableStyle: CSSProperties = {
-  width: "100%",
-  borderCollapse: "collapse",
-  minWidth: 660,
-};
-
-const tableHeadStyle: CSSProperties = {
-  textAlign: "left",
-  padding: "0 10px 12px",
-  color: "rgba(203, 213, 225, 0.72)",
-  fontSize: 12,
-  letterSpacing: "0.08em",
-  textTransform: "uppercase",
-  borderBottom: "1px solid rgba(148, 163, 184, 0.14)",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const tableCellStyle: CSSProperties = {
-  padding: "14px 10px",
-  borderBottom: "1px solid rgba(148, 163, 184, 0.08)",
-  color: "#f8fafc",
-  fontSize: 13,
-  lineHeight: 1.5,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-  verticalAlign: "top",
-};
-
-const resultCardStyle: CSSProperties = {
-  marginTop: 14,
-  padding: 14,
-  borderRadius: 18,
-  background: "rgba(15, 118, 110, 0.12)",
-  border: "1px solid rgba(45, 212, 191, 0.18)",
-  display: "grid",
-  gap: 10,
-};
-
-const buttonRowStyle: CSSProperties = {
-  display: "flex",
-  gap: 10,
-  flexWrap: "wrap",
-};
-
-const seedPanelStyle: CSSProperties = {
-  maxHeight: 220,
-  overflowY: "auto",
-  display: "grid",
-  gap: 8,
-  padding: 12,
-  borderRadius: 16,
-  border: "1px solid rgba(148, 163, 184, 0.18)",
-  background: "rgba(15, 23, 42, 0.72)",
-};
-
-const seedItemStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  color: "#e2e8f0",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};

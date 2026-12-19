@@ -88,7 +88,8 @@ class TushareAShareImportTests(unittest.TestCase):
             import_tushare_a_share, "_import_indices"
         ) as import_indices, patch.object(
             import_tushare_a_share, "MaintenanceWindow"
-        ) as maintenance_class, patch.dict(
+        ) as maintenance_class, patch.object(import_tushare_a_share, '_run_quality_check',
+            return_value={'validation_scope': 'full', 'status': 'PASS', 'global_full': {'status': 'PASS'}}) as quality, patch.dict(
             "os.environ", {"TUSHARE_TOKEN": "test-token"}, clear=True
         ):
             import_tushare_a_share.main()
@@ -96,7 +97,8 @@ class TushareAShareImportTests(unittest.TestCase):
         maintenance = maintenance_class.return_value
         maintenance.start.assert_called_once_with()
         import_indices.assert_called_once()
-        maintenance.succeed.assert_called_once_with()
+        quality.assert_called_once_with(args.database_url, date(2026, 9, 2), strict=False, market='CN')
+        maintenance.succeed.assert_called_once_with(quality_report=quality.return_value)
         maintenance.fail_if_open.assert_called_once_with()
 
     def test_multiple_selected_symbols_are_filtered_locally(self) -> None:

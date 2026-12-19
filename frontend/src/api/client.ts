@@ -48,6 +48,12 @@ function mapApiErrorMessage(status: number, detail: string, path: string): strin
   const normalizedDetail = detail.trim();
   const locale = detectLocale();
 
+  if (path.startsWith('/api/research/') && status === 413) {
+    return locale === 'zh-CN' ? '研究资料超过单次读取上限，请重新加载或返回项目后按分区查看。' : 'Research data exceeds the response limit. Reload or return to the project and open an individual section.';
+  }
+  if (path.startsWith('/api/research/') && status === 404) {
+    return locale === 'zh-CN' ? '该研究或资料已不存在，请返回项目选择其他研究。' : 'This research or resource no longer exists. Return to the project to choose another research.';
+  }
   if (status === 409) {
     return mapConflictMessage(normalizedDetail, path, locale);
   }

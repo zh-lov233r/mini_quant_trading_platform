@@ -58,7 +58,9 @@ class DashboardTests(unittest.TestCase):
         self.db.commit(); self.sql.clear()
         with patch('src.services.paper_account_service.build_alpaca_client_for_account', side_effect=AssertionError('broker called')):
             result = build_dashboard_overview(self.db, research=RESEARCH, scheduler=SCHEDULER, checked_at=NOW)
-        self.assertTrue(all(s.lstrip().upper().startswith('SELECT') for s in self.sql), self.sql)
+        # SQLAlchemy reads column metadata through this SQLite-only, read-only PRAGMA.
+        schema_reads = {'PRAGMA main.table_xinfo("signal_scan_plans")'}
+        self.assertTrue(all(s.lstrip().upper().startswith('SELECT') or s in schema_reads for s in self.sql), self.sql)
         return result
 
     def test_activity_includes_strategy_category_for_backtest_colors(self):
@@ -98,6 +100,14 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(result.activity), 20)
         self.assertIn('backtest_blocked', [a.code for a in result.alerts])
         self.assertIn('research_blocked', [a.code for a in result.alerts])
+
+    def test_forward_only_maintenance_is_degraded_with_auditable_scope(self):
+        report={'status':'PASS','global_full':{'status':'FAIL','failures':['corporate_action_resolution_issues']}}
+        self.db.add(MarketDataMaintenanceState(id=1,status='ready',validation_scope='forward_only',quality_report=report))
+        result=self.overview();data=next(item for item in result.system if item.key=='market_data')
+        self.assertEqual((data.status,data.reason,data.validation_scope),('degraded','maintenance_forward_only','forward_only'))
+        self.assertEqual(data.quality_report,report)
+        self.assertIn('maintenance_forward_only',[item.code for item in result.alerts])
 
     def test_manual_current_config_evidence_excludes_overrides_and_old_versions(self):
         s = self.strategy()
@@ -159,16 +169,16 @@ class DashboardTests(unittest.TestCase):
     def add_portfolio(self, index, s, *, pct='.5'):
         a = PaperTradingAccount(name=f'Account {index}')
         self.db.add(a); self.db.flush()
-        p = StrategyPortfolio(name=f'Portfolio {index}', paper_account_id=a.id)
+        p = StrategyPortfolio(name=f'Portfolio {index}', paper_account_id=a.id, status='active')
         self.db.add(p); self.db.flush()
-        self.db.add(StrategyAllocation(strategy_id=s.id, portfolio_name=p.name, allocation_pct=Decimal(pct)))
+        self.db.add(StrategyAllocation(strategy_id=s.id, portfolio_name=p.name, allocation_pct=Decimal(pct), status='active', auto_run_enabled=True))
         return p
 
     def test_paper_configuration_alerts_and_scheduler_snapshot(self):
         s = self.strategy()
         p = self.add_portfolio(1, s, pct='.7')
         other = self.strategy(strategy_type='custom', params={})
-        self.db.add(StrategyAllocation(strategy_id=other.id, portfolio_name=p.name, allocation_pct=Decimal('.6')))
+        self.db.add(StrategyAllocation(strategy_id=other.id, portfolio_name=p.name, allocation_pct=Decimal('.6'), status='active', auto_run_enabled=True))
         r = self.make_run(s, mode='paper', status='failed', config_snapshot={'paper_trading': {'portfolio_name': p.name, 'trigger': 'scheduler', 'submit_orders': False}})
         self.db.add(MarketDataMaintenanceState(id=1, status='failed', updated_at=NOW))
         result = self.overview()

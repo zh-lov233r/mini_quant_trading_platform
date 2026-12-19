@@ -10,6 +10,35 @@ from src.research.controller import tick
 from src.services.research_experiment_service import ResearchExperimentWorker
 
 
+def controller_iteration():
+    # This transaction can perform a long input preflight; keep its Session in its own thread.
+    try:
+        with SessionLocal() as db:
+            tick(db)
+            db.commit()
+    except Exception:
+        logging.exception("Research controller iteration failed")
+
+
+async def controller_loop(worker, stop):
+    controller = None
+    try:
+        while not stop.is_set():
+            if controller is None or controller.done():
+                controller = asyncio.create_task(asyncio.to_thread(controller_iteration))
+            try:
+                with SessionLocal() as db:
+                    db.merge(ResearchWorkerHeartbeat(id=1,updated_at=datetime.now(UTC),snapshot=worker.status_snapshot(enabled=True)))
+                    db.commit()
+            except Exception:
+                logging.exception("Research worker heartbeat failed")
+            try:await asyncio.wait_for(stop.wait(),timeout=2)
+            except TimeoutError:pass
+    finally:
+        if controller is not None:
+            await controller
+
+
 async def run():
     stop=asyncio.Event();loop=asyncio.get_running_loop()
     for sig in (signal.SIGINT,signal.SIGTERM):loop.add_signal_handler(sig,stop.set)
@@ -18,19 +47,16 @@ async def run():
         if not ownership.scalar(text("SELECT pg_try_advisory_lock(761840392)")):
             raise RuntimeError("A research worker already owns this database")
         worker=ResearchExperimentWorker()
+        from src.research import signal_jobs
+        with SessionLocal() as db:
+            signal_jobs.recover(db); db.commit()
+        signal_task = asyncio.create_task(signal_jobs.run(stop))
         try:
             await worker.start()
-            while not stop.is_set():
-                try:
-                    with SessionLocal() as db:
-                        tick(db)
-                        db.merge(ResearchWorkerHeartbeat(id=1,updated_at=datetime.now(UTC),snapshot=worker.status_snapshot(enabled=True)))
-                        db.commit()
-                except Exception:
-                    logging.exception("Research controller iteration failed")
-                try:await asyncio.wait_for(stop.wait(),timeout=2)
-                except TimeoutError:pass
+            await controller_loop(worker, stop)
         finally:
+            stop.set()
+            await signal_task
             await worker.stop()
             with SessionLocal() as db:
                 db.merge(ResearchWorkerHeartbeat(id=1,updated_at=datetime.now(UTC),snapshot={**worker.status_snapshot(enabled=False),"state":"disabled"}))

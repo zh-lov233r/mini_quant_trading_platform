@@ -2,7 +2,11 @@
 
 [中文文档](README.zh-CN.md)
 
-- [Signal Center: manual scans, daily reports, snapshot charts, email and retention](docs/signal-center.md)
+- [Signal Center: US/A-share daily market buy signals, snapshot charts, email and retention](docs/signal-center.md)
+
+Signal Center defaults to a manual scan; check **Create scheduled task** for daily operation. Filter scan strategies by type and choose recorded email addresses or enter new ones.
+
+Daily signal tasks follow the selected strategy families' explicitly current versions and freeze their parameters at enqueue. After each market's validated close data is ready, results group passing bullish signals into one row per stock with independent strategy evidence and frozen K-line charts. New tasks default to 20 complete trading sessions of retention. Existing fixed-version/basket tasks keep their settings. Data maintenance, valid strategy algorithm identities, worker and SMTP configuration are prerequisites; this feature does not place orders.
 
 A full-stack quant trading system for equity strategy research and execution, covering strategy definition, feature data preparation, backtesting, paper trading, portfolio allocation, and scheduled Alpaca paper-order execution.
 
@@ -15,11 +19,13 @@ The formal catalog contains only implemented, tested, deployed, and natively reg
 
 ## Core Features
 
+The project center connects research, independent strategy-version references, Paper deployments and lessons. New Portfolios always save as non-running drafts; shared knowledge requires human review before automatic research retrieval. See [project center and deployments](docs/project-center.md) and [shared knowledge](docs/knowledge-library.md). Existing databases require an explicit upgrade; page reads do not alter schemas.
+
 - Strategy management
   - Create, inspect, update, and archive strategies
   - Start from a guided `/strategies/new` hub: hand-configure an existing engine strategy in five steps, or hand off to Agent research for an existing category or new algorithm
   - Manual creation validates and normalizes the payload before persistence and always saves a `draft`; it does not activate a portfolio, create an allocation, start scheduling, or submit an order
-  - Create from any strategy card or detail page: the wizard preloads the source and locks its type, then saves a uniquely named Draft with an independent `strategy_key` starting at `v1`; backtests, allocations, run history, and positions are not copied
+  - **Copy as independent strategy** preloads parameters, locks the source type and saves a v1 draft in a new family. Use **Create version** to adjust parameters within the same family.
   - Expose a strategy catalog and normalized runtime payloads; the shared C++ descriptor registry is the single source for defaults, JSON Schema, required features, history windows, validation, and algorithm revisions
   - Current strategy types include `trend`, `mean_reversion`, `momentum_breakout`, `island_reversal`, `double_bottom`, `head_shoulders_bottom`, `rounded_bottom`, `v_reversal`, `support_resistance`
   - The five bottom-reversal categories use cumulative 20% / 50% / 100% staged entries; see [Bottom-reversal strategies](docs/bottom-reversal-strategies.md)
@@ -58,7 +64,7 @@ The formal catalog contains only implemented, tested, deployed, and natively reg
 
 - Agent-assisted strategy research
   - Includes `support_resistance` research with frozen support-bounce zones, channel/risk filters, and qualifying repeated entries after exit in the same zone
-  - Separates immutable stock phases from four-regime classification; close breaks or structural conflicts reset the whole phase, and independent effectiveness studies use detector revision 14
+  - Separates immutable stock phases from four-regime classification; close breaks or structural conflicts reset the whole phase, and independent effectiveness studies use detector revision 15
 
 Research now uses Quant-owned Topics, approved immutable Plans, an independent research worker and platform or external Codex analysis over STDIO MCP. Signal Center remains independent. See [Research](docs/research-experiments.md), [MCP](docs/quant-mcp.md), and [rollout](docs/research-operations.md).
 
@@ -113,10 +119,18 @@ Research now uses Quant-owned Topics, approved immutable Plans, an independent r
 
 ## Frontend Pages
 
+Business pages support a top workspace tab strip: navigation and detail links open or reuse tabs, switching preserves inputs, filters and scroll positions, and reload restores the tab list with lazy page loading. Closing unsaved work requires confirmation. Hidden tabs pause polling; closing a tab does not cancel backend tasks. Tighter outer spacing gives tables and charts the available width and conversations the remaining height. See the [frontend design guide](docs/frontend-design.md#workspace-tabs-and-available-space) for behavior and draft recovery limits.
+
+Research navigation provides horizontal project tabs and short titles updated from key saved artifacts; project selection changes only the left list. The upper-right research control shows or hides details. Add context supports direct removal and combined strategy-category, added-status, version and creation-date filters; removal does not alter historical messages or approved tasks.
+
+Research initially loads only topic state; overview, evidence, activity, and conclusions load on demand with pagination. Failed reads offer retry instead of a persistent loading message. Project navigation combines discussions and topics into one searchable, filtered recent-activity list, preserving identity through promotion. “Locate current research” and the main-area project breadcrumb distinguish browsing from the current research. “All projects” and “Open pages” support larger workspaces. “Start new research” and “New research in this project” make creation ownership explicit.
+
+The standalone [design preview](http://localhost:3000/design-preview) demonstrates a dense research terminal, interactive controls, and loading/empty/error states in Chinese and English. It uses fixed sample data: searches, sorting, selection, and new sample topics stay in page memory and reset on refresh. It makes no business API calls, starts no research or orders, and omits global market-data widgets. It shares the production tokens and controls documented in the [frontend design guide](docs/frontend-design.md).
+
 The frontend currently includes:
 
 - `/dashboard`
-- `/strategies`: category navigation, inventory counts, and type-specific visual accents; cards have equal widths and heights across rows, preserve their column width when filtered, and wrap actions on narrow screens. Descriptions show up to two lines with an ellipsis; previews and detail pages retain the full text.
+- `/strategies` lists [strategy families and versions](docs/strategy-versions.md). Search historical names or filter by category and research origin. Each row shows the current version and version count. Open a version to inspect its evidence, fixed references and the signal plans affected by a current-version switch.
 - `/strategies/new`
 - `/strategies/[strategyId]`
 - `/backtests`
@@ -130,21 +144,21 @@ The frontend currently includes:
 - `/research/[topicId]`
 - `/research/experiments/[experimentId]`
 
-The 14 active workbench pages use a wide-screen, compact-density shell. Primary navigation lives in a collapsible left sidebar; on manually collapsible wide screens, the content viewport stays the same width so cards and tables do not gain or lose visible content when the sidebar moves. There is no fixed right context rail. Page-specific configuration, creation, identity, and risk details open through clearly labeled, keyboard-accessible dialogs, which become full-screen below 768px. Important progress, validation, broker warnings remain visible in the main page. All short enum and pagination selectors use one dark, cyan-accented Radix option panel instead of an operating-system menu, with consistent keyboard, hover, focus, invalid, disabled, and mobile states. Strategy, basket, and portfolio entity selectors in Backtests and Paper Trading remain searchable and keyboard navigable while retaining the existing request values. The dashboard omits the duplicated risk/action and daily TODO cards; new backtests start from the upper-right workbench action, while strategy-library and strategy-detail backtest links open the same dialog with the current registered strategy preselected. The result list supports strategy or basket search plus strategy-category and run-status filters. It shows 10 runs per page by default with selectable page sizes and centered previous/next controls, and each result card reuses its strategy-library category color and label. Terminal manual runs can be deleted individually after confirmation; the dialog closes immediately, deletion continues in the background, and a viewport-fixed upper-center notification appears only after success or failure before fading out automatically. Queued and running runs remain protected, while research and verification runs are managed only from their owning experiment. Strategy creation uses those same colors for category cards and selected states. Backtest detail loads market-appropriate comparison curves independently from the compact summary and equity payloads: A-share runs use Shanghai Composite and Shenzhen Component, while other runs use SPY and QQQ. It removes the raw summary-metric list and limits latest positions to quantity, average cost, closing price, and market value. Dense tables support sorting, filtering, column visibility, resizing, and explicit client/server pagination; they preserve semantic tables for smaller results and virtualize only result sets of 200 rows or more. Detail-page columns collapse to a single column on narrow screens, and compact metric cards stack when their container becomes too narrow so labels, monetary values, and technical fields remain fully readable. Development and production builds use separate Next.js output directories so a verification build cannot invalidate the active development server.
+All business pages use the [dense terminal design language](docs/frontend-design.md). Navigation uses a collapsible sidebar (188px by default, adjustable from 188–360px by dragging its right edge; the width is remembered), a 72px icon rail at medium widths, and a mobile drawer. There is no fixed right context rail. Page-specific configuration, creation, identity, and risk details open through clearly labeled, keyboard-accessible dialogs, which become full-screen below 768px. Important progress, validation, broker warnings remain visible in the main page. All short enum and pagination selectors use one dark, cyan-accented Radix option panel instead of an operating-system menu, with consistent keyboard, hover, focus, invalid, disabled, and mobile states. Strategy, basket, and portfolio entity selectors in Backtests and Paper Trading remain searchable and keyboard navigable while retaining the existing request values. The dashboard omits the duplicated risk/action and daily TODO cards; new backtests start from the upper-right workbench action, while strategy-library and strategy-detail backtest links open the same dialog with the current registered strategy preselected. The result list supports strategy or basket search plus strategy-category and run-status filters. It shows 10 runs per page by default with selectable page sizes and centered previous/next controls, and each result table row uses the category label with a small color dot. Terminal manual runs can be deleted individually after confirmation; the dialog closes immediately, deletion continues in the background, and a viewport-fixed upper-center notification appears only after success or failure before fading out automatically. Queued and running runs remain protected, while research and verification runs are managed only from their owning experiment. Strategy creation keeps category labels and uses cyan for selection. Backtest detail loads market-appropriate comparison curves independently from the compact summary and equity payloads: A-share runs use Shanghai Composite and Shenzhen Component, while other runs use SPY and QQQ. It removes the raw summary-metric list and limits latest positions to quantity, average cost, closing price, and market value. Dense tables support sorting, filtering, column visibility, resizing, and explicit client/server pagination; they preserve semantic tables for smaller results and virtualize only result sets of 200 rows or more. Detail-page columns collapse to a single column on narrow screens, and compact metric cards stack when their container becomes too narrow so labels, monetary values, and technical fields remain fully readable. Development and production builds use separate Next.js output directories so a verification build cannot invalidate the active development server.
 
 Position lifecycles use New York trading dates. Open rows distinguish period-end valuation from actual sell fills. SR audit data loads directly for the visible candle window, independently of initial signal pagination; identical completed requests are reused and candles remain interactive while loading. The lifecycle chart does not draw regime backgrounds or entry channels.
 
 Backtest detail uses three sibling sections: Backtest Overview, Equity Curve, and Backtest Review Workbench. Each section has a single outer surface; the four primary metrics share one row, while metadata, curve statistics, lifecycle details, and ending positions use spacing and separators instead of nested cards. Latest Snapshot remains collapsed initially. The overview stays readable while the equity curve loads, fails, or has too few points. Metrics wrap on phones, and wide tables scroll within their own area.
 
-Backtest detail groups per-symbol PnL, signal-strength ranking, lifecycles, transactions, and latest positions into one review workbench with tab navigation and opens on Lifecycles first. The lifecycle tab starts directly with one integrated metrics/filter/count toolbar; it omits the repeated section heading and explanatory note. Its content area scrolls independently while preserving each module's existing filters, sorting, pagination, and expansion controls; only clicking the lifecycle summary row (or pressing Enter / Space while it is focused) toggles expansion. Detail text, chart interactions, whitespace and dragging never collapse it. Changing the pre-entry or post-exit display range keeps the existing candlestick chart and workbench scroll position in place until the refreshed data replaces it. Lifecycle charts place every colored event dot and buy/sell arrow in the price pane gutters, with dashed leaders to the corresponding candles so neither candles nor volume bars are obscured; adjacent labels automatically switch sides or lanes to avoid overlap.
+Backtest detail groups per-symbol PnL, signal-strength ranking, lifecycles, transactions, and latest positions into one review workbench with tab navigation and opens on Lifecycles first. The lifecycle tab starts directly with one integrated metrics/filter/count toolbar; it omits the repeated section heading and explanatory note. Its content area scrolls independently while preserving each module's existing filters, sorting, pagination, and expansion controls; only clicking the lifecycle summary row (or pressing Enter / Space while it is focused) toggles expansion. Detail text, chart interactions, whitespace and dragging never collapse it. When you change the number of trading days shown before entry or after a closed trade’s exit, the lifecycle chart stays visible and the workbench keeps its scroll position. Once candles for the selected range are ready, the time axis fits the available dates and the price axis fits the candles’ highs and lows. While that range stays selected, chart updates preserve your manual zoom. Lifecycle charts place every colored event dot and buy/sell arrow in the price pane gutters, with dashed leaders to the corresponding candles so neither candles nor volume bars are obscured; adjacent labels automatically switch sides or lanes to avoid overlap.
 
 SR lifecycle charts default to zones explicitly linked to the trade: its frozen entry zone and channel boundaries, plus matched exit evidence (exit-regime boundaries only for downtrend exits). “Show all zones” reveals the current window's remaining zones without guessing missing associations. Faint dashed segments are explicitly retrospective fits from the earliest member Pivot to confirmation; solid segments are immutable active geometry and stop at phase end. Geometry is clipped to the chosen window and never stitched across phases. Hover highlights one zone and its fixed Pivots/recorded touches; click pins details, Escape or blank space clears them, and the zone selector supports keyboard/touch and ambiguous-edge switching. Off-window Pivots are listed by date only. Hover neither fetches data nor recreates the chart or resets zoom. See [SR strategy and safe cleanup](docs/support-resistance-strategy.md) for timing, repeated trading, cache revisions, and exact-ID backup/restore requirements.
 
 Backtest deletion uses the same accessible workspace dialog as the rest of the platform, with an explicit retained-data warning and separate cancel/danger actions instead of the browser's native confirmation box.
 
-Workspace motion uses the existing CSS Modules and Radix components, with 120ms interaction feedback, 180ms surface transitions, and 240ms content entrances. Clickable strategy and backtest cards lift slightly on mouse hover or keyboard focus and highlight in their strategy category color. The four overview KPI cards fade in at 30ms intervals, while skeletons gently pulse only during loading. Polling, search, and pagination do not replay whole-page entrances; financial values appear directly, and charts and virtual table rows receive no entrance transforms. Progress bars interpolate only actual server percentages and settle immediately in terminal states; upper-center action notices are still removed after 3200ms. Dialogs restore focus and page scrolling after their exit animation, retaining full-screen layouts on phones. The system's Reduce Motion preference disables motion and smooth back-to-top scrolling while keeping all controls and status information available. This is a frontend presentation change with no API, database, or broker-operation changes.
+Workspace controls and floating surfaces use 120ms feedback, with no card lift or staggered page entrance. Loading feedback remains available. Reduced motion disables animation and smooth scrolling. Dialogs restore focus and page scrolling, and action notices retain their existing lifetime. All business workspaces, including research and its Portal content, share the root dark palette and semantic status colors. Charts and legends share teal strategy equity, blue/orange benchmarks, green/pink buy/sell fills, and blue/amber buy/sell signals; strategy-category identities remain unchanged. Equity and candlestick charts scroll the page until clicked, tapped, or focused and selected with Enter/Space; Escape, clicking or focusing outside the chart, or browser-window blur restores page scrolling while retaining its viewport. This presentation migration does not change requests, financial calculations or trading permissions.
 
-Saved baskets support editing names, descriptions, symbols and status (`PUT /api/stock-baskets/{basket_id}`) while preserving identity and historical backtest snapshots. The Edit button is at each basket card’s bottom-left. Creation and editing use short ticker/company search, single-ticker addition, market/industry/market-cap screening and a 20-row selected list; the complete ticker textarea no longer exists. Bulk matches require explicit confirmation and append with deduplication. Closing without saving discards the draft; description input does not rerender the memoized selector. The automatically maintained `All Common Stock` basket is read-only; create a separate basket to customize it. See [Stock basket screening](docs/stock-basket-screening.md) for data units, manual refresh and approved schema rollout. Strategy creation and cloning configure trading logic only and do not select a stock scope. The definition and review steps omit the redundant Stock Scope and Initial Status cards; the payload still saves a Draft and each manual backtest still requires a basket. Every new manual backtest must choose a saved basket; the selected membership is copied into the run snapshot. In the start-backtest dialog, cards in the same row align their controls, and selecting a basket updates the editable benchmark to `000001.SH` for A-shares or `SPY` for US stocks. The backtest workbench filters results and basket choices by A-share / US market; result market is resolved from the run snapshot, not the current basket name. Task-center total duration runs from execution start through persistence completion, excluding queue wait; missing timestamps display a dash rather than an estimate. The market viewer entry sits at the sidebar bottom (icon-only when collapsed, bottom-left on mobile), with its panel opening from the workspace left edge.
+Saved baskets support editing names, descriptions, symbols and status (`PUT /api/stock-baskets/{basket_id}`) while preserving identity and historical backtest snapshots. Each basket row retains an Edit action. Creation and editing use short ticker/company search, single-ticker addition, market/industry/market-cap screening and a 20-row selected list; the complete ticker textarea no longer exists. Bulk matches require explicit confirmation and append with deduplication. Closing without saving discards the draft; description input does not rerender the memoized selector. The automatically maintained `All Common Stock` basket is read-only; create a separate basket to customize it. See [Stock basket screening](docs/stock-basket-screening.md) for data units, manual refresh and approved schema rollout. Strategy creation and cloning configure trading logic only and do not select a stock scope. The definition and review steps omit the redundant Stock Scope and Initial Status cards; the payload still saves a Draft and each manual backtest still requires a basket. Every new manual backtest must choose a saved basket; the selected membership is copied into the run snapshot. In the start-backtest dialog, cards in the same row align their controls, and selecting a basket updates the editable benchmark to `000001.SH` for A-shares or `SPY` for US stocks. The backtest workbench filters results and basket choices by A-share / US market; result market is resolved from the run snapshot, not the current basket name. Task-center total duration runs from execution start through persistence completion, excluding queue wait; missing timestamps display a dash rather than an estimate. The market viewer entry sits at the sidebar bottom (icon-only when collapsed, bottom-left on mobile), with its panel opening from the workspace left edge.
 
 Percentage parameters display and accept percentages (enter 10 for 10%, 0.5 for 0.5%) while persistence retains fractional ratios. Number and percentage fields may remain blank while being edited and report validation instead of immediately replacing a cleared value with zero. Return metrics retain necessary decimal precision; ATR, volume multiples, bps and raw JSON remain unconverted. Overview strategy evidence/backtest activity and research category choices reuse strategy-library colors. SR Pivot annotations appear only for the hovered or pinned zone and represent retrospective fitting evidence, not signals available on the extremum date.
 
@@ -441,11 +455,13 @@ The default US catch-up always rechecks at least the last 14 calendar days, even
 
 Adjustment repair audits complete US price histories and writes only inconsistent rows, including rows before the requested ingestion range when a dividend or split changes their basis. Tushare-owned prices are excluded. The feature step uses `--market US --repair-stale`: it rebuilds the full history of each instrument with missing features or `daily_features.asof < eod_bars.asof`, including recovery after an interrupted repair. This can update derived data outside the vendor-request window. Preview adjustment impact with `.venv/bin/python backend/utils/backfill_adjusted_prices.py --dry-run`; back up `eod_bars`, `daily_features`, reference/action tables and maintenance/readiness state before applying a repair. Repairs reuse the existing schema, require no migration, and never reset history or alter broker state.
 
+US backward adjustment anchors at the first stored ex-action raw quote (`bwd_factor=1`); first-day actions have no preceding stored return interval. Importing earlier history changes this anchor and requires complete rebuilding. Forward prices and current FA-based strategy timing are unaffected by this normalization. Interior invalid dividend factors still block maintenance. Source review, reviewed listed-share scope and unsupported legacy entitlements remain explicit in the [corporate-action guide](docs/corporate-action-resolution.md).
+
 Quality JSON reports `markets.US` and `markets.CN` separately, with per-market counts, baselines and trusted-calendar freshness checks. `--market US` or `--market CN` scopes these checks; structural integrity checks remain global. US-only VWAP entitlement, SIC and short-interest warnings are not applied to CN checks. Missing calendar coverage is explicit, rather than inferred from another market.
 
 After a successful full pipeline, readiness revalidates previously published sessions and the latest available market day, including weekend runs. Publication requires completed price/feature rows, fresh features, and at least 99% coverage of the expected common-stock/benchmark population (securities observed in the prior 30 calendar days plus recent listings, excluding not-yet-listed and already-delisted securities). The remaining missing count is recorded as `missing_unclassified`: missing bars are not assumed to be suspensions. This threshold is a market readiness gate, not a guarantee that every basket member has bars; per-scan coverage checks still apply. A failed or partial pipeline does not republish readiness.
 
-Massive reference, EOD and enrichment requests retry DNS/network timeouts, HTTP 429 and temporary 5xx errors up to five attempts with 1/2/4/8-second delays. Authentication errors fail immediately. Maintenance errors retain the market, requested range, failed step and sanitized child error; credentials and URL API keys are redacted. Correct the reported cause and rerun through the maintenance entry point; do not manually force `ready`.
+Massive reference, EOD and enrichment requests retry DNS/network timeouts, incomplete HTTP response bodies, HTTP 429 and temporary 5xx errors up to five attempts with 1/2/4/8-second delays. An incomplete response is discarded and the GET is retried from the start; exhausting retries reports the error type without response bytes. Authentication errors fail immediately. Maintenance errors retain the market, requested range, failed step and sanitized child error; credentials and URL API keys are redacted. Correct the reported cause and rerun through the maintenance entry point; do not manually force `ready`.
 
 Run the integrity gate directly. Critical failures always return a non-zero exit status; warnings are informational unless `--strict` is used:
 
@@ -458,61 +474,77 @@ make check-data CHECK_DATA_ARGS="--strict --json"
 
 The installed macOS LaunchAgent runs daily at 20:15 local time and writes to `logs/daily-market-backfill.log` and `logs/daily-market-backfill.err.log`. Inspect its status with `launchctl print "gui/$(id -u)/com.quant.daily-market-backfill"`. Its schedule and installed paths are unchanged by the backfill scripts. A write run enters the singleton `draining` state, rejects new backtest/research work, waits for existing work, takes the exclusive database advisory lock, invalidates derived caches, and then updates source tables. Every child receives the same maintenance-owner token and both Paper scheduler controls remain explicitly disabled. A failed pipeline or quality gate leaves the state `failed` and blocks strategy work until a later successful rerun.
 
-## Paper Trading and Scheduler
+### Reviewed security-identity repair
 
-### Paper trading execution modes
+`backend/utils/repair_market_identity.py` repairs an explicitly reviewed symbol-history chain and replays frozen local **unadjusted** quotes without downloading data. It defaults to a read-only transaction:
 
-The project supports two ways to trigger paper trading:
-
-- Manual
-  - `/api/paper-trading/run`
-  - `/api/paper-trading/run-multi`
-
-- Scheduled
-  - The backend starts the scheduler automatically
-  - The scheduler scans active portfolios under active paper accounts
-  - It only runs allocations where `auto_run_enabled=true`
-
-### Current scheduler logic
-
-The scheduler currently works like this:
-
-1. Poll the current New York time
-2. Find the latest ready trade date that is `<= today`
-3. A trade date is ready only if:
-   - that date exists in `eod_bars`
-   - every `eod_bars` row for that date has a matching `daily_features` row
-4. The scheduler only runs after feature coverage is complete
-5. It only triggers once `PAPER_TRADING_SCHEDULER_RUN_TIME_NY` has passed
-6. The same `portfolio + trade_date + trigger=scheduler` is executed at most once
-
-This is designed to avoid:
-
-- running on partially loaded feature data
-- duplicate same-day order submission
-- missing the intended trade date when data lands late
-
-### Scheduler environment variables
-
-```env
-PAPER_TRADING_SCHEDULER_ENABLED=true
-PAPER_TRADING_SCHEDULER_RUN_TIME_NY=23:30
-PAPER_TRADING_SCHEDULER_POLL_SECONDS=60
-PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=true
-PAPER_TRADING_SCHEDULER_CONTINUE_ON_ERROR=true
+```bash
+PYTHONPATH=backend:. .venv/bin/python backend/utils/repair_market_identity.py --manifest /path/to/reviewed-identity-repair.json
 ```
 
-Recommended workflow:
+The manifest binds `target` (database, schema, address, port), `evidence` (reason and retained references), and `instruments`. Each instrument specifies `instrument_id`, `expected_identity` (share-class FIGI and CIK), the complete `before_intervals` from `SELECT * ... ORDER BY id`, the complete desired `after_intervals`, and explicit `delete_interval_ids`. After rows contain `id` (existing ID or null for insertion), `exchange`, `mic`, `symbol`, `currency`, `valid_from`, `valid_to`, `is_primary`, `valid_from_precision`, `source`, and `vendor_payload`. Retained and deleted IDs must partition the before image; at most one erroneous alias can be explicitly deleted. Such deletion requires separate user authorization for its exact ID and impact.
 
-- Start with `PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false`
-- Turn it to `true` only after signals and portfolio allocation look correct
+Optional `raw_bars` binds a local JSON array through `path`, `sha256`, `identity_evidence` (path/hash of retained vendor identity and unadjusted-source verification), `date_range`, `before_sha256`, `expected_counts` (inserted/updated/unchanged), and `expected_residual_dates`. Each quote contains `symbol`, timezone-aware `ts_utc`, raw OHLC fields, `volume`, `vwap`, and `trades`. Quotes must match the corrected primary ticker on their New York date and pass OHLCV checks. Obtain the raw before digest with the tool's `digest(read_raw_bars(...))`; complete symbol rows use `read_intervals(...)`. The top-level `expected_counts` requires `symbol_updated`, `symbol_inserted`, `symbol_deleted`, `raw_inserted`, `raw_updated`, and `raw_unchanged`. A changed before image, identity, source hash, or row count rejects the plan. Nonempty residual old-price dates produce `BLOCKED`; the tool cannot apply a partial repair that leaves them unreplaced.
 
-### Alpaca notes
+After exact-target/row-impact review, explicit authorization, and a market-data backup, apply only inside the official active maintenance window:
 
-- Automated order submission is aimed at Alpaca paper accounts
-- Real paper submissions leave actual paper positions and order state in Alpaca
-- If you use smoke tests during integration, clear paper positions and open orders afterward so they do not affect later runs
-- The application defaults both scheduler enablement and scheduler order submission to `true`; override both to `false` whenever order submission is not explicitly intended
+```bash
+PYTHONPATH=backend:. .venv/bin/python backend/utils/repair_market_identity.py --manifest /path/to/reviewed-identity-repair.json --apply --expected-database hzy --backup /private/path/identity-before.json
+```
+
+Apply requires the maintenance-owner token, relocks and revalidates the scoped rows/files, and writes a new exclusive mode-0600 before-image backup before mutation. Metadata and staged raw-price upserts share one transaction. Changed quotes have FA/BA values and factors cleared for rebuilding; no EOD, corporate-action, feature, or research rows are deleted. Raw vendor corporate-action observations remain unchanged. Rebuild affected complete adjustment/feature histories and pass the full quality gate before finishing maintenance; the repair itself never marks data ready or changes broker state. There is no schema change or Alembic migration. Restore the backup to an isolated database before considering a separately authorized rollback of the original database.
+
+If correct historical replacements are unavailable, this tool must remain blocked. A separate quarantine needs explicit authorization for the exact database, instrument, dates and row counts, plus complete retained before images and a market-data backup. Remove only the authorized misattributed active rows and their dependent features inside maintenance, record the newly supported history start, and rebuild before readiness. An approved narrower stored-history scope does not certify the missing earlier history; research and backtest coverage checks must continue to expose it.
+
+## Paper Trading and Scheduler
+
+### Execution and fill lifecycle
+
+Paper signals continue to share native strategy rules with backtests: generate signals after session T closes and freeze the next valid trading session using Alpaca's calendar. All BUY/SELL intents execute in that session's 09:30–09:35 New York opening window. Late data may recover within that window; unsubmitted intents expire afterward and are never carried into another session. Generic buys use fresh-quote limit orders to bound reserved cash; sells retain market orders. Record actual broker fill prices and times independently; they are not assumed to equal backtest opening prices. SR BUY retains frozen channels, fresh quotes, sizing at the worst permitted limit, and fill-violation auditing.
+
+Every entry point shares an account lock, account-wide fill reconciliation, eligibility checks and position checks. Persist each immutable order request before submitting it. Recover uncertain submissions by exact client_order_id lookup; failed lookups and a temporary 404 for an already frozen request remain unresolved, block account submissions and never trigger automatic resubmission. Book only actual partial fills; cancellation requests remain pending until the broker confirms a terminal state. Unfilled buys reserve cash and position slots; opposing outstanding orders cannot interleave. Unresolved intents and unexplained exposure cannot be bypassed through deletion, renaming or broker identity changes.
+
+Manual entry points are `/api/paper-trading/run` and `/api/paper-trading/run-multi`; `submit_orders` defaults to `false`. Execution requires active accounts, portfolios, strategies and allocations; automatic intents additionally require `auto_run_enabled=true`. Daily feature completeness gating is unchanged. Real execution for the same account, portfolio, strategy and signal date reuses durable intents. Dry-runs do not consume real execution eligibility, and one strategy's failure does not permanently skip the remaining strategies.
+
+### Independent reconciliation and UI states
+
+- `POST /api/paper-accounts/{account_id}/reconcile` with `{"apply": false}` previews changes; `{"apply": true}` persists broker facts locally. Both modes only read the broker: no submission, cancellation or liquidation.
+- Workspace GET remains read-only. “Broker data fetched” and “Ledger synchronized” are distinct; `ledger_sync` exposes last success, unresolved counts, differences and errors.
+- Reconciliation includes existing orders in inactive/archived portfolios and compares the union of local and broker symbols, treating missing broker positions as zero. External-order differences require attribution review; they are not automatically imported, offset or liquidated.
+- Run lifecycle `completed` means evaluation finished. Separate `execution_status` values are `waiting_open`, `pending`, `closed`, `attention`, and `expired`. `execution_counts` and portfolio `latest_execution_counts` expose waiting, unconfirmed, filled, failed and expired counts. Execution errors are returned separately for manual and scheduled work; historical equity snapshots are never overwritten with current prices.
+
+### Runtime switches
+
+```env
+PAPER_TRADING_RECONCILIATION_ENABLED=false
+PAPER_TRADING_SCHEDULER_ENABLED=false
+PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false
+PAPER_TRADING_SCHEDULER_RUN_TIME_NY=23:30
+PAPER_TRADING_SCHEDULER_POLL_SECONDS=60
+PAPER_TRADING_SCHEDULER_CONTINUE_ON_ERROR=true
+PAPER_TRADING_OPEN_ENTRY_CUTOFF_NY=09:35
+PAPER_TRADING_OPEN_QUOTE_MAX_AGE_SECONDS=15
+```
+
+All three switches default off. Enabling only RECONCILIATION keeps existing orders synchronized while new submissions remain disabled. `make dev` keeps scheduling and submission disabled; real Paper execution requires separate authorization and explicit startup configuration. Authorized SR cancellations are execution actions and cannot be triggered by reconciliation alone.
+
+### Schema deployment, backup and acceptance
+
+There is no Alembic workflow. The additive schema introduces broker identity/reconciliation state on accounts, account/order identity on signals, account identity on transactions, uniqueness constraints and deletion protection. New databases receive the same `create_zzzzzzzz_paper_execution.sql` through `create_db.py`. For existing databases, disable Paper switches and stop Paper work, run read-only preflight, then apply with a backup:
+
+```bash
+PYTHONPATH=backend:. .venv/bin/python -m backend.utils.paper_execution_schema
+PYTHONPATH=backend:. .venv/bin/python -m backend.utils.paper_execution_schema --apply --expected-database hzy --backup /absolute/path/paper-before.dump
+```
+
+These commands use the process DATABASE_URL; load `.env` through the existing startup environment without printing credentials. `pg_dump` / `pg_restore` must be on PATH. The tool checks the target database, public schema, active Paper runs and row counts; it produces a mode-0600 custom-format backup, SHA-256 and manifest, without deleting data. For localhost/hzy, review exact accounts, orders and derived snapshot effects before invoking reconciliation. To roll back, disable submission and background reconciliation first and preserve all sent intents and broker facts. Restore affected tables from the manifest only after confirming no new broker actions and stopping writes; never roll back code by discarding outstanding orders.
+
+Acceptance order: broker-mocked unit tests → isolated PostgreSQL lock/uniqueness/cascade tests → bilingual browser acceptance → backed-up account reconciliation → explicit Paper authorization identifying account, versions, limits, window and cancellation rules → two consecutive valid trading cycles. New-order allowance is zero until limits are specified. Paper fills are not proof of live-trading safety or profitability.
+
+```bash
+PYTHONPATH=backend PAPER_TEST_DATABASE_URL=postgresql+psycopg://localhost/quant_paper_execution_test .venv/bin/python -m unittest discover -s backend/tests -p 'test_paper*.py'
+node --test frontend/tests/paper-reconciliation.browser.cjs
+```
 
 ## Data Model Overview
 
@@ -543,7 +575,7 @@ This separation makes it easier to:
 
 - System observations distinguish healthy, degraded, failed, unknown, and disabled. Maintenance `ready` only means the execution gate is open; it does not establish latest-session data completeness. Broker connectivity is always unchecked. Scheduler status observes the loop in the current Web process, separately from historical strategy execution results.
 - Running/queued backtests come from the durable queue. Awaiting research dispatch counts only queued trials with no linked backtest run. Counts are not limited by list pagination or the latest 50 runs. Alerts group related problems, sort by severity, and link to existing workspaces for all actions.
-- Evidence covers the 10 most recently updated strategies and selects the latest completed manual backtest with the same strategy ID and version, excluding research and verification parameter overrides. Since configuration can change in place, rules, risk, and execution parameters are compared as well. Metadata is excluded; each run resolves its own universe, so consult its details for universe and window. Mismatched configurations hide metrics and show a change label. Return, Sharpe, drawdown, and trade count reuse existing metrics without recalculation or rankings across different scopes.
+- Evidence covers the 10 most recently updated strategies and selects the latest completed manual backtest with the same strategy ID and version, excluding research and verification parameter overrides. Rules, risk, and execution parameters are also compared to distinguish historical records and research overrides. Metadata is excluded; each run resolves its own universe, so consult its details for universe and window. Mismatched configurations hide metrics and show a change label. Return, Sharpe, drawdown, and trade count reuse existing metrics without recalculation or rankings across different scopes.
 - Experiments, evaluated candidates (with a Pareto rank), candidates with completed full verification, promoted strategies, and strategies configured for Paper are counted separately. Units differ and may overlap. Completed verification and historical promotion lineage are not general effectiveness or profitability conclusions.
 - Paper covers active paper accounts and active portfolios, showing up to 10 portfolios. Auto-run eligibility follows scheduler selection: active account, portfolio, strategy and allocation, with allocation auto-run enabled; non-executable configurations are alerted separately. Latest strategy runs distinguish dry-run from order-submission mode and do not represent whole-portfolio results. Real-time orders, account equity, daily PnL and equity charts are deferred, starting with a separate single-account integration.
 - Recent activity merges bounded sources, returning up to 20 events and displaying 10; a run is never duplicated as a job. Empty counts are `0`, unavailable values are `null` and display as `—`. Alerts and activity use stable codes with localized presentation.
@@ -552,9 +584,25 @@ The backend uses a fixed number of batch and window queries, without per-account
 
 ## Research workspace
 
-Research starts from a project and follows question → plan → approval → multiple experiment/analysis rounds → saved conclusion → project understanding. Projects prioritize attention, progressing topics and latest conclusions; topics show the stage and primary action; experiments separate Progress, Results, Candidate comparison and Trial details. Round counts are separate from the overall plan budget. Browsing reads saved analysis without invoking models or computation.
+Research starts with one **New research** entry; every topic must belong to an active selected or newly created project. Projects are sorted by persisted activity, including chat, edits, approvals and execution, with stable ID ordering for ties. The shared workflow is describe a question → AI establishes a topic → AI drafts a plan → human approval → execution and analysis → review results. Adoption is a separate decision; no improvement or insufficient evidence can also conclude a topic. Projects prioritize attention, progressing topics and latest conclusions; topics show the stage and primary action; experiments separate Progress, Results, Candidate comparison and Trial details. Round counts are separate from the overall plan budget. Browsing reads saved analysis without invoking models or computation.
 
-Desktop topic/experiment pages share an AI sidebar; narrow layouts use a keyboard-accessible drawer and retain unsent input across navigation. Evidence links preserve filters/comparison, and full reports load by paginated chapter. This presentation/read-only API update requires no schema migration and changes no historical data, metrics or trading behavior; the earlier project feature still requires its explicit operations upgrade. See [Research experiments](docs/research-experiments.md) and [Codex chat](docs/codex-chat.md).
+Desktop topic/experiment pages share an AI sidebar; narrow layouts use a keyboard-accessible drawer and retain unsent input across navigation. Evidence links preserve filters/comparison, and full reports load by paginated chapter. Deploy the explicit additive [research upgrade](docs/research-operations.md) after target preflight and backup. Strategy edits save immutable Draft versions; adoption, current-version selection, merge, deployment and trading activation are separate actions. See [Strategy development](docs/research-development.md), [Strategy versions](docs/strategy-versions.md), [Research experiments](docs/research-experiments.md) and [Codex chat](docs/codex-chat.md).
+
+## Tests and validation
+
+Run these commands from the repository root. `--durations 15` reports slow cases without a separate profiler. PostgreSQL and real STDIO integration cases are opt-in and report skips when their isolated environment is absent. Do not point test database variables at the working research database.
+
+```bash
+PYTHONPATH=backend PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false RESEARCH_WORKER_ENABLED=false .venv/bin/python -m unittest discover -s backend/tests -p 'test_*.py' --durations 15
+.venv/bin/python -m compileall -q backend/src backend/utils backend/tests
+npm --prefix frontend test
+npm --prefix frontend run lint
+NEXT_DIST_DIR=.next-codex-validation npm --prefix frontend run build
+```
+
+With the frontend already running, `npm --prefix frontend run test:browser` runs all browser suites serially and fails if any suite fails. The default URL is `http://localhost:3000`; override it with `QUANT_UI_TEST_URL`. An existing Playwright runtime and Chrome are required: set `NODE_PATH` to the runtime's `node_modules` if it is outside the project. Report fixtures use the repository `.venv`. Start the frontend separately. The default browser suites intercept API requests. To also read real reports from an isolated native acceptance run, set `STRATEGY_FAMILY_TEST_EVIDENCE` as described in [Strategy versions](docs/strategy-versions.md). Chinese/English and 1440/1024/390px checks remain; screenshots/results default to `/tmp/quant-*-ui-qa`.
+
+Keep approval, evidence visibility, trading timing and native determinism tests. Avoid duplicate SQL assertions, native string-conversion tests, and copies of navigation constants. Browser checks wait for visible results or responses rather than fixed delays. Mock browser acceptance does not replace PostgreSQL upgrade/concurrency or authenticated AI acceptance.
 
 ## Documentation
 
@@ -569,6 +617,6 @@ The dated delivery and validation reports under `docs/` are historical evidence.
 
 - [Platform Codex chat, model selection and automatic analysis](docs/codex-chat.md)
 
-The platform opens the research project home at `/research`: projects organize topics, which manage plans, experiments, candidate comparison, backtest review and conclusions. The strategy library separates lifecycle from traceable evidence; operations overview remains at `/dashboard`. See the [research workspace guide](docs/research-experiments.md). Project functionality requires the explicit `project-schema` upgrade; browsing and topic creation start neither computation nor orders.
+The platform opens the unified research home at `/research`, followed by recent projects. Projects organize topics, which manage plans, experiments, candidate comparison, backtest review and conclusions. The strategy library separates lifecycle from traceable evidence; operations overview remains at `/dashboard`. See the [research workspace guide](docs/research-experiments.md). Project functionality requires the explicit `project-schema` upgrade; browsing invokes no model. The first message saves a project and task draft and calls AI; AI automatically establishes the topic and queues planning. Experiments and engineering still require approval, and this flow submits no orders.
 
-The research workspace now organizes long-term goals, topics and traceable summaries into projects, with project-level AI discussion. Existing topics remain unassigned for manual organization; creating topics does not start computation. Deploy the explicit project schema upgrade; see [research projects](docs/research-experiments.md#research-projects) and [upgrade and recovery](docs/research-operations.md#research-project-schema-upgrade).
+The research workspace organizes long-term goals, topics and traceable summaries into projects, with project-level AI discussion. Every topic belongs to one project; project transfer remains available, while global All topics/Unassigned topics views are removed. Automatic topic creation starts AI planning, without approving experiments or engineering. Deploy the explicit project and task-draft schema upgrades; see [research projects](docs/research-experiments.md#research-projects) and [upgrade and recovery](docs/research-operations.md#research-project-schema-upgrade).

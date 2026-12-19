@@ -1,788 +1,226 @@
-import { StrategyEvidenceSummary, useStrategyEvidence } from '@/components/research/StrategyEvidence';
-import researchStyles from '@/styles/Research.module.css';
-import Link from "next/link";
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
-
+import surface from "./strategies.module.css";
+import terminal from "@/styles/Terminal.module.css";
+import researchStyles from "@/styles/Research.module.css";
+import motion from "@/styles/Motion.module.css";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
-  deleteStrategy,
-  extractStrategyDeleteConflictMessage,
-  getStrategyCatalog,
-  isStrategyDeleteCloseRequired,
-  listStrategies,
+  deleteStrategy, extractStrategyDeleteConflictMessage, getStrategyCatalog,
+  isStrategyDeleteCloseRequired, listStrategyFamilies,
 } from "@/api/strategies";
+import { ApiError } from "@/api/client";
 import AppShell from "@/components/AppShell";
 import Badge from "@/components/Badge";
 import MetricCard from "@/components/MetricCard";
-import strategyCard from "@/components/strategies/StrategyCard.module.css";
+import { StrategyEvidenceSummary, useStrategyEvidence } from "@/components/research/StrategyEvidence";
+import { strategyOriginLabel } from "@/components/strategies/StrategyUsagePanel";
+import { Button, buttonClassName } from "@/components/workspace/Button";
+import { useWorkspaceConfirm } from "@/components/workspace/ConfirmProvider";
 import { SelectControl } from "@/components/workspace/SelectControl";
-import { DialogGroup as ContextGroup, DialogLink as ContextLink, DialogLinks as ContextLinks, DialogStack as ContextStack, DialogStat as ContextStat, DialogStats as ContextStats, WorkspaceDialog } from "@/components/workspace/WorkspaceDialog";
-import { useI18n } from "@/i18n/provider";
-import motion from "@/styles/Motion.module.css";
-import type { StrategyCatalogItem, StrategyOut, StrategyType } from "@/types/strategy";
+import Link from "@/components/workspace/WorkspaceLink";
 import {
-  formatDateTime,
-  getStrategyDescription,
-  getStrategyCategoryPresentation,
-  getStrategyFieldNumber,
-  getStrategyFieldText,
-  getUniverseSummary,
-  summarizeStrategies,
+  DialogGroup as ContextGroup, DialogLink as ContextLink, DialogLinks as ContextLinks,
+  DialogStack as ContextStack, DialogStat as ContextStat, DialogStats as ContextStats, WorkspaceDialog,
+} from "@/components/workspace/WorkspaceDialog";
+import { strategyLibraryMessages } from "@/i18n/messages/strategy-library";
+import { useI18n } from "@/i18n/provider";
+import type { StrategyCatalogItem, StrategyFamilyPage, StrategyOriginKind, StrategyOut, StrategyStatus, StrategyType } from "@/types/strategy";
+import {
+  formatDateTime, formatPercent, getStrategyDescription, getStrategyCategoryPresentation,
+  getStrategyFieldNumber, getStrategyFieldText, getUniverseSummary,
 } from "@/utils/strategy";
 
+const PAGE_SIZE = 20;
+
 export default function StrategiesPage() {
+  const confirm = useWorkspaceConfirm();
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
-  const [items, setItems] = useState<StrategyOut[]>([]);
+  const copy = strategyLibraryMessages[locale];
+  const [data, setData] = useState<StrategyFamilyPage | null>(null);
   const [catalog, setCatalog] = useState<StrategyCatalogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deletingStrategyId, setDeletingStrategyId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [typeFilter, setTypeFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<StrategyStatus | "all">("all");
+  const [typeFilter, setTypeFilter] = useState<StrategyType | "all">("all");
+  const [originFilter, setOriginFilter] = useState<StrategyOriginKind | "all">("all");
   const [selectedStrategy, setSelectedStrategy] = useState<StrategyOut | null>(null);
-
   const [page, setPage] = useState(0);
-  useEffect(() => setPage(0), [search, statusFilter, typeFilter]);
-  const keyword = search.trim().toLowerCase();
-            const filtered = items.filter((item) => {
-              if (statusFilter !== "all" && item.status !== statusFilter) {
-                return false;
-              }
-              if (typeFilter !== "all" && item.strategy_type !== typeFilter) {
-                return false;
-              }
-
-              if (!keyword) {
-                return true;
-              }
-
-              const haystack = [
-                item.name,
-                getStrategyDescription(item),
-                item.strategy_type,
-                getUniverseSummary(item),
-              ]
-                .join(" ")
-                .toLowerCase();
-
-              return haystack.includes(keyword);
-            });
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 20) - 1));
-  const pageItems = filtered.slice(currentPage * 20, (currentPage + 1) * 20);
-  const evidenceQuery = useStrategyEvidence(pageItems.map(item => item.id));
-
-  const categoryEntries = useMemo(() => {
-    const counts = new Map<StrategyType, number>();
-    items.forEach((item) => {
-      counts.set(item.strategy_type, (counts.get(item.strategy_type) || 0) + 1);
-    });
-
-    return catalog.map(({ strategy_type: strategyType }) => {
-      return {
-        strategyType,
-        count: counts.get(strategyType) || 0,
-        presentation: getStrategyCategoryPresentation(strategyType, locale),
-      };
-    });
-  }, [catalog, items, locale]);
-
-  const visibleCategoryEntries = categoryEntries.filter((entry) => entry.count > 0);
+  const [reload, setReload] = useState(0);
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const visiblePage = data ? Math.floor(data.offset / PAGE_SIZE) : page;
+  const filtering = Boolean(search.trim()) || statusFilter !== "all" || typeFilter !== "all" || originFilter !== "all";
+  const evidenceQuery = useStrategyEvidence(items.flatMap((family) => family.current ? [family.current.id] : []));
+  const categoryEntries = catalog.map(({ strategy_type }) => ({
+    strategyType: strategy_type,
+    count: data?.category_counts[strategy_type] ?? 0,
+    presentation: getStrategyCategoryPresentation(strategy_type, locale),
+  }));
 
   useEffect(() => {
     let cancelled = false;
-
-    Promise.all([listStrategies(), getStrategyCatalog()])
-      .then(([strategies, strategyCatalog]) => {
-        if (cancelled) {
-          return;
-        }
-        setItems(strategies);
-        setCatalog(strategyCatalog);
-      })
-      .catch((err: Error) => {
-        if (!cancelled) {
-          setError(err.message || (isZh ? "加载策略失败" : "Failed to load strategies"));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isZh]);
+    setLoading(true); setError(null);
+    Promise.all([
+      listStrategyFamilies({ q: search, strategyType: typeFilter === "all" ? undefined : typeFilter,
+        status: statusFilter === "all" ? undefined : statusFilter, origin: originFilter === "all" ? undefined : originFilter,
+        limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
+      getStrategyCatalog(),
+    ]).then(([families, nextCatalog]) => {
+      if (cancelled) return;
+      const lastPage = Math.max(0, Math.ceil(families.total / PAGE_SIZE) - 1);
+      if (page > lastPage) { setPage(lastPage); return; }
+      setData(families); setCatalog(nextCatalog);
+    }).catch((cause: unknown) => {
+      if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
+    }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [search, statusFilter, typeFilter, originFilter, page, reload]);
 
   const handleDelete = async (item: StrategyOut) => {
-    const confirmed = window.confirm(
-      isZh
-        ? `确认删除策略 "${item.name}" 吗？与它相关的回测、回测快照、signals、transactions、allocations 以及其它 strategy runs 也会一起删除。这个操作不能撤销。`
-        : `Delete strategy "${item.name}"? Its related backtests, backtest snapshots, signals, transactions, allocations, and other strategy runs will be deleted as well. This action cannot be undone.`
-    );
-    if (!confirmed) {
-      return;
-    }
-
+    const accepted = await confirm(isZh
+      ? `确认删除策略 "${item.name}" 吗？有历史、研究或执行引用的版本不能删除，请改为归档。这个操作不能撤销。`
+      : `Delete strategy "${item.name}"? Versions with history, research or execution references must be archived instead. This action cannot be undone.`);
+    if (!accepted) return;
     try {
-      setDeletingStrategyId(item.id);
-      setDeleteError(null);
+      setDeletingStrategyId(item.id); setDeleteError(null);
       await deleteStrategy(item.id);
-      setItems((current) => current.filter((candidate) => candidate.id !== item.id));
-    } catch (err: any) {
-      if (isStrategyDeleteCloseRequired(err?.detail)) {
-        const conflictMessage = extractStrategyDeleteConflictMessage(err?.detail);
-        const closeConfirmed = window.confirm(
-          isZh
-            ? `检测到 Alpaca 上还有这条策略的持仓：${conflictMessage}\n\n如果继续删除，系统会先尝试市价平仓，再删除策略。是否继续？`
-            : `Alpaca still has open positions for this strategy: ${conflictMessage}\n\nIf you continue, the system will try to flatten them first and then delete the strategy. Continue?`
-        );
-        if (!closeConfirmed) {
-          return;
-        }
-
+      setSelectedStrategy(null); setReload((value) => value + 1);
+    } catch (cause) {
+      const detail = cause instanceof ApiError ? cause.detail : undefined;
+      if (isStrategyDeleteCloseRequired(detail)) {
+        const message = extractStrategyDeleteConflictMessage(detail);
+        const closeAccepted = await confirm(isZh
+          ? `检测到 Alpaca 上还有这条策略的持仓：${message}\n\n如果继续删除，系统会先尝试市价平仓，再删除策略。是否继续？`
+          : `Alpaca still has open positions for this strategy: ${message}\n\nIf you continue, the system will try to flatten them first and then delete the strategy. Continue?`);
+        if (!closeAccepted) return;
         try {
           await deleteStrategy(item.id, { closePositions: true });
-          setItems((current) => current.filter((candidate) => candidate.id !== item.id));
-          return;
-        } catch (retryErr: any) {
-          setDeleteError(
-            extractStrategyDeleteConflictMessage(retryErr?.detail) ||
-              retryErr?.message ||
-              (isZh ? "删除策略失败" : "Failed to delete the strategy")
-          );
-          return;
+          setSelectedStrategy(null); setReload((value) => value + 1);
+        } catch (retryCause) {
+          setDeleteError(retryCause instanceof Error ? retryCause.message : String(retryCause));
         }
+      } else {
+        setDeleteError(extractStrategyDeleteConflictMessage(detail) || (cause instanceof Error ? cause.message : String(cause)));
       }
-
-      setDeleteError(
-        extractStrategyDeleteConflictMessage(err?.detail) ||
-          err?.message ||
-          (isZh ? "删除策略失败" : "Failed to delete the strategy")
-      );
-    } finally {
-      setDeletingStrategyId(null);
-    }
+    } finally { setDeletingStrategyId(null); }
   };
 
-  return (
-    <AppShell
-      title={isZh ? "策略库" : "Strategy Library"}
-      subtitle={
-        isZh
-          ? "把策略当成长期资产来管理。先过滤、比较、确认哪些定义已经真正具备进入回测和执行链路的条件"
-          : "Manage strategies as long-lived assets. Filter, compare, and confirm which definitions are truly ready to enter the backtest and execution pipeline."
-      }
-      actions={
-        <>
-          <Link
-            href="/strategies/new"
-            style={{
-              padding: "11px 16px",
-              borderRadius: 14,
-              background: "#0f766e",
-              color: "#fff",
-              textDecoration: "none",
-              fontWeight: 700,
-              fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-            }}
-          >
-            {isZh ? "新建策略" : "New Strategy"}
-          </Link>
-          <WorkspaceDialog triggerLabel={isZh ? "筛选概览" : "Filter Summary"} title={isZh ? "筛选与概览" : "Filters & Summary"}>
-            <ContextStack>
-              <ContextGroup title={isZh ? "策略库存" : "Strategy Inventory"}><ContextStats><ContextStat label={isZh ? "全部策略" : "All strategies"} value={summarizeStrategies(items).total} /><ContextStat label="Draft" value={summarizeStrategies(items).drafts} /><ContextStat label="Active" value={summarizeStrategies(items).active} /></ContextStats></ContextGroup>
-              <ContextGroup title={isZh ? "当前筛选" : "Current Filters"}><ContextStats><ContextStat label={isZh ? "搜索" : "Search"} value={search || (isZh ? "全部" : "All")} /><ContextStat label={isZh ? "类别" : "Category"} value={typeFilter} /><ContextStat label={isZh ? "状态" : "Status"} value={statusFilter} /></ContextStats></ContextGroup>
-              <ContextGroup title={isZh ? "快速入口" : "Quick Links"}><ContextLinks><ContextLink href="/strategies/new">{isZh ? "新建策略" : "New strategy"}</ContextLink><ContextLink href="/research">{isZh ? "Agent 研究" : "Agent research"}</ContextLink><ContextLink href="/backtests">{isZh ? "回测工作台" : "Backtests"}</ContextLink></ContextLinks></ContextGroup>
-            </ContextStack>
-          </WorkspaceDialog>
-        </>
-      }
-    >
-      {loading && <p role="status">{isZh ? "加载中..." : "Loading..."}</p>}
-      {error && <p style={{ color: "#fda4af" }}>{error}</p>}
-      {deleteError && <p style={{ color: "#fda4af" }}>{deleteError}</p>}
-
-      {!loading && !error ? (
-        <div className={motion.enter}>
-          <section
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-              gap: 16,
-              marginBottom: 18,
-            }}
-          >
-            <MetricCard
-              label={isZh ? "全部策略" : "All Strategies"}
-              value={String(summarizeStrategies(items).total)}
-              hint={
-                isZh
-                  ? "策略对象总量。这个数越大，策略库页面越需要强筛选和强比较能力"
-                  : "Total number of strategy objects. As this grows, strong filtering and comparison become more important."
-              }
-              accent="#0f766e"
-            />
-            <MetricCard
-              label="Draft"
-              value={String(summarizeStrategies(items).drafts)}
-              hint={
-                isZh
-                  ? "还在定义和试错阶段的策略数量，适合继续打磨参数表单与预览能力"
-                  : "Strategies still in definition and experimentation. A good signal for where forms and previews still need polish."
-              }
-              accent="#6b7280"
-            />
-            <MetricCard
-              label="Active"
-              value={String(summarizeStrategies(items).active)}
-              hint={
-                isZh
-                  ? "已经进入主要观察范围的策略。后面接回测与 run 列表时，它们会是主入口"
-                  : "Strategies already in the main observation set. They will become the main entry points once backtests and run lists are wired in."
-              }
-              accent="#2563eb"
-            />
-          </section>
-
-          <section
-            aria-labelledby="strategy-category-heading"
-            style={{
-              marginBottom: 18,
-              padding: 18,
-              borderRadius: 24,
-              border: "1px solid rgba(71, 85, 105, 0.3)",
-              background: "linear-gradient(135deg, rgba(8,15,24,0.92), rgba(15,23,42,0.82))",
-              color: "#e2e8f0",
-              boxShadow: "0 18px 44px rgba(2, 6, 23, 0.2)",
-            }}
-          >
-            <div style={{ marginBottom: 14 }}>
-              <h2 id="strategy-category-heading" style={{ margin: "0 0 5px", fontSize: 19 }}>
-                {isZh ? "策略大类" : "Strategy Categories"}
-              </h2>
-              <p
-                style={{
-                  margin: 0,
-                  color: "rgba(148, 163, 184, 0.9)",
-                  fontSize: 14,
-                  lineHeight: 1.6,
-                  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                }}
-              >
-                {isZh
-                  ? "用大类快速切换策略视角；数量始终表示策略库中的完整库存。"
-                  : "Switch strategy views by category; counts always reflect the full library inventory."}
-              </p>
-            </div>
-
-            <div
-              role="group"
-              aria-label={isZh ? "按策略大类筛选" : "Filter by strategy category"}
-              style={{ display: "flex", flexWrap: "wrap", gap: 10 }}
-            >
-              <button
-                type="button"
-                className={`${motion.control} strategy-category-filter`}
-                aria-pressed={typeFilter === "all"}
-                onClick={() => setTypeFilter("all")}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 9,
-                  padding: "10px 13px",
-                  borderRadius: 14,
-                  border: typeFilter === "all"
-                    ? "1px solid rgba(226, 232, 240, 0.84)"
-                    : "1px solid rgba(71, 85, 105, 0.42)",
-                  background: typeFilter === "all"
-                    ? "rgba(226, 232, 240, 0.14)"
-                    : "rgba(8, 15, 24, 0.68)",
-                  color: "#f8fafc",
-                  cursor: "pointer",
-                  fontWeight: 750,
-                  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                }}
-              >
-                <span>{isZh ? "全部策略" : "All Strategies"}</span>
-                <span
-                  style={{
-                    minWidth: 24,
-                    padding: "3px 7px",
-                    borderRadius: 999,
-                    background: "rgba(148, 163, 184, 0.22)",
-                    color: "#e2e8f0",
-                    fontSize: 12,
-                    textAlign: "center",
-                  }}
-                >
-                  {items.length}
-                </span>
-              </button>
-
-              {visibleCategoryEntries.map((entry) => {
-                const selected = typeFilter === entry.strategyType;
-                const { accent, accentRgb, label } = entry.presentation;
-                return (
-                  <button
-                    key={entry.strategyType}
-                    type="button"
-                    className={`${motion.control} strategy-category-filter`}
-                    aria-pressed={selected}
-                    onClick={() => setTypeFilter(entry.strategyType)}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 9,
-                      padding: "10px 13px",
-                      borderRadius: 14,
-                      border: selected
-                        ? `1px solid rgba(${accentRgb}, 0.92)`
-                        : `1px solid rgba(${accentRgb}, 0.38)`,
-                      background: selected
-                        ? `rgba(${accentRgb}, 0.2)`
-                        : `rgba(${accentRgb}, 0.08)`,
-                      color: selected ? "#f8fafc" : "#e2e8f0",
-                      cursor: "pointer",
-                      fontWeight: 750,
-                      fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                    }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      style={{ width: 8, height: 8, borderRadius: 999, background: accent }}
-                    />
-                    <span>{label}</span>
-                    <span
-                      style={{
-                        minWidth: 24,
-                        padding: "3px 7px",
-                        borderRadius: 999,
-                        background: `rgba(${accentRgb}, 0.18)`,
-                        color: accent,
-                        fontSize: 12,
-                        textAlign: "center",
-                      }}
-                    >
-                      {entry.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <style jsx>{`
-              .strategy-category-filter:focus-visible {
-                outline: 3px solid rgba(248, 250, 252, 0.92);
-                outline-offset: 3px;
-              }
-            `}</style>
-          </section>
-
-          <section
-            style={{
-              marginBottom: 18,
-              padding: 18,
-              borderRadius: 24,
-              border: "1px solid rgba(71, 85, 105, 0.3)",
-              background: "linear-gradient(180deg, rgba(8,15,24,0.9), rgba(15,23,42,0.86))",
-              color: "#e2e8f0",
-              boxShadow: "0 18px 44px rgba(2, 6, 23, 0.22)",
-            }}
-          >
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-                gap: 12,
-              }}
-            >
-              <input
-                style={{
-                  padding: 12,
-                  borderRadius: 14,
-                  border: "1px solid rgba(71, 85, 105, 0.34)",
-                  background: "rgba(8, 15, 24, 0.82)",
-                  fontSize: 14,
-                  color: "#e2e8f0",
-                  fontFamily:
-                    "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                }}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={
-                  isZh
-                    ? "搜索策略名、描述或股票池"
-                    : "Search strategy name, description, or universe"
-                }
-              />
-
-              <SelectControl
-                aria-label={isZh ? "策略状态" : "Strategy status"}
-                value={statusFilter}
-                onValueChange={setStatusFilter}
-                options={[
-                  { value: "all", label: isZh ? "全部状态" : "All Statuses" },
-                  { value: "draft", label: "draft" },
-                  { value: "active", label: "active" },
-                  { value: "archived", label: "archived" },
-                ]}
-              />
-
-              <SelectControl
-                aria-label={isZh ? "策略大类" : "Strategy category"}
-                value={typeFilter}
-                onValueChange={setTypeFilter}
-                options={[
-                  { value: "all", label: isZh ? "全部类型" : "All Types" },
-                  ...categoryEntries.map((entry) => ({
-                    value: entry.strategyType,
-                    label: entry.presentation.label,
-                    accent: entry.presentation.accent,
-                  })),
-                ]}
-              />
-            </div>
-          </section>
-
-          {(() => {
-
-            if (items.length === 0) {
-              return (
-                <div
-                  style={{
-                    padding: 24,
-                    borderRadius: 20,
-                    border: "1px solid rgba(71, 85, 105, 0.3)",
-                    background: "rgba(8, 15, 24, 0.82)",
-                    color: "#e2e8f0",
-                  }}
-                >
-                  {isZh ? "暂无策略，先去创建一个吧。" : "No strategies yet. Create one first."}
-                </div>
-              );
-            }
-
-            return (
-              <>
-                <div
-                  style={{
-                    marginBottom: 14,
-                    color: "rgba(148, 163, 184, 0.88)",
-                    fontFamily:
-                      "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                  }}
-                >
-                  {isZh ? "当前显示 " : "Showing "}
-                  <strong>{pageItems.length}</strong> / {filtered.length}
-                  {isZh ? " 个策略" : " strategies"}
-                </div>
-
-                {evidenceQuery.error && <p role="alert" className={researchStyles.error}>{evidenceQuery.error}<button className={researchStyles.button} onClick={() => void evidenceQuery.refresh()}>{isZh ? '重试证据加载' : 'Retry evidence'}</button></p>}
-                <div className={researchStyles.footer}><button className={researchStyles.button} disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>{isZh ? '上一页' : 'Previous'}</button><span>{currentPage + 1} / {Math.max(1, Math.ceil(filtered.length / 20))}</span><button className={researchStyles.button} disabled={(currentPage + 1) * 20 >= filtered.length} onClick={() => setPage(currentPage + 1)}>{isZh ? '下一页' : 'Next'}</button></div>
-                {filtered.length === 0 ? (
-                  <div
-                  style={{
-                    padding: 24,
-                    borderRadius: 20,
-                    border: "1px solid rgba(71, 85, 105, 0.3)",
-                    background: "rgba(8, 15, 24, 0.82)",
-                    color: "#e2e8f0",
-                  }}
-                >
-                    {isZh
-                      ? "没有符合当前筛选条件的策略，可以放宽一下状态、类型或搜索词。"
-                      : "No strategies match the current filters. Try relaxing status, type, or the search term."}
-                  </div>
-                ) : (
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))",
-                      gridAutoRows: "1fr",
-                      gap: 16,
-                    }}
-                  >
-                    {pageItems.map((item) => {
-                      const maxPositions = getStrategyFieldNumber(
-                        item,
-                        "risk",
-                        "max_positions"
-                      );
-                      const positionSizePct = getStrategyFieldNumber(
-                        item,
-                        "risk",
-                        "position_size_pct"
-                      );
-                      const rebalance = getStrategyFieldText(
-                        item,
-                        "execution",
-                        "rebalance"
-                      );
-                      const runAt = getStrategyFieldText(item, "execution", "run_at");
-                      const categoryPresentation = getStrategyCategoryPresentation(
-                        item.strategy_type,
-                        locale
-                      );
-
-                      return (
-                        <article
-                          key={item.id}
-                          className={`${motion.card} ${strategyCard.card} ${strategyCard.library} ${strategyCard.interactive}`}
-                          style={{
-                            "--strategy-card-accent": categoryPresentation.accent,
-                            "--strategy-card-accent-rgb": categoryPresentation.accentRgb,
-                            "--workspace-card-accent": categoryPresentation.accentRgb,
-                          } as CSSProperties}
-                          role="button"
-                          tabIndex={0}
-                          onClick={event => { if (!(event.target instanceof Element) || !event.target.closest('a,button,input,select')) setSelectedStrategy(item); }}
-                          onKeyDown={(event) => {
-                            if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
-                              event.preventDefault();
-                              setSelectedStrategy(item);
-                            }
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: "flex",
-                              flexDirection: "column",
-                              flex: "1 1 auto",
-                              minHeight: 0,
-                            }}
-                          >
-                            <div
-                              style={{
-                                display: "flex",
-                                justifyContent: "space-between",
-                                gap: 12,
-                                alignItems: "flex-start",
-                                marginBottom: 12,
-                                flexWrap: "wrap",
-                                minHeight: 76,
-                              }}
-                            >
-                              <div style={{ minWidth: 0, flex: "1 1 220px" }}>
-                                <div
-                                  style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 9,
-                                    marginBottom: 10,
-                                    flexWrap: "wrap",
-                                  }}
-                                >
-                                  <span className={strategyCard.category}>
-                                    <span aria-hidden="true" className={strategyCard.dot} />
-                                    {categoryPresentation.label}
-                                  </span>
-                                  <span className={strategyCard.technical}>
-                                    {item.strategy_type} · v{item.version}
-                                  </span>
-                                </div>
-                                <h2
-                                  className={strategyCard.title}
-                                  style={{
-                                    margin: "0 0 6px",
-                                    fontSize: 22,
-                                    lineHeight: 1.2,
-                                    minHeight: 52,
-                                    wordBreak: "break-word",
-                                  }}
-                                >
-                                  {item.name}
-                                </h2>
-                              </div>
-                              <div
-                                style={{
-                                  color: "rgba(148, 163, 184, 0.88)",
-                                  fontSize: 13,
-                                  textAlign: "right",
-                                  fontFamily:
-                                    "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                                }}
-                              >
-                                {formatDateTime(item.created_at, locale)}
-                              </div>
-                            </div>
-
-                            <div
-                              style={{
-                                display: "flex",
-                                gap: 8,
-                                flexWrap: "wrap",
-                                marginBottom: 12,
-                                minHeight: 38,
-                                alignContent: "flex-start",
-                              }}
-                            >
-                              <Badge>{item.status}</Badge>
-                            </div>
-
-                            <p
-                              className={strategyCard.description}
-                              style={{
-                                minHeight: "3.4em",
-                                margin: "0 0 16px",
-                                color: "rgba(148, 163, 184, 0.88)",
-                                lineHeight: 1.7,
-                                fontFamily:
-                                  "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                              }}
-                            >
-                              {getStrategyDescription(item)}
-                            </p>
-                            <StrategyEvidenceSummary evidence={evidenceQuery.data?.items.find(e => e.strategy_id === item.id)} />
-
-                            <div
-                              style={{
-                                display: "grid",
-                                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                                gap: 10,
-                                marginBottom: 16,
-                                fontSize: 14,
-                                color: "#cbd5e1",
-                                fontFamily:
-                                  "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                              }}
-                            >
-                              <div>{isZh ? "股票池" : "Universe"}: {getUniverseSummary(item)}</div>
-                              <div>{isZh ? "最大持仓" : "Max Positions"}: {maxPositions ?? "-"}</div>
-                              <div>
-                                {isZh ? "单票仓位" : "Position Size"}:
-                                {typeof positionSizePct === "number"
-                                  ? ` ${(positionSizePct * 100).toFixed(0)}%`
-                                  : " -"}
-                              </div>
-                              <div>{isZh ? "调仓频率" : "Rebalance"}: {rebalance || "-"}</div>
-                              <div>{isZh ? "运行时机" : "Run Timing"}: {runAt || "-"}</div>
-                              <div>ID: {item.id.slice(0, 8)}...</div>
-                            </div>
-                          </div>
-
-                          <div
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              gap: 12,
-                              alignItems: "center",
-                              flexWrap: "wrap",
-                              marginTop: "auto",
-                              paddingTop: 14,
-                              borderTop: "1px solid rgba(71, 85, 105, 0.3)",
-                            }}
-                          >
-                            <span
-                              style={{
-                                color: "rgba(148, 163, 184, 0.88)",
-                                fontSize: 13,
-                                fontFamily:
-                                  "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                              }}
-                            >
-                              {isZh ? "更新时间" : "Updated"} {formatDateTime(item.updated_at, locale)}
-                            </span>
-                            <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-                              <Link
-                                href={`/strategies/${item.id}`}
-                                onClick={(event) => event.stopPropagation()}
-                                style={{ color: "#bae6fd", textDecoration: "none", fontSize: 14, fontWeight: 700, whiteSpace: "nowrap" }}
-                              >
-                                {isZh ? "查看详情" : "View Details"}
-                              </Link>
-                              <Link
-                                href={`/strategies/${item.id}/edit`}
-                                onClick={(event) => event.stopPropagation()}
-                                style={{
-                                  color: "#5eead4",
-                                  textDecoration: "none",
-                                  fontSize: 14,
-                                  fontWeight: 700,
-                                  whiteSpace: "nowrap",
-                                  fontFamily:
-                                    "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                                }}
-                              >
-                                {isZh ? "编辑策略" : "Edit Strategy"}
-                              </Link>
-                              <Link
-                                href={`/strategies/new?cloneFrom=${encodeURIComponent(item.id)}`}
-                                onClick={(event) => event.stopPropagation()}
-                                style={{ color: "#a5f3fc", textDecoration: "none", fontSize: 14, fontWeight: 700, whiteSpace: "nowrap" }}
-                              >
-                                {isZh ? "基于此新建" : "Create From"}
-                              </Link>
-                              <button
-                                className={motion.control}
-                                type="button"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void handleDelete(item);
-                                }}
-                                disabled={deletingStrategyId === item.id}
-                                style={{
-                                  padding: 0,
-                                  border: "none",
-                                  background: "transparent",
-                                  color: "#fda4af",
-                                  textDecoration: "none",
-                                  fontSize: 14,
-                                  fontWeight: 700,
-                                  whiteSpace: "nowrap",
-                                  fontFamily:
-                                    "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                                  cursor: deletingStrategyId === item.id ? "not-allowed" : "pointer",
-                                  opacity: deletingStrategyId === item.id ? 0.7 : 1,
-                                }}
-                              >
-                                {deletingStrategyId === item.id
-                                  ? (isZh ? "删除中..." : "Deleting...")
-                                  : isZh
-                                    ? "删除策略"
-                                    : "Delete"}
-                              </button>
-                            </div>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
-                )}
-                <WorkspaceDialog
-                  open={selectedStrategy != null}
-                  onOpenChange={(open) => { if (!open) setSelectedStrategy(null); }}
-                  title={selectedStrategy?.name || (isZh ? "策略预览" : "Strategy Preview")}
-                >
-                  {selectedStrategy ? (
-                    <ContextStack>
-                      <ContextGroup title={isZh ? "策略身份" : "Strategy Identity"}>
-                        <ContextStats>
-                          <ContextStat label={isZh ? "技术类型" : "Technical type"} value={selectedStrategy.strategy_type} />
-                          <ContextStat label={isZh ? "版本" : "Version"} value={`v${selectedStrategy.version}`} />
-                          <ContextStat label={isZh ? "状态" : "Status"} value={selectedStrategy.status} />
-
-                          <ContextStat label={isZh ? "股票池" : "Universe"} value={getUniverseSummary(selectedStrategy)} />
-                        </ContextStats>
-                      </ContextGroup>
-                      <ContextGroup title={isZh ? "策略说明" : "Description"}>{getStrategyDescription(selectedStrategy)}</ContextGroup>
-                      <ContextLinks>
-                        <ContextLink href={`/strategies/${selectedStrategy.id}`}>{isZh ? "打开策略详情" : "Open strategy detail"}</ContextLink>
-                        <ContextLink href={`/strategies/${selectedStrategy.id}/edit`}>{isZh ? "编辑策略" : "Edit strategy"}</ContextLink>
-                        <ContextLink href={`/strategies/new?cloneFrom=${encodeURIComponent(selectedStrategy.id)}`}>{isZh ? "基于此策略新建" : "Create from this strategy"}</ContextLink>
-                        <ContextLink href={`/backtests?strategyId=${selectedStrategy.id}`}>{isZh ? "使用此策略回测" : "Backtest this strategy"}</ContextLink>
-                      </ContextLinks>
-                    </ContextStack>
-                  ) : null}
-                </WorkspaceDialog>
-              </>
-            );
-          })()}
+  return <AppShell title={isZh ? "策略库" : "Strategy Library"}
+    subtitle={isZh ? "按家族管理策略，查看当前版本、历史来源、研究证据与实际使用。" : "Manage strategy families, their current versions, origins, evidence and usage."}
+    actions={<>
+      <Link href="/strategies/new" className={buttonClassName("primary")}>{isZh ? "新建策略" : "New Strategy"}</Link>
+      <WorkspaceDialog triggerLabel={isZh ? "筛选概览" : "Filter Summary"} title={isZh ? "筛选与概览" : "Filters & Summary"}>
+        <ContextStack>
+          <ContextGroup title={copy.families}><ContextStats><ContextStat label={copy.families} value={total} /><ContextStat label={copy.versions} value={data?.total_versions ?? 0} /></ContextStats></ContextGroup>
+          <ContextGroup title={isZh ? "当前筛选" : "Current Filters"}><ContextStats><ContextStat label={isZh ? "搜索" : "Search"} value={search || (isZh ? "全部" : "All")} /><ContextStat label={isZh ? "类别" : "Category"} value={typeFilter} /><ContextStat label={copy.lifecycle} value={statusFilter} /><ContextStat label={copy.source} value={originFilter === "all" ? (isZh ? "全部" : "All") : strategyOriginLabel(originFilter, locale)} /></ContextStats></ContextGroup>
+          <ContextGroup title={isZh ? "快速入口" : "Quick Links"}><ContextLinks><ContextLink href="/strategies/new">{isZh ? "新建策略" : "New strategy"}</ContextLink><ContextLink href="/research">{isZh ? "Agent 研究" : "Agent research"}</ContextLink><ContextLink href="/backtests">{isZh ? "回测工作台" : "Backtests"}</ContextLink></ContextLinks></ContextGroup>
+        </ContextStack>
+      </WorkspaceDialog>
+    </>}>
+    {loading && <p role="status">{isZh ? "加载中..." : "Loading..."}</p>}
+    {error && <p role="alert" className={surface.surface2}>{error} <Button variant="secondary" disabled={loading} onClick={() => setReload((value) => value + 1)}>{copy.retry}</Button></p>}
+    {deleteError && <p role="alert" className={surface.surface2}>{deleteError}</p>}
+    {data && <div className={`${motion.enter} ${surface.libraryResults}`}>
+      <section className={surface.surface3}>
+        <MetricCard label={copy.families} value={String(data.total)} hint={copy.familyTotalHint} />
+        <MetricCard label={copy.versions} value={String(data.total_versions)} hint={isZh ? "匹配家族的全部历史版本。" : "All historical versions of the matching families."} />
+      </section>
+      <section aria-labelledby="strategy-category-heading" className={surface.surface4}>
+        <div className={surface.surface5}><h2 id="strategy-category-heading" className={surface.surface6}>{isZh ? "策略大类" : "Strategy Categories"}</h2>
+          <p className={surface.surface7}>{isZh ? "类别数量按全库家族的当前版本统计；混合家族可通过任何版本的大类匹配。" : "Category counts use current versions across the full library. Mixed families can match any version’s category."}</p></div>
+        <div role="group" aria-label={isZh ? "按策略大类筛选" : "Filter by strategy category"} className={surface.surface8}>
+          <Button variant="secondary" className={`${surface.inline1} strategy-category-filter`} aria-pressed={typeFilter === "all"} onClick={() => { setTypeFilter("all"); setPage(0); }}>
+            {isZh ? "全部策略" : "All Strategies"}<span className={surface.surface9}>{Object.values(data.category_counts).reduce((sum, count) => sum + (count ?? 0), 0)}</span>
+          </Button>
+          {categoryEntries.filter((entry) => entry.count > 0 || entry.strategyType === typeFilter).map((entry) => <Button variant="secondary" key={entry.strategyType}
+            className={`${surface.inline2} strategy-category-filter`} aria-pressed={typeFilter === entry.strategyType} onClick={() => { setTypeFilter(entry.strategyType); setPage(0); }}>
+            <span aria-hidden="true" className={surface.inline3} style={{ background: entry.presentation.accent }} />{entry.presentation.label}<span className={surface.inline4}>{entry.count}</span>
+          </Button>)}
         </div>
-      ) : null}
-    </AppShell>
-  );
+      </section>
+      <section className={surface.surface4}><div className={surface.surface10}>
+        <input aria-label={copy.search} className={surface.surface11} value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder={copy.search} />
+        <SelectControl aria-label={isZh ? "策略状态" : "Strategy status"} value={statusFilter} onValueChange={(value) => { setStatusFilter(value as StrategyStatus | "all"); setPage(0); }} options={[
+          { value: "all", label: isZh ? "全部状态" : "All Statuses" }, { value: "draft", label: "draft" }, { value: "active", label: "active" }, { value: "archived", label: "archived" },
+        ]} />
+        <SelectControl aria-label={isZh ? "策略大类" : "Strategy category"} value={typeFilter} onValueChange={(value) => { setTypeFilter(value as StrategyType | "all"); setPage(0); }} options={[
+          { value: "all", label: isZh ? "全部类型" : "All Types" }, ...categoryEntries.map((entry) => ({ value: entry.strategyType, label: entry.presentation.label, accent: entry.presentation.accent })),
+        ]} />
+        <SelectControl aria-label={copy.source} value={originFilter} onValueChange={(value) => { setOriginFilter(value as StrategyOriginKind | "all"); setPage(0); }} options={[
+          { value: "all", label: isZh ? "全部来源" : "All sources" }, ...(["research", "adopted", "unknown"] as const).map((kind) => ({ value: kind, label: strategyOriginLabel(kind, locale) })),
+        ]} />
+      </div></section>
+      <p className={surface.surface13}>{isZh ? "当前显示 " : "Showing "}<strong>{items.length}</strong> / {total} {copy.families}</p>
+      {evidenceQuery.error && <p role="alert" className={researchStyles.error}>{evidenceQuery.error}<Button variant="secondary" onClick={() => void evidenceQuery.refresh()}>{isZh ? "重试证据加载" : "Retry evidence"}</Button></p>}
+      <div className={researchStyles.footer}>
+        <Button variant="secondary" disabled={loading || visiblePage === 0} onClick={() => { setPage(visiblePage - 1); setReload((value) => value + 1); }}>{isZh ? "上一页" : "Previous"}</Button>
+        <span>{visiblePage + 1} / {pageCount}</span>
+        <Button variant="secondary" disabled={loading || visiblePage + 1 >= pageCount} onClick={() => { setPage(visiblePage + 1); setReload((value) => value + 1); }}>{isZh ? "下一页" : "Next"}</Button>
+      </div>
+      {items.length === 0 ? <p className={surface.surface12}>{search || statusFilter !== "all" || typeFilter !== "all" || originFilter !== "all" ? copy.noMatches : copy.noFamilies}</p> :
+        <div className={terminal.tableScroll} tabIndex={0} role="region" aria-label={isZh ? "策略列表" : "Strategies"}>
+          <table className={terminal.table}>
+            <thead><tr>{(isZh ? ["家族 / 当前版本", "策略大类", "生命周期", "可用性", "来源", "研究证据", "更新时间", "操作"] : ["Family / current version", "Category", "Lifecycle", "Availability", "Source", "Research evidence", "Updated", "Actions"]).map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+            <tbody>{items.map((family) => {
+              const item = family.current;
+              const targetId = item?.id ?? family.matched_version.id;
+              const category = getStrategyCategoryPresentation(item?.strategy_type ?? family.matched_version.strategy_type, locale);
+              return <tr key={family.strategy_key} style={{ "--category-color": category.accent, "--category-rgb": category.accentRgb } as CSSProperties}>
+                <td className={`${terminal.name} ${surface.strategyName}`}>
+                  {item ? <Button variant="ghost" className={terminal.preview} onClick={() => setSelectedStrategy(item)}>{family.name}</Button> : <Link href={`/strategies/${targetId}`}>{family.name}</Link>}
+                  <div className={terminal.meta}>{item ? `${copy.currentVersion} v${item.version}` : copy.noCurrent} · {family.version_count} {copy.versions}</div>
+                  <div className={terminal.meta}>{family.strategy_key}</div>
+                  {filtering && family.matched_version.id !== item?.id && <Link href={`/strategies/${family.matched_version.id}`} className={surface.matchLink}>{isZh ? "匹配" : "Matches"} v{family.matched_version.version} · {getStrategyCategoryPresentation(family.matched_version.strategy_type, locale).label}</Link>}
+                </td>
+                <td><span className={terminal.category}><span className={terminal.dot} />{category.label}</span>
+                  {family.strategy_types.length > 1 && <div className={terminal.meta}><Badge>{copy.mixedTypes}</Badge><div>{family.strategy_types.map((kind) => getStrategyCategoryPresentation(kind, locale).label).join(" · ")}</div></div>}
+                </td>
+                <td>{item ? <Badge tone={item.status === "active" ? "info" : "neutral"}>{item.status}</Badge> : "—"}</td>
+                <td>{item ? <Badge tone={item.execution_unavailable_reason ? "warning" : "neutral"}>{item.execution_unavailable_reason === "algorithm_revision_unknown" ? copy.unknownAlgorithm : item.execution_unavailable_reason ? copy.unavailable : copy.available}</Badge> : "—"}</td>
+                <td>{family.current_origin ? strategyOriginLabel(family.current_origin, locale) : "—"}</td>
+                <td><StrategyEvidenceSummary compact evidence={evidenceQuery.data?.items.find((evidence) => evidence.strategy_id === item?.id)} /></td>
+                <td className={terminal.nowrap}>{formatDateTime(family.updated_at, locale)}</td>
+                <td><div className={terminal.actions}>
+                  <Link className={buttonClassName("ghost")} href={`/strategies/${targetId}`}>{isZh ? "查看详情" : "View Details"}</Link>
+                  {item && !item.execution_unavailable_reason && <Link className={buttonClassName("ghost")} href={`/strategies/${targetId}/edit`}>{copy.createVersion}</Link>}
+                  <Link className={buttonClassName("ghost")} href={`/strategies/new?cloneFrom=${encodeURIComponent(targetId)}`}>{copy.copyIndependent}</Link>
+                  <Link className={buttonClassName("ghost")} href={`/strategies/${targetId}?section=evidence`}>{copy.viewEvidence}</Link>
+                  <Link className={buttonClassName("ghost")} href={`/strategies/${targetId}?section=usage`}>{copy.viewUsage}</Link>
+                  {item && <Button variant="danger" disabled={deletingStrategyId === item.id} onClick={() => void handleDelete(item)}>{deletingStrategyId === item.id ? (isZh ? "删除中..." : "Deleting...") : (isZh ? "删除策略" : "Delete")}</Button>}
+                </div></td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>}
+      <WorkspaceDialog open={selectedStrategy !== null} onOpenChange={(open) => { if (!open) setSelectedStrategy(null); }} title={selectedStrategy?.name || (isZh ? "策略预览" : "Strategy Preview")}>
+        {selectedStrategy && <ContextStack>
+          <ContextGroup title={isZh ? "策略身份" : "Strategy Identity"}><ContextStats>
+            <ContextStat label={isZh ? "技术类型" : "Technical type"} value={selectedStrategy.strategy_type} />
+            <ContextStat label={isZh ? "版本" : "Version"} value={`v${selectedStrategy.version}`} />
+            <ContextStat label={copy.lifecycle} value={selectedStrategy.status} />
+            <ContextStat label={copy.availability} value={selectedStrategy.execution_unavailable_reason ? copy.unavailable : copy.available} />
+            <ContextStat label={isZh ? "股票池" : "Universe"} value={getUniverseSummary(selectedStrategy)} />
+            <ContextStat label={isZh ? "最大持仓" : "Max positions"} value={getStrategyFieldNumber(selectedStrategy, "risk", "max_positions") ?? "-"} />
+            <ContextStat label={isZh ? "单票仓位" : "Position size"} value={formatPercent(getStrategyFieldNumber(selectedStrategy, "risk", "position_size_pct"), 0)} />
+            <ContextStat label={isZh ? "调仓频率" : "Rebalance"} value={getStrategyFieldText(selectedStrategy, "execution", "rebalance") || "-"} />
+            <ContextStat label={isZh ? "运行时机" : "Run at"} value={getStrategyFieldText(selectedStrategy, "execution", "run_at") || "-"} />
+            <ContextStat label="ID" value={selectedStrategy.id} />
+          </ContextStats></ContextGroup>
+          <ContextGroup title={isZh ? "策略说明" : "Description"}>{getStrategyDescription(selectedStrategy)}</ContextGroup>
+          <ContextGroup title={copy.evidence}><StrategyEvidenceSummary evidence={evidenceQuery.data?.items.find((evidence) => evidence.strategy_id === selectedStrategy.id)} /></ContextGroup>
+          <ContextLinks>
+            <ContextLink href={`/strategies/${selectedStrategy.id}`}>{isZh ? "打开策略详情" : "Open strategy detail"}</ContextLink>
+            {!selectedStrategy.execution_unavailable_reason && <ContextLink href={`/strategies/${selectedStrategy.id}/edit`}>{copy.createVersion}</ContextLink>}
+            <ContextLink href={`/strategies/new?cloneFrom=${encodeURIComponent(selectedStrategy.id)}`}>{copy.copyIndependent}</ContextLink>
+            {!selectedStrategy.execution_unavailable_reason && <ContextLink href={`/backtests?strategyId=${selectedStrategy.id}`}>{isZh ? "使用此策略回测" : "Backtest this strategy"}</ContextLink>}
+            <ContextLink href={`/strategies/${selectedStrategy.id}?section=usage`}>{copy.viewUsage}</ContextLink>
+          </ContextLinks>
+        </ContextStack>}
+      </WorkspaceDialog>
+    </div>}
+  </AppShell>;
 }

@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import surface from "./EquityLightweightChart.module.css";
+import { Button } from "@/components/workspace/Button";
+import { chartColorWithAlpha, readChartTheme } from "./chartTheme";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AreaSeries,
   ColorType,
@@ -51,13 +54,19 @@ export default function EquityLightweightChart({
   locale,
 }: Props) {
   const isZh = locale === "zh-CN";
+  const interactionHintId = useId();
+  const groupRef = useRef<HTMLDivElement | null>(null);
+  const [interactionActive, setInteractionActive] = useState(false);
+  const pressOrigin = useRef<{ id: number; x: number; y: number } | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const initialRangeAppliedRef = useRef(false);
   const strategyRef = useRef<AreaApi | null>(null);
   const comparisonRefs = useRef<Record<string, LineApi>>({});
   const markerPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const referenceLineRef = useRef<ReturnType<AreaApi["createPriceLine"]> | null>(null);
+  const resolveColorRef = useRef<(color: string) => string>((color) => color);
   const [visibleWindow, setVisibleWindow] = useState<{ from: string; to: string; count: number } | null>(null);
   const markerById = useMemo(() => new Map(markers.map((marker) => [marker.id, marker])), [markers]);
   const markerByIdRef = useRef(markerById);
@@ -72,40 +81,44 @@ export default function EquityLightweightChart({
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    const theme = readChartTheme(container);
+    resolveColorRef.current = theme.resolveColor;
+    const equityColor = theme.resolveColor("var(--chart-equity)");
     const chart = createChart(container, {
       autoSize: true,
       height: 380,
       layout: {
         attributionLogo: true,
-        background: { type: ColorType.Solid, color: "rgba(8, 15, 24, 0.98)" },
-        textColor: "rgba(226, 232, 240, 0.76)",
-        fontFamily: '"Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif',
+        background: { type: ColorType.Solid, color: theme.panel },
+        textColor: theme.muted,
+        fontFamily: theme.font,
+        fontSize: theme.fontSize,
       },
       grid: {
-        vertLines: { color: "rgba(148, 163, 184, 0.08)" },
-        horzLines: { color: "rgba(148, 163, 184, 0.14)" },
+        vertLines: { color: theme.line },
+        horzLines: { color: theme.line },
       },
       rightPriceScale: {
-        borderColor: "rgba(71, 85, 105, 0.38)",
+        borderColor: theme.line,
         scaleMargins: { top: 0.08, bottom: 0.12 },
       },
       timeScale: {
-        borderColor: "rgba(71, 85, 105, 0.38)",
+        borderColor: theme.line,
         rightOffset: 1,
         timeVisible: false,
       },
       crosshair: {
-        vertLine: { color: "rgba(94, 234, 212, 0.42)", labelBackgroundColor: "#0f766e" },
-        horzLine: { color: "rgba(94, 234, 212, 0.32)", labelBackgroundColor: "#0f766e" },
+        vertLine: { color: theme.muted, labelBackgroundColor: theme.raised },
+        horzLine: { color: theme.muted, labelBackgroundColor: theme.raised },
       },
-      handleScroll: true,
-      handleScale: true,
+      handleScroll: false,
+      handleScale: false,
     });
     const strategy = chart.addSeries(AreaSeries, {
-      lineColor: "#0f766e",
+      lineColor: equityColor,
       lineWidth: 3,
-      topColor: "rgba(15, 118, 110, 0.32)",
-      bottomColor: "rgba(15, 118, 110, 0.02)",
+      topColor: chartColorWithAlpha(equityColor, 0.32),
+      bottomColor: chartColorWithAlpha(equityColor, 0.02),
       priceLineVisible: false,
       lastValueVisible: true,
     });
@@ -167,12 +180,40 @@ export default function EquityLightweightChart({
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       chart.remove();
       chartRef.current = null;
+      initialRangeAppliedRef.current = false;
       strategyRef.current = null;
       comparisonRefs.current = {};
       markerPluginRef.current = null;
       referenceLineRef.current = null;
     };
   }, []); // Create the imperative chart once; prop updates are handled below.
+
+  useEffect(() => {
+    chartRef.current?.applyOptions({ handleScroll: interactionActive, handleScale: interactionActive });
+    const group = groupRef.current;
+    if (!interactionActive || !group) return;
+
+    const deactivate = () => setInteractionActive(false);
+    const deactivateOutside = (event: Event) => {
+      if (!event.composedPath().includes(group)) deactivate();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.stopPropagation();
+        deactivate();
+      }
+    };
+    document.addEventListener("pointerdown", deactivateOutside, true);
+    document.addEventListener("focusin", deactivateOutside, true);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", deactivate);
+    return () => {
+      document.removeEventListener("pointerdown", deactivateOutside, true);
+      document.removeEventListener("focusin", deactivateOutside, true);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", deactivate);
+    };
+  }, [interactionActive]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -184,6 +225,7 @@ export default function EquityLightweightChart({
         priceFormatter: (value: number) => formatCurrency(value, locale),
       },
     });
+    const visibleRange = chart.timeScale().getVisibleLogicalRange();
     strategy.setData(points.map((point) => ({ time: point.time, value: point.value })));
     const activeKeys = new Set(comparisons.map((comparison) => comparison.key));
     Object.entries(comparisonRefs.current).forEach(([key, series]) => {
@@ -194,13 +236,13 @@ export default function EquityLightweightChart({
     });
     comparisons.forEach((comparison) => {
       const series = comparisonRefs.current[comparison.key] || chart.addSeries(LineSeries, {
-        color: comparison.color,
+        color: resolveColorRef.current(comparison.color),
         lineWidth: 2,
         priceLineVisible: false,
         lastValueVisible: false,
       });
       comparisonRefs.current[comparison.key] = series;
-      series.applyOptions({ color: comparison.color });
+      series.applyOptions({ color: resolveColorRef.current(comparison.color) });
       series.setData(
         comparison.points.map((point) => ({ time: point.time, value: point.value } as LineData<Time>)),
       );
@@ -212,16 +254,18 @@ export default function EquityLightweightChart({
     if (typeof initialValue === "number" && Number.isFinite(initialValue)) {
       referenceLineRef.current = strategy.createPriceLine({
         price: initialValue,
-        color: "rgba(148, 163, 184, 0.52)",
+        color: chartColorWithAlpha(resolveColorRef.current("var(--muted)"), 0.52),
         lineWidth: 1,
         lineStyle: 2,
         axisLabelVisible: true,
         title: isZh ? "起始资金" : "Starting Capital",
       });
     }
-    chart.timeScale().fitContent();
-    if (points.length > 0) {
-      setVisibleWindow({ from: points[0].time, to: points[points.length - 1].time, count: points.length });
+    if (!initialRangeAppliedRef.current && points.length > 0) {
+      initialRangeAppliedRef.current = true;
+      chart.timeScale().fitContent();
+    } else if (visibleRange) {
+      chart.timeScale().setVisibleLogicalRange(visibleRange);
     }
   }, [comparisons, initialValue, isZh, locale, points]);
 
@@ -240,7 +284,7 @@ export default function EquityLightweightChart({
       price: marker.price,
       position: marker.position,
       shape: marker.shape,
-      color: marker.color,
+      color: resolveColorRef.current(marker.color),
       text: marker.text,
       size: 1,
     }));
@@ -257,31 +301,68 @@ export default function EquityLightweightChart({
   };
 
   return (
-    <div>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 10 }}>
-        <span style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13 }}>
+    <div
+      ref={groupRef}
+      role="group"
+      tabIndex={0}
+      aria-label={isZh ? "回测权益曲线交互图" : "Interactive backtest equity chart"}
+      aria-describedby={interactionHintId}
+      data-chart-interaction={interactionActive ? "active" : "inactive"}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          setInteractionActive(true);
+        }
+      }}
+      className={surface.chartGroup}
+    >
+      <span id={interactionHintId} hidden>
+        {interactionActive
+          ? (isZh ? "已选中。按 Esc 退出缩放。" : "Selected. Press Escape to leave zoom mode.")
+          : (isZh ? "点击图表，或按 Enter 或空格启用缩放。" : "Click the chart or press Enter or Space to enable zoom.")}
+      </span>
+      <div className={surface.surface1}>
+        <span className={surface.surface2}>
           {visibleWindow
             ? `${isZh ? "当前窗口" : "Current Window"}: ${visibleWindow.from} → ${visibleWindow.to} · ${visibleWindow.count}/${points.length}`
             : isZh ? "正在初始化图表" : "Initializing chart"}
         </span>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" style={buttonStyle} onClick={() => changeZoom(1.3)}>{isZh ? "缩小" : "Zoom Out"}</button>
-          <button type="button" style={buttonStyle} onClick={() => chartRef.current?.timeScale().fitContent()}>{isZh ? "还原" : "Reset"}</button>
-          <button type="button" style={buttonStyle} onClick={() => changeZoom(0.75)}>{isZh ? "放大" : "Zoom In"}</button>
+        <div className={surface.surface3}>
+          <Button variant="secondary" type="button" className={surface.button} onClick={() => changeZoom(1.3)}>{isZh ? "缩小" : "Zoom Out"}</Button>
+          <Button variant="secondary" type="button" className={surface.button} onClick={() => chartRef.current?.timeScale().fitContent()}>{isZh ? "还原" : "Reset"}</Button>
+          <Button variant="secondary" type="button" className={surface.button} onClick={() => changeZoom(0.75)}>{isZh ? "放大" : "Zoom In"}</Button>
         </div>
       </div>
       <div
         role="img"
         aria-label={isZh ? "回测权益曲线交互图" : "Interactive backtest equity chart"}
-        style={{
-          position: "relative",
-          minHeight: 380,
-          overflow: "hidden",
-          background: "rgba(8, 15, 24, 0.98)",
-        }}
+        className={surface.surface4}
       >
-        <div ref={containerRef} style={{ width: "100%", height: 380 }} />
-        <div ref={tooltipRef} style={tooltipStyle} />
+        <div
+          ref={containerRef}
+          className={surface.surface5}
+          onPointerDown={(event) => {
+            pressOrigin.current = !interactionActive && event.isPrimary && event.button === 0
+              ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
+          }}
+          onPointerMove={(event) => {
+            const start = pressOrigin.current;
+            if (start && Math.abs(event.clientX - start.x) + Math.abs(event.clientY - start.y) >= 5) {
+              pressOrigin.current = null;
+            }
+          }}
+          onPointerCancel={() => { pressOrigin.current = null; }}
+          onPointerLeave={() => { pressOrigin.current = null; }}
+          onPointerUp={(event) => {
+            const start = pressOrigin.current;
+            pressOrigin.current = null;
+            if (start?.id === event.pointerId) {
+              groupRef.current?.focus({ preventScroll: true });
+              setInteractionActive(true);
+            }
+          }}
+        />
+        <div ref={tooltipRef} className={surface.tooltip} />
       </div>
     </div>
   );
@@ -294,32 +375,3 @@ function formatCurrency(value: number, locale: string) {
     maximumFractionDigits: 2,
   }).format(value);
 }
-
-const buttonStyle = {
-  border: "1px solid rgba(71, 85, 105, 0.4)",
-  borderRadius: 10,
-  background: "rgba(15, 23, 42, 0.76)",
-  color: "#e2e8f0",
-  padding: "7px 11px",
-  cursor: "pointer",
-  fontSize: 12,
-  fontWeight: 700,
-} as const;
-
-const tooltipStyle = {
-  display: "none",
-  position: "absolute",
-  zIndex: 5,
-  width: 280,
-  maxHeight: 220,
-  overflowY: "auto",
-  pointerEvents: "none",
-  padding: "10px 12px",
-  borderRadius: 12,
-  border: "1px solid rgba(94, 234, 212, 0.24)",
-  background: "rgba(15, 23, 42, 0.96)",
-  color: "#f8fafc",
-  boxShadow: "0 18px 40px rgba(0, 0, 0, 0.28)",
-  fontSize: 12,
-  lineHeight: 1.5,
-} as const;

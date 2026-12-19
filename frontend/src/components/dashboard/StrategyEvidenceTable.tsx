@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/workspace/WorkspaceLink";
 import { DenseDataTable, type DenseDataColumn } from "@/components/workspace/DenseDataTable";
 import Badge from "@/components/Badge";
 import { useI18n } from "@/i18n/provider";

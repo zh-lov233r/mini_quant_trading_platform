@@ -70,7 +70,7 @@ class PaperTradingDailySchedulerTests(unittest.TestCase):
             "src.services.paper_trading_scheduler.SessionLocal",
             return_value=session_context,
         ) as mock_session, patch(
-            "src.services.paper_trading_scheduler.process_pending_support_resistance_entries",
+            "src.services.paper_trading_scheduler.process_pending_paper_orders",
         ) as mock_pending, patch(
             "src.services.paper_trading_scheduler._latest_ready_daily_features_trade_date",
             return_value=None,
@@ -114,15 +114,12 @@ class PaperTradingDailySchedulerTests(unittest.TestCase):
             "src.services.paper_trading_scheduler._load_schedulable_portfolios",
             return_value=[portfolio],
         ), patch(
-            "src.services.paper_trading_scheduler._has_scheduler_run_for_trade_date",
-            return_value=False,
-        ) as mock_has_run, patch(
             "src.services.paper_trading_scheduler.SessionLocal",
             return_value=session_context,
         ), patch(
             "src.services.paper_trading_scheduler.run_multi_strategy_paper_trading",
-            return_value=SimpleNamespace(completed_runs=1, total_runs=1),
-        ) as mock_run:
+            return_value=SimpleNamespace(completed_runs=1, total_runs=1, failed_runs=0),
+        ) as mock_run, patch("src.services.paper_trading_scheduler.process_pending_paper_orders"):
             mock_datetime.now.return_value = now_ny
             mock_datetime.combine.side_effect = (
                 lambda trade_date, run_time, tzinfo=None: real_datetime.combine(
@@ -133,13 +130,25 @@ class PaperTradingDailySchedulerTests(unittest.TestCase):
             )
             scheduler._poll_once()
 
-        mock_has_run.assert_called_once_with("growth", ready_trade_date)
         mock_run.assert_called_once()
         run_args, run_kwargs = mock_run.call_args
         self.assertEqual(run_args[1], ready_trade_date)
         self.assertEqual(run_kwargs["portfolio_name"], "growth")
         self.assertEqual(run_kwargs["submit_orders"], True)
         self.assertEqual(run_kwargs["auto_run_only"], True)
+
+    def test_reconciliation_runs_while_scheduling_and_submission_are_disabled(self):
+        scheduler=PaperTradingDailyScheduler(PaperTradingSchedulerConfig(enabled=False,reconcile_enabled=True,
+            run_time_ny=time(23,30),poll_seconds=60,submit_orders=False,continue_on_error=True))
+        db=MagicMock()
+        db.scalars.return_value=['first','second']
+        context=MagicMock();context.__enter__.return_value=db
+        with patch('src.services.paper_trading_scheduler.SessionLocal',return_value=context), \
+             patch('src.services.paper_execution_service.reconcile_account',side_effect=[ValueError('offline'),{}]) as reconcile, \
+             patch('src.services.paper_trading_scheduler.process_pending_paper_orders') as submit:
+            scheduler._poll_once()
+        self.assertEqual([call.args[1] for call in reconcile.call_args_list],['first','second'])
+        submit.assert_not_called()
 
 
 if __name__ == "__main__":

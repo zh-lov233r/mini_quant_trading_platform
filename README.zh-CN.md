@@ -2,7 +2,11 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-- [信号中心：手动扫描、每日报告、快照图表、邮件与保留](docs/signal-center.zh-CN.md)
+- [信号中心：美股／A 股每日全市场买入信号、快照图表、邮件与保留](docs/signal-center.zh-CN.md)
+
+信号中心默认手动扫描，勾选“创建定时任务”后配置每日运行。扫描策略可按类型筛选，通知邮箱可选择已记录地址或输入新地址。
+
+每日信号任务跟随所选策略家族明确指定的当前版本，并在入队时冻结参数。各市场收盘数据校验就绪后，将通过阈值的看涨信号聚合为一只股票一行，保留独立策略证据及冻结 K 线。新任务默认保留 20 个完整交易日，既有固定版本／股票池任务保留原设置。每日运行仍需完成数据维护、有效策略算法身份、worker 与 SMTP 配置；本功能不下单。
 
 一个面向股票量化研究与交易执行的全栈项目，覆盖了策略定义、特征数据准备、回测、paper trading、组合分配，以及基于 Alpaca 的定时自动下单链路。
 
@@ -15,11 +19,13 @@
 
 ## 当前支持的核心功能
 
+项目中心将研究、独立策略版本引用、Paper 部署和经验组织在同一工作台。新 Portfolio 始终保存为不运行的草稿；共享知识须人工审核后才供后续研究自动检索。参见[项目中心与部署](docs/project-center.zh-CN.md)及[共享知识库](docs/knowledge-library.zh-CN.md)。已有数据库须显式升级，页面读取不会改表。
+
 - 策略管理
   - 创建、查看、更新、归档策略
   - 从 `/strategies/new` 引导中心开始：可用五步向导手工配置已有引擎策略，也可转入 Agent 的已有大类研究或新算法研究
   - 手工创建在落库前完成校验和标准化，并且始终保存为 `draft`；不会激活 portfolio、创建 allocation、启动调度或提交订单
-  - 可从策略列表或详情页“基于此策略新建”：向导预填并锁定原策略类型，保存为名称唯一、独立 `strategy_key`、从 `v1` 开始的 Draft；不会复制回测、allocation、运行记录或持仓
+  - 「复制为独立策略」会预填参数并锁定原策略类型，将新策略保存为独立家族的 v1 草稿。要在同一家族调整参数，可使用「创建新版本」。
   - 获取策略 catalog 和 normalized runtime payload；共享 C++ descriptor registry 是默认值、JSON Schema、所需特征、历史窗口、校验和算法 revision 的唯一来源
   - 当前策略类型包含 `trend`、`mean_reversion`、`momentum_breakout`、`island_reversal`、`double_bottom`、`head_shoulders_bottom`、`rounded_bottom`、`v_reversal`、`support_resistance`
   - 五类底部反转策略使用 20% / 50% / 100% 累计目标分批建仓；详见 [底部反转策略](docs/bottom-reversal-strategies.zh-CN.md)
@@ -58,7 +64,7 @@
 
 - Agent 辅助策略研究
   - 支持已注册的 `support_resistance` 研究：冻结支撑区反弹入场，保留通道与风险筛选；平仓后可在同一区域再次满足条件入场
-  - 股票阶段身份与四状态分类独立；收盘破坏或区域冲突结束整个旧阶段，独立有效性研究采用检测器 revision 14
+  - 股票阶段身份与四状态分类独立；收盘破坏或区域冲突结束整个旧阶段，独立有效性研究采用检测器 revision 15
 
 研究现使用 Quant 持有的 Topic、批准后不可变的 Plan、独立 research worker 和 STDIO MCP 平台／外部 Codex 分析。信号中心保持独立。参见[研究](docs/research-experiments.zh-CN.md)、[MCP](docs/quant-mcp.zh-CN.md)和[上线步骤](docs/research-operations.zh-CN.md)。
 
@@ -113,12 +119,20 @@
 
 ## 前端页面
 
-平台默认打开研究项目首页 `/research`，由项目组织课题，课题管理方案、实验、候选比较、回测复盘与结论；策略库分开呈现生命周期和可追溯证据，运行总览保留在 `/dashboard`。详情参见[研究工作台](docs/research-experiments.zh-CN.md)。项目功能需要显式执行 `project-schema` 升级；浏览页面和创建课题不启动研究计算或订单提交。
+业务页面支持顶部多标签工作台：导航与详情自动打开或复用标签，切换保留输入、筛选和滚动位置，刷新恢复标签清单并按需加载。未保存内容关闭前确认；隐藏标签暂停轮询，关闭标签不取消后端任务。主区收紧边距，表格与图表利用可用宽度，研究对话利用剩余高度。具体行为及跨刷新草稿限制见[前端设计规范](docs/frontend-design.zh-CN.md#多标签工作台与空间利用)。
+
+研究导航支持左侧横向项目标签和随关键产物更新的简短标题；切换项目仅改变左侧列表。研究右上角可显示或隐藏详情。“添加上下文”内可直接移除资料，并按策略类别、添加状态、版本和创建日期组合筛选；移除不影响历史消息与已批准任务。
+
+研究首屏仅加载课题状态，概览、证据、活动和结论按需分页读取；加载失败可重试，不再同时显示永久加载提示。项目内讨论草案与课题按最近活动统一搜索、筛选和分页，晋升保留入口身份。左侧“定位当前研究”和主区项目归属提示区分浏览位置与当前研究；“全部项目”“已打开页面”支持大量项目和标签查找。顶部“开始新研究”与项目内“在此项目中新建研究”明确创建归属。
+
+独立的[设计样板页](http://localhost:3000/design-preview)展示密集研究终端、可交互控件及加载／空数据／错误状态，支持中英文。页面使用固定示例数据：搜索、排序、选择和新增示例课题仅保存在页面内存，刷新恢复。样板不调用业务 API、不启动研究或订单，也不挂载全局行情浮窗；样板与业务页面复用公共变量和控件，详见[前端设计规范](docs/frontend-design.zh-CN.md)。
+
+平台默认打开研究项目首页 `/research`，由项目组织课题，课题管理方案、实验、候选比较、回测复盘与结论；策略库分开呈现生命周期和可追溯证据，运行总览保留在 `/dashboard`。详情参见[研究工作台](docs/research-experiments.zh-CN.md)。项目功能需要显式执行 `project-schema` 升级；浏览不调用模型。对话入口首句保存项目与任务草案并调用 AI，AI 整理问题后自动创建课题并拟定方案；实验／研发仍须审批，订单不会因此提交。
 
 当前前端页面主要包括：
 
 - `/dashboard`
-- `/strategies`：提供按策略大类导航、数量统计和类型色彩识别；卡片跨行等宽等高，筛选后保持列宽，窄屏操作按钮自动换行。说明最多显示两行，超出部分省略；预览和详情页保留完整内容。
+- `/strategies` 展示[策略家族与版本](docs/strategy-versions.zh-CN.md)，支持按历史名称、大类和研究来源筛选。每行显示当前版本和版本数；打开版本详情可核对回测证据、固定引用，以及切换当前版会影响的信号计划。
 - `/strategies/new`
 - `/strategies/[strategyId]`
 - `/backtests`
@@ -132,19 +146,19 @@
 - `/research/[topicId]`
 - `/research/experiments/[experimentId]`
 
-14 个正式工作台页面统一使用宽屏紧凑布局。主导航位于可收缩左侧栏；可手动收放的宽屏下，主内容视口宽度保持不变，卡片和表格不会随侧栏移动而多显示或少显示内容。不再保留固定右侧上下文栏。页面相关的配置、创建、身份和风险详情通过带明确标签、支持键盘操作的弹窗按需打开；低于 768px 时弹窗切换为全屏。重要进度、校验结果、券商警告仍直接显示在主区。全平台的短枚举与分页选择统一使用深色、青色强调的 Radix 自定义选项面板，不再调用操作系统菜单，并共享键盘、hover、focus、错误、禁用和移动端状态；回测与 Paper Trading 中的策略、股票组合和 Portfolio 实体选择器继续支持搜索和完整键盘导航，同时保留原有请求值。总览不再显示重复的“风险与待办”和“今日待办”卡片；回测工作台可从页面右上角发起新回测，策略库和策略详情中的“用它回测”入口则会直接打开同一回测窗口并预选当前已注册策略。结果列表支持按策略名或股票组合搜索，并按策略大类和运行状态筛选，默认每页显示 10 条、支持切换页容量，上一页/下一页固定居中，每张结果卡片复用策略库的大类颜色与标签。终态手动回测可在二次确认后逐条删除；确认后弹窗立即关闭，删除在后台继续，仅在成功或失败后于视口中间偏上显示固定通知，随后自动淡出。排队中和运行中的回测保持保护，研究与验证回测只能在所属实验中管理。创建策略的大类卡片和选中状态也使用同一套颜色。回测详情独立加载与市场匹配的对比曲线：A 股回测使用上证指数与深证成指，其他回测使用 SPY 与 QQQ；该接口不扩大紧凑 summary/equity payload。详情页同时取消原始摘要指标列表，最新持仓只保留数量、成本价、收盘价和市值。密集表格支持排序、筛选、列显示、列宽调整以及明确的客户端/服务端分页；较小结果集保留语义化表格，达到 200 行后才启用可视区域虚拟化。窄屏下详情页双栏会切换为单栏，紧凑指标卡也会在卡片宽度不足时上下排列，以完整保留标签、金额和技术字段。开发服务与 production build 使用不同的 Next.js 输出目录，验证构建不会破坏正在运行的开发服务。
+全站业务页采用[密集专业终端设计规范](docs/frontend-design.zh-CN.md)。导航使用默认 188px 的可折叠侧栏，展开后可拖动右边缘在 188–360px 间调宽并记住设置，中屏为 72px 图标栏，手机使用抽屉。不再保留固定右侧上下文栏。页面相关的配置、创建、身份和风险详情通过带明确标签、支持键盘操作的弹窗按需打开；低于 768px 时弹窗切换为全屏。重要进度、校验结果、券商警告仍直接显示在主区。全平台的短枚举与分页选择统一使用深色、青色强调的 Radix 自定义选项面板，不再调用操作系统菜单，并共享键盘、hover、focus、错误、禁用和移动端状态；回测与 Paper Trading 中的策略、股票组合和 Portfolio 实体选择器继续支持搜索和完整键盘导航，同时保留原有请求值。总览不再显示重复的“风险与待办”和“今日待办”卡片；回测工作台可从页面右上角发起新回测，策略库和策略详情中的“用它回测”入口则会直接打开同一回测窗口并预选当前已注册策略。结果列表支持按策略名或股票组合搜索，并按策略大类和运行状态筛选，默认每页显示 10 条、支持切换页容量，上一页/下一页固定居中，结果表格行使用大类标签及小色点。终态手动回测可在二次确认后逐条删除；确认后弹窗立即关闭，删除在后台继续，仅在成功或失败后于视口中间偏上显示固定通知，随后自动淡出。排队中和运行中的回测保持保护，研究与验证回测只能在所属实验中管理。创建策略保留大类标签，选中使用青色。回测详情独立加载与市场匹配的对比曲线：A 股回测使用上证指数与深证成指，其他回测使用 SPY 与 QQQ；该接口不扩大紧凑 summary/equity payload。详情页同时取消原始摘要指标列表，最新持仓只保留数量、成本价、收盘价和市值。密集表格支持排序、筛选、列显示、列宽调整以及明确的客户端/服务端分页；较小结果集保留语义化表格，达到 200 行后才启用可视区域虚拟化。窄屏下详情页双栏会切换为单栏，紧凑指标卡也会在卡片宽度不足时上下排列，以完整保留标签、金额和技术字段。开发服务与 production build 使用不同的 Next.js 输出目录，验证构建不会破坏正在运行的开发服务。
 
 持仓生命周期按纽约交易日显示事件；未平仓行明确区分期末估值与真实卖出成交。SR 审计数据按可见 K 线窗口加载，不依赖首批信号分页；相同已完成请求复用，加载期间 K 线仍可交互。生命周期图不再绘制行情阶段背景或入场通道。
 
 回测详情按“回测概览 → 权益曲线 → 回测复盘工作台”分为三个并列区块，每个区块只保留一层外框。四项核心指标合并为一排，回测信息、曲线统计、生命周期详情和期末持仓通过留白与分隔线组织，不再嵌套小卡片。“最新快照”仍默认收起；权益曲线加载、出错或数据不足时，概览仍可阅读。手机上指标自动换行，宽表格在自身区域滚动。
 
-回测详情把个股盈亏、信号强度排名、生命周期、交易明细和最新持仓收纳进同一个复盘工作台，通过标签页切换，并默认首先显示“生命周期”。生命周期标签页直接显示整合后的指标、筛选和数量工具栏，去掉重复标题和说明。窗口内容区独立滚动，并保留各模块原有的筛选、排序、分页和展开交互；只有点击生命周期摘要行（或聚焦该行后按 Enter / 空格）才会展开或收起；详情文字、图表、空白区及拖拽都不会触发折叠。切换买入前或卖出后显示范围时会保留现有蜡烛图和窗口滚动位置，待新数据返回后原位更新。生命周期图把所有颜色的事件圆点和买卖箭头放在价格区上下留白，并用虚线连接对应 K 线，避免遮挡蜡烛和成交量；相邻标记文字会自动换边或错层，避免相互覆盖。
+回测详情把个股盈亏、信号强度排名、生命周期、交易明细和最新持仓收纳进同一个复盘工作台，通过标签页切换，并默认首先显示“生命周期”。生命周期标签页直接显示整合后的指标、筛选和数量工具栏，去掉重复标题和说明。窗口内容区独立滚动，并保留各模块原有的筛选、排序、分页和展开交互；只有点击生命周期摘要行（或聚焦该行后按 Enter / 空格）才会展开或收起；详情文字、图表、空白区及拖拽都不会触发折叠。调整买入前或已平仓交易卖出后的显示天数时，生命周期蜡烛图保持可见，复盘工作台保留滚动位置。所选范围的 K 线就绪后，时间轴自动容纳这段行情的全部交易日，价格轴按其最高价和最低价自动调整。保持同一显示范围时，图表更新会保留手动缩放。生命周期图把所有颜色的事件圆点和买卖箭头放在价格区上下留白，并用虚线连接对应 K 线，避免遮挡蜡烛和成交量；相邻标记文字会自动换边或错层，避免相互覆盖。
 
 SR 生命周期默认只显示本笔交易明确关联的区域：入场冻结区域、通道边界及匹配卖出证据（仅下跌趋势退出纳入该退出状态边界）。勾选“显示全部区域”查看当前窗口其他区域，缺少关联时不按价格猜测。浅色虚线明确表示从最早成员 Pivot 到确认日的“事后拟合”；实线为不可修改的有效几何，在阶段结束时截止。区域裁剪到所选窗口，不跨阶段拼接。悬停突出单一区域及其固定 Pivot/真实触碰，点击固定，Escape 或空白清除；区域选择器支持键盘、触屏及边缘多候选切换。窗口外 Pivot 只列日期。悬停不请求数据、不重建图表、不重置缩放。时序、同区重复交易、缓存 revision 与精确 ID 备份恢复规则见 [SR 策略与安全清理](docs/support-resistance-strategy.zh-CN.md)。
 
 回测删除统一使用平台内的无障碍工作区弹窗，明确说明保留的数据，并分开提供取消与危险确认操作，不再调用浏览器原生确认框。
 
-工作台动效使用现有 CSS Modules 和 Radix：操作反馈、浮层开合与内容进入分别采用 120ms、180ms 和 240ms。可点击的策略与回测卡片在鼠标悬停或键盘聚焦时轻微上浮，并沿用策略大类颜色高亮；总览四张指标卡以 30ms 间隔淡入，骨架屏仅在加载时轻微明暗变化。轮询、搜索和分页不会重播整页动画，金融数值直接显示，图表与虚拟表格行不做进场变形。进度条只衔接服务端实际百分比，终态立即停稳；中间偏上的操作通知仍在 3200ms 后自动移除。弹窗退出动画结束后恢复焦点与页面滚动，手机保留全屏布局。系统开启“减少动态效果”时停用动效与平滑返回顶部，操作和状态信息仍完整可用。本次仅调整前端呈现，无 API、数据库或券商操作变化。
+工作台控件与浮层使用 120ms 反馈，取消卡片抬升和连续入场，保留加载反馈。减少动态效果模式关闭动画和平滑滚动。弹窗恢复焦点及页面滚动，操作提示保留原有时长。所有业务工作区（含研究及所属 Portal 弹层）共享根级深色调色板与语义状态色。图表和图例统一使用青绿色策略权益、蓝色／橙色基准、绿色／粉色买卖成交及蓝色／琥珀色买卖信号，策略大类颜色身份保持不变。权益曲线与 K 线图默认滚动页面，点击、轻触或聚焦后按 Enter／空格启用图表缩放；Esc、点击或聚焦图表外部，或浏览器窗口失焦时恢复页面滚动并保留视口。本次呈现迁移不改变请求、金融计算或交易权限。
 
 股票库支持编辑已保存组合的名称、说明、股票代码和状态（`PUT /api/stock-baskets/{basket_id}`），保留组合 ID；历史回测快照不变。编辑按钮位于每张组合卡片左下角。创建与编辑均使用短 ticker / 公司名搜索、单个代码添加、市场 / 行业 / 市值筛选和每页 20 只的已选列表，不再存在完整 ticker 长文本框。全部匹配需确认后追加并去重；关闭而不保存会丢弃草稿，说明输入不会重渲染已记忆化的选择器。系统自动维护的 `All Common Stock` 不可编辑，请另建独立组合。数据单位、手动更新和授权建表见[股票池筛选](docs/stock-basket-screening.zh-CN.md)。创建和克隆策略只配置交易逻辑，不再选择股票范围；定义与确认步骤不再显示重复的“股票范围”和“初始状态”卡片，提交仍固定保存为 Draft。每次新建手工回测必须选择已保存股票池，并把当次成员固化到运行快照。“发起回测”窗口会对齐同一行卡片内的控件；选择股票组合时，可编辑的基准标的会随之更新为 A 股的 `000001.SH` 或美股的 `SPY`。回测工作台支持 A 股 / 美股的结果筛选和组合选择筛选；结果市场来自运行快照，与当前组合名称无关。任务中心的“总耗时”使用开始执行到完成持久化的时间，不包含排队；缺失时间戳显示“—”或“-”，不估算。行情入口位于左侧栏底部，收起导航时显示图标，手机上位于左下角；行情窗默认从工作区左侧打开。
 
@@ -443,11 +457,13 @@ dry-run 会读取所选增强数据集的供应商覆盖，但不会写事实表
 
 复权修复检查美股完整历史，仅写入不一致的行；分红或拆并股改变价格基准时，也会更新补数范围之前的历史行。Tushare 所属价格不参与该修复。特征步骤使用 `--market US --repair-stale`，对缺少特征或 `daily_features.asof < eod_bars.asof` 的标的重算完整历史，支持修复中断后的重跑。这可能更新供应商请求范围之外的派生数据。先用 `.venv/bin/python backend/utils/backfill_adjusted_prices.py --dry-run` 预览复权影响；应用修复前备份 `eod_bars`、`daily_features`、证券资料/公司行动表及维护/就绪状态。修复沿用现有 schema，无需迁移，不重置历史或修改券商状态。
 
+美股后复权以首条已存、已经除权除息的原始报价为锚（`bwd_factor=1`）；首日行动没有前一段已存收益区间。补入更早历史后，锚会改变，须完整重建。该归一化不改变前复权价格及现有基于 FA 的策略时序。区间内部无效的分红因子仍阻断维护。来源审核、核定的上市股类范围及不支持的旧权益继续在[公司行动指南](docs/corporate-action-resolution.zh-CN.md)中明确说明。
+
 质量 JSON 分别报告 `markets.US` 和 `markets.CN`，按市场计算每日行数、基准和可信交易日历的新鲜度。`--market US` 或 `--market CN` 限定这些检查的市场，结构完整性仍全局检查。美股 VWAP 权限、SIC 和空头持仓告警不用于 CN 检查。缺少日历覆盖会明确提示，不从另一个市场推断。
 
 完整流水线成功后，就绪发布会重新验证已发布日期和市场最新数据日，包括周末运行。发布要求价格和特征行齐全、特征未过期，且覆盖至少 99% 的预期普通股/基准标的人群（前 30 个自然日出现过行情的标的加近期上市标的，排除尚未上市或已退市的标的）。剩余缺行情数量记录为 `missing_unclassified`，不会把缺行直接认定为停牌。该阈值是市场就绪门禁，不保证每个股票池成员都有行情；逐次扫描仍检查成员覆盖。失败或部分执行的流水线不会重新发布就绪状态。
 
-Massive 证券资料、EOD 和增强数据请求对 DNS/网络超时、HTTP 429 和临时 5xx 最多尝试五次，间隔为 1/2/4/8 秒；认证错误立即失败。维护错误保留市场、请求日期范围、失败步骤和脱敏后的子进程异常，隐藏凭证及 URL 中的 API key。修复原因后通过维护入口重跑，不手工强制设置 `ready`。
+Massive 证券资料、EOD 和增强数据请求对 DNS/网络超时、HTTP 响应体不完整、HTTP 429 和临时 5xx 最多尝试五次，间隔为 1/2/4/8 秒。不完整响应会被丢弃，并从头重试 GET；重试耗尽只报告异常类型，不输出响应字节。认证错误立即失败。维护错误保留市场、请求日期范围、失败步骤和脱敏后的子进程异常，隐藏凭证及 URL 中的 API key。修复原因后通过维护入口重跑，不手工强制设置 `ready`。
 
 单独运行完整性门禁。关键错误始终返回非零状态；warning 默认只记录，传入 `--strict` 后才会导致失败：
 
@@ -460,52 +476,77 @@ make check-data CHECK_DATA_ARGS="--strict --json"
 
 已安装的 macOS LaunchAgent 每天按本地时间 20:15 运行，并将日志写入 `logs/daily-market-backfill.log` 和 `logs/daily-market-backfill.err.log`。可用 `launchctl print "gui/$(id -u)/com.quant.daily-market-backfill"` 检查状态；补数脚本不会修改其日程或安装路径。写入运行先进入单例 `draining` 状态，拒绝新回测/研究并等待现有工作，取得数据库排他 advisory lock、失效派生缓存后才写源表。每个子进程收到同一维护所有者令牌，两项 Paper scheduler 配置始终显式关闭。流水线或质量门禁失败会把状态留在 `failed`，持续阻止策略工作，直到后续重跑成功。
 
-## Paper Trading 与 Scheduler
+### 经审核的证券身份修复
 
-### Paper trading 运行方式
+`backend/utils/repair_market_identity.py` 修复明确审核的符号历史链，并重放本地冻结的**未复权**报价，不下载数据。默认在只读事务中预检：
 
-项目支持两种 paper trading 触发方式：
-
-- 手动触发
-  - 通过 `/api/paper-trading/run`
-  - 或 `/api/paper-trading/run-multi`
-
-- 定时触发
-  - backend 启动时自动启动 scheduler
-  - scheduler 会扫描所有 active paper account 下的 active portfolio
-  - 只执行 `auto_run_enabled=true` 的 strategy allocation
-
-### Scheduler 当前执行逻辑
-1. 轮询当前纽约时间
-2. 查找 `<= 今天` 的最新 ready trade date
-3. ready trade date 的定义是：
-   - 该日期在 `eod_bars` 中存在数据
-   - 且该日期的每一条 `eod_bars` 都已经有对应的 `daily_features`
-4. 只有在特征完整落库后，scheduler 才允许执行
-5. 到达 `PAPER_TRADING_SCHEDULER_RUN_TIME_NY` 后，才会真正跑 portfolio
-6. 同一 `portfolio + trade_date + trigger=scheduler` 只会执行一次
-
-### Scheduler 相关环境变量
-
-```env
-PAPER_TRADING_SCHEDULER_ENABLED=true
-PAPER_TRADING_SCHEDULER_RUN_TIME_NY=23:30
-PAPER_TRADING_SCHEDULER_POLL_SECONDS=60
-PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=true
-PAPER_TRADING_SCHEDULER_CONTINUE_ON_ERROR=true
+```bash
+PYTHONPATH=backend:. .venv/bin/python backend/utils/repair_market_identity.py --manifest /path/to/reviewed-identity-repair.json
 ```
 
-建议：
+清单绑定 `target`（数据库、schema、地址、端口）、`evidence`（原因与保留的证据引用）及 `instruments`。每个证券指定 `instrument_id`、`expected_identity`（股类 FIGI 与 CIK）、通过 `SELECT * ... ORDER BY id` 取得的完整 `before_intervals`、完整目标 `after_intervals` 和明确的 `delete_interval_ids`。目标行包含 `id`（已有 ID，新增则为 null）、`exchange`、`mic`、`symbol`、`currency`、`valid_from`、`valid_to`、`is_primary`、`valid_from_precision`、`source`、`vendor_payload`。保留及删除 ID 必须完整划分原行，最多只允许显式删除一条错误别名；该删除须取得针对准确 ID 与影响范围的独立用户授权。
 
-- 初次联调时先保持 `PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false`
-- 确认信号和组合分配正常后，再切到 `true`
+可选 `raw_bars` 通过 `path`、`sha256`、`identity_evidence`（供应商身份及未复权来源核验证据的本地路径与哈希）、`date_range`、`before_sha256`、`expected_counts`（inserted/updated/unchanged）和 `expected_residual_dates` 绑定本地 JSON 数组。每条报价包含 `symbol`、带时区的 `ts_utc`、未复权 OHLC 字段、`volume`、`vwap`、`trades`，必须匹配纽约交易日的已修正主代码并通过 OHLCV 检查。原价前态哈希用工具的 `digest(read_raw_bars(...))` 生成，完整符号行用 `read_intervals(...)` 读取。顶层 `expected_counts` 须提供 `symbol_updated`、`symbol_inserted`、`symbol_deleted`、`raw_inserted`、`raw_updated`、`raw_unchanged`。前态、身份、来源哈希或行数改变即拒绝清单。残余旧报价日期非空时报告 `BLOCKED`，工具不能应用仍有未替换日期的部分修复。
 
-### Alpaca 说明
+核对准确目标与行数、取得明确授权并备份行情后，只在官方活动维护窗口中应用：
 
-- 这里的自动下单面向 Alpaca paper account
-- 真实提交订单后，会在 Alpaca paper 账户里留下真实的 paper position / order state
-- 如果在联调期间做过测试下单，记得清理 paper 持仓和挂单，避免影响后续策略判断
-- 应用当前默认同时启用 scheduler 和 scheduler 订单提交；如果没有明确下单意图，必须将两项都覆盖为 `false`
+```bash
+PYTHONPATH=backend:. .venv/bin/python backend/utils/repair_market_identity.py --manifest /path/to/reviewed-identity-repair.json --apply --expected-database hzy --backup /private/path/identity-before.json
+```
+
+应用要求维护所有者令牌，重新锁定并核验范围内行与文件，并在写入前创建不覆盖已有文件、权限 0600 的前态备份。元数据及暂存原价更新处于同一事务；变化报价的 FA/BA 值与因子清空，等待重建。不删除 EOD、公司行动、特征或研究行，厂商公司行动原始观察保持不变。完成受影响证券完整历史的复权／特征重建并通过完整质量门禁后，才能结束维护；修复本身不设置行情就绪、不改变券商状态。不改 schema，也没有 Alembic 迁移。考虑恢复原数据库前，须先在隔离库演练备份恢复，并另行取得回滚授权。
+
+如果无法取得正确历史替代数据，该工具必须继续阻塞。另行隔离须针对准确数据库、证券、日期和行数取得明确授权，并保留完整前态及行情备份。在维护窗口中只移出获准的误归属活跃行及依赖特征，记录新的可用历史起点，重建后才能就绪。批准较窄的已存历史范围不等于认证缺失的更早历史；研究和回测覆盖检查仍须明确暴露该限制。
+
+## Paper Trading 与 Scheduler
+
+### 执行与成交闭环
+
+Paper 信号与回测继续共享原生策略规则：T 日收盘生成信号，按 Alpaca 交易日历冻结下一有效交易日。所有 BUY/SELL 在该日纽约时间 09:30–09:35 窗口执行；数据晚到但仍在窗口内可以恢复，错过窗口的未提交意图过期，不追补到其他交易日。普通买单使用新鲜报价限价约束预留资金，卖单继续使用市价单。实际券商成交价和成交时间独立记录，不假定与回测开盘价完全相同。SR BUY 保留冻结通道、新鲜报价、最坏限价仓位计算和违规成交审计。
+
+所有入口复用账户锁、账户级成交同步、资格和持仓对账检查。订单请求先写入持久化信号意图再发送；提交结果不确定时按稳定 client_order_id 精确查询券商。查询失败或已冻结请求暂时返回 404 都保留待核对状态，阻止账户新单，不自动重发。部分成交仅记实际数量，撤单申请在券商确认终态前仍属待确认。未成交买单预留资金和持仓名额，相反方向的未终态订单不得交错执行。含未终态意图或未解释敞口的记录不能通过删除、重命名或更换账户身份绕过对账。
+
+手动入口为 `/api/paper-trading/run` 和 `/api/paper-trading/run-multi`，`submit_orders` 默认 `false`。实际执行要求账户、组合、策略和 allocation 都为 active；自动来源还要求 `auto_run_enabled=true`。每日特征完整性门禁不变。同账户、组合、策略、信号日的真实执行复用既有意图，dry-run 不占用真实执行资格，一个策略失败不会让其余策略永久跳过。
+
+### 独立对账与页面状态
+
+- `POST /api/paper-accounts/{account_id}/reconcile`，请求 `{"apply": false}` 只预览；`{"apply": true}` 将券商事实写入本地。两种模式都只读取券商，不下单、撤单或清仓。
+- 工作台 GET 保持只读。页面的“券商数据已读取”和“账本已同步”是不同状态；`ledger_sync` 展示最近成功时间、未终态数量、差异和失败原因。
+- 对账包含停用/归档组合的存量订单，按双方标的并集检查，券商缺失的持仓按零比较。外部订单产生的差异必须人工核对归属，不自动导入、补单或清仓。
+- 运行生命周期 `completed` 表示计算结束；`execution_status` 分别为 `waiting_open`、`pending`、`closed`、`attention` 或 `expired`。`execution_counts` 和组合的 `latest_execution_counts` 分别展示待执行、待确认、成交、失败和过期数量。手动与定时任务的执行原因单独返回；历史权益快照不使用当前价格覆盖。
+
+### 运行开关
+
+```env
+PAPER_TRADING_RECONCILIATION_ENABLED=false
+PAPER_TRADING_SCHEDULER_ENABLED=false
+PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false
+PAPER_TRADING_SCHEDULER_RUN_TIME_NY=23:30
+PAPER_TRADING_SCHEDULER_POLL_SECONDS=60
+PAPER_TRADING_SCHEDULER_CONTINUE_ON_ERROR=true
+PAPER_TRADING_OPEN_ENTRY_CUTOFF_NY=09:35
+PAPER_TRADING_OPEN_QUOTE_MAX_AGE_SECONDS=15
+```
+
+三个开关均默认关闭。仅开启 RECONCILIATION 可在禁止新单时持续同步已存在订单。`make dev` 保持调度和提交关闭；启用真实 Paper 执行需要单独授权和显式启动配置。已授权的 SR 策略撤单属于执行行为，不能通过仅开启对账触发。
+
+### Schema 部署、备份与验收
+
+项目没有 Alembic 工作流。新增账户券商身份/同步状态、信号账户/订单标识、交易账户字段及唯一约束和删除保护；新库 `create_db.py` 包含相同的 `create_zzzzzzzz_paper_execution.sql`。现有库先关闭 Paper 开关并停止 Paper 任务，运行只读预检，再备份后增量应用：
+
+```bash
+PYTHONPATH=backend:. .venv/bin/python -m backend.utils.paper_execution_schema
+PYTHONPATH=backend:. .venv/bin/python -m backend.utils.paper_execution_schema --apply --expected-database hzy --backup /absolute/path/paper-before.dump
+```
+
+以上命令使用进程的 DATABASE_URL；如从 `.env` 加载，应通过现有启动环境加载且不打印凭证。`pg_dump` / `pg_restore` 必须在 PATH 中。工具检查目标库、public schema、活动 Paper 运行和行数，生成权限为 0600 的 custom-format 备份、SHA-256 与清单；不删除数据。对于 localhost/hzy，先审阅准确账户、订单及派生快照影响再调用正式 reconcile。回退时先停用提交和后台同步，保留所有已发送意图及券商事实；仅在确认没有新增券商动作且停写后，按备份清单恢复受影响表，不能只回退代码而丢失未终态订单。
+
+验收顺序：broker-mocked 单元测试 → 隔离 PostgreSQL 锁/唯一约束/级联删除测试 → 双语浏览器验收 → 已备份账户对账 → 明确账户、版本、额度、窗口和撤单规则后的实际 Paper 授权 → 连续两个有效交易周期验收。无明确额度时新单额度为零。真实 Paper 成交不能作为真实交易安全或盈利证明。
+
+```bash
+PYTHONPATH=backend PAPER_TEST_DATABASE_URL=postgresql+psycopg://localhost/quant_paper_execution_test .venv/bin/python -m unittest discover -s backend/tests -p 'test_paper*.py'
+node --test frontend/tests/paper-reconciliation.browser.cjs
+```
 
 ## 数据模型概览
 
@@ -536,7 +577,7 @@ PaperTradingAccount
 
 - 系统状态区分正常、受限、异常、未知和已关闭。数据维护 `ready` 仅表示门禁放行，不证明最新交易日行情完整；券商连接始终标为未检查。调度状态观察当前 Web 进程的循环，历史策略运行结果单独展示。
 - 回测运行/排队数来自 durable queue；等待研究调度仅统计尚未关联回测 run 的 queued trial。统计不受列表分页或最近 50 条限制。待处理事项按严重程度排序，同类问题汇总，所有处理入口跳转既有正式页面。
-- 策略证据最多展示最近更新的 10 个策略，使用同一 ID、版本的最新 completed 手动回测，排除研究和 verification 参数覆盖运行。由于配置可原地修改，还比较规则、风险和执行参数；metadata 不参与比较，股票池由每次运行独立解析，以详情中的股票池和窗口为准。参数不匹配时隐藏指标并标明配置变更。收益、Sharpe、回撤与交易次数直接读取既有指标，不重算，也不按不同范围排名。
+- 策略证据最多展示最近更新的 10 个策略，使用同一 ID、版本的最新 completed 手动回测，排除研究和 verification 参数覆盖运行。同时比较规则、风险和执行参数，以区分历史记录和研究覆盖配置；metadata 不参与比较，股票池由每次运行独立解析，以详情中的股票池和窗口为准。参数不匹配时隐藏指标并标明配置变更。收益、Sharpe、回撤与交易次数直接读取既有指标，不重算，也不按不同范围排名。
 - 研究实验、已评估候选（已有 Pareto 排名）、完整验证完成候选、已晋升策略、配置 Paper 的策略分别计数，单位不同且可能重叠。验证完成和历史晋升来源均不是通用有效性或盈利证明。
 - Paper 仅统计 active paper 账户和 active 组合，最多展示 10 个组合。自动运行资格沿用调度选择条件：active 账户、组合、策略和 allocation，且 allocation 开启 auto-run；不可执行配置另行告警。最近策略运行保留 dry-run/提交订单模式区分，不代表整个组合结果。首页不提供实时挂单、账户权益、当日盈亏或权益曲线，后续优先单独接入真实单账户数据。
 - 最近活动合并各来源最近记录，API 最多 20 条、页面显示 10 条；同一 run 不再以 job 重复呈现。空集合计数为 `0`，无法获得的数值为 `null`，界面显示 `—`。告警与活动使用稳定代码和本地化文本。
@@ -545,9 +586,25 @@ PaperTradingAccount
 
 ## 研究工作台
 
-研究以项目为入口，按「问题 → 方案 → 审批 → 多轮实验与分析 → 保存结论 → 项目认识」推进。项目优先展示待办、推进中课题和最新结论；课题集中显示阶段及主要操作；实验分为进度、结果、候选比较和运行明细。本轮计算计数与整个方案预算分开，结果读取已保存分析，不因浏览触发模型或计算。
+研究提供统一的**新建研究**入口；每个课题必须归属选定或新建的活跃项目。项目按聊天、编辑、审批及执行的持久活动排序，同一时间按稳定 ID 排序。共用「描述问题 → AI 自动建题 → 拟定方案 → 用户批准 → 执行与分析 → 审阅成果」流程。采纳是独立决定，未发现改善或证据不足也能正常结题。项目优先展示待办、推进中课题和最新结论；课题集中显示阶段及主要操作；实验分为进度、结果、候选比较和运行明细。本轮计算计数与整个方案预算分开，结果读取已保存分析，不因浏览触发模型或计算。
 
-桌面课题／实验使用共享 AI 侧栏，窄屏使用可键盘操作的抽屉，往返保留未发送输入。证据导航保留筛选与比较，完整报告按章节分页读取。本次展示与只读接口更新无需 Schema 迁移，不修改历史数据、指标或交易行为；此前项目功能的显式升级仍见运维指南。详见[研究实验](docs/research-experiments.zh-CN.md)和 [Codex 聊天](docs/codex-chat.zh-CN.md)。
+桌面课题／实验使用共享 AI 侧栏，窄屏使用可键盘操作的抽屉，往返保留未发送输入。证据导航保留筛选与比较，完整报告按章节分页读取。部署前按[运维指南](docs/research-operations.zh-CN.md)核对目标、备份并显式增量升级。策略编辑保存不可变 Draft 版本；采纳、切换当前版本、合并、部署及启用交易分别操作。详见[策略研发](docs/research-development.zh-CN.md)、[策略版本](docs/strategy-versions.zh-CN.md)、[研究实验](docs/research-experiments.zh-CN.md)和 [Codex 聊天](docs/codex-chat.zh-CN.md)。
+
+## 测试与验证
+
+在仓库根目录运行以下命令；`--durations 15` 直接列出慢用例，无需额外性能分析脚本。PostgreSQL 与真实 STDIO 集成测试需要显式提供隔离环境，否则报告跳过。不要将测试数据库变量指向日常研究数据库。
+
+```bash
+PYTHONPATH=backend PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false RESEARCH_WORKER_ENABLED=false .venv/bin/python -m unittest discover -s backend/tests -p 'test_*.py' --durations 15
+.venv/bin/python -m compileall -q backend/src backend/utils backend/tests
+npm --prefix frontend test
+npm --prefix frontend run lint
+NEXT_DIST_DIR=.next-codex-validation npm --prefix frontend run build
+```
+
+前端已经运行时，`npm --prefix frontend run test:browser` 串行运行全部浏览器测试，任一失败会使命令失败。默认地址为 `http://localhost:3000`，可用 `QUANT_UI_TEST_URL` 覆盖。需要已有 Playwright 运行时及 Chrome：运行时位于项目外时，将 `NODE_PATH` 指向其 `node_modules`。报告夹具使用仓库 `.venv`。请单独启动前端。默认浏览器测试使用拦截的 API。要从隔离库读取原生回测报告，可按[策略版本指南](docs/strategy-versions.zh-CN.md)设置 `STRATEGY_FAMILY_TEST_EVIDENCE`。保留中英文和 1440／1024／390px 检查；截图及结果默认写入 `/tmp/quant-*-ui-qa`。
+
+保留审批、证据可见性、交易时序和原生计算确定性测试。避免重复 SQL 断言、原生字符串转换测试和导航常量照抄测试。浏览器检查等待可见结果或响应，不使用固定延迟。模拟浏览器验收不能替代 PostgreSQL 升级／并发及已登录 AI 验收。
 
 ## 文档
 
@@ -562,4 +619,4 @@ PaperTradingAccount
 
 - [平台 Codex 对话、模型选择与自动分析](docs/codex-chat.zh-CN.md)
 
-研究工作台现以项目管理长期目标、课题和可追溯摘要，并提供项目级 AI 讨论。已有课题保留为未归属，可手动整理；新建课题不启动计算。部署需执行显式项目结构升级，详见[研究项目](docs/research-experiments.zh-CN.md#研究项目)及[升级与恢复](docs/research-operations.zh-CN.md#研究项目结构升级)。
+研究工作台以项目管理长期目标、课题和可追溯摘要，并提供项目级 AI 讨论。每个课题必须归属一个项目，允许项目间转移；全局“全部课题／未归属课题”入口已移除。自动建题会启动 AI 拟定方案，不代表批准实验或研发。部署需执行显式项目及任务草案结构升级，详见[研究项目](docs/research-experiments.zh-CN.md#研究项目)及[升级与恢复](docs/research-operations.zh-CN.md#研究项目结构升级)。

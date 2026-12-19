@@ -1,6 +1,11 @@
+import { useWorkspaceTab } from "@/components/workspace/WorkspaceTabContext";
+import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
+import surface from "./backtests.module.css";
+import terminal from "@/styles/Terminal.module.css";
+import { Button, buttonClassName } from "@/components/workspace/Button";
 import type { CSSProperties, FormEvent } from "react";
-import Link from "next/link";
-import { useRouter } from "next/router";
+import Link from "@/components/workspace/WorkspaceLink";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -31,26 +36,16 @@ import { clampPageIndex, pageCount, paginateItems } from "@/utils/pagination";
 import { defaultBenchmarkForBasket, filterBacktestRuns, isAShareBasket } from "@/utils/backtestFilters";
 import styles from "@/styles/BacktestsPage.module.css";
 
-
-function actionButton(label: string, onClick: () => void) {
+function actionButton(label: string, onClick: () => void, primary = false) {
   return (
-    <button
-      className={motion.control}
+    <Button variant={primary ? "primary" : "secondary"}
+      className={[motion.control, surface.surface1].filter(Boolean).join(" ")}
       type="button"
       onClick={onClick}
-      style={{
-        padding: "11px 16px",
-        borderRadius: 14,
-        border: "none",
-        background: "#078cad",
-        color: "#f8fafc",
-        fontWeight: 700,
-        fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-        cursor: "pointer",
-      }}
+
     >
       {label}
-    </button>
+    </Button>
   );
 }
 
@@ -145,60 +140,30 @@ function fieldBlock(
 ) {
   return (
     <label
-      style={{
-        display: "grid",
-        gridTemplateRows: "auto minmax(0, 1fr) auto",
-        gap: 8,
-        minWidth: 0,
-        width: "100%",
-        boxSizing: "border-box",
-        padding: 14,
-        borderRadius: 18,
-        border: "1px solid rgba(71, 85, 105, 0.28)",
-        background: "rgba(15, 23, 42, 0.76)",
-      }}
+      className={surface.surface2}
     >
       <div
-        style={{
-          display: "grid",
-          gap: 4,
-          minWidth: 0,
-        }}
+        className={surface.surface3}
       >
         <span
-          style={{
-            color: "#f8fafc",
-            fontWeight: 700,
-            lineHeight: 1.2,
-            fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-          }}
+          className={surface.surface4}
         >
           {label}
         </span>
         {meta ? (
           <span
-            style={{
-              color: "#0f766e",
-              fontSize: 12,
-              fontWeight: 700,
-              fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-            }}
+            className={surface.surface5}
           >
             {meta}
           </span>
         ) : null}
       </div>
       <span
-        style={{
-          color: "rgba(148, 163, 184, 0.88)",
-          lineHeight: 1.6,
-          fontSize: 13,
-          fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-        }}
+        className={surface.surface6}
       >
         {description}
       </span>
-      <div style={{ display: "grid", gap: 8, alignSelf: "end", width: "100%" }}>
+      <div className={surface.surface7}>
         {input}
       </div>
     </label>
@@ -207,6 +172,8 @@ function fieldBlock(
 
 export default function BacktestsPage() {
   const router = useRouter();
+  const workspaceTab = useWorkspaceTab();
+  const workspaceActive = useWorkspaceActive();
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const restoredStrategyIdRef = useRef<string | null>(null);
@@ -392,7 +359,7 @@ export default function BacktestsPage() {
   ]);
 
   useEffect(() => {
-    if (loading || !runs.some((run) => run.status === "queued" || run.status === "running")) {
+    if (!workspaceActive || loading || !runs.some((run) => run.status === "queued" || run.status === "running")) {
       return;
     }
 
@@ -416,10 +383,10 @@ export default function BacktestsPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [loading, runs]);
+  }, [loading, runs, workspaceActive]);
 
   useEffect(() => {
-    if (loading) return;
+    if (!workspaceActive || loading) return;
     let cancelled = false;
     const refreshWorkerStatus = () => {
       getBacktestWorkerStatus()
@@ -433,13 +400,13 @@ export default function BacktestsPage() {
           if (!cancelled) setWorkerStatusUnavailable(true);
         });
     };
+    refreshWorkerStatus();
     const timer = window.setInterval(refreshWorkerStatus, 4000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [loading]);
-
+  }, [loading, workspaceActive]);
 
   const strategyTypesById = useMemo(
     () => new Map(strategies.map((item) => [item.id, item.strategy_type])),
@@ -545,6 +512,7 @@ export default function BacktestsPage() {
       const run = await createBacktest(payload);
       setRuns((prev) => [run, ...prev.filter((item) => item.id !== run.id)]);
       setRunPageIndex(0);
+      workspaceTab?.dirty("form", false);
       setSubmitSuccessRun(run);
     } catch (err: any) {
       setSubmitError(err?.message || (isZh ? "发起回测失败" : "Failed to start the backtest"));
@@ -594,12 +562,12 @@ export default function BacktestsPage() {
           <PageActionLink href="/strategies">{isZh ? "查看策略库" : "View Strategies"}</PageActionLink>
           <PageActionLink href="/strategies/new">{isZh ? "创建策略" : "Create Strategy"}</PageActionLink>
           <PageActionLink href="/backtests">{isZh ? "刷新回测页" : "Refresh Backtests"}</PageActionLink>
-          {actionButton(isZh ? "发起回测" : "Start Backtest", () => setBacktestDialogOpen(true))}
+          {actionButton(isZh ? "发起回测" : "Start Backtest", () => setBacktestDialogOpen(true), true)}
         </>
       }
     >
       {loading ? <p>{isZh ? "加载中..." : "Loading..."}</p> : null}
-      {error ? <p style={{ color: "#fda4af" }}>{error}</p> : null}
+      {error ? <p className={surface.surface8}>{error}</p> : null}
       <WorkspaceConfirmDialog
         open={pendingDeleteRun !== null}
         onOpenChange={(open) => {
@@ -619,45 +587,22 @@ export default function BacktestsPage() {
 
       {deleteNotice && typeof document !== "undefined" ? createPortal((
         <div
-          className={styles.deleteNotice}
+          className={[styles.deleteNotice, surface.inline1].join(" ")}
           role={deleteNotice.tone === "error" ? "alert" : "status"}
           aria-live={deleteNotice.tone === "error" ? "assertive" : "polite"}
-          style={{
-            position: "fixed",
-            top: "clamp(72px, 18vh, 180px)",
-            left: "50%",
-            zIndex: 130,
-            display: "flex",
-            alignItems: "flex-start",
-            gap: 12,
-            width: "min(420px, calc(100vw - 32px))",
-            padding: "16px 18px",
-            transform: "translateX(-50%)",
-            border: `1px solid ${deleteNotice.tone === "error" ? "rgba(251,113,133,.72)" : "rgba(52,211,153,.68)"}`,
-            borderRadius: 13,
-            background: deleteNotice.tone === "error" ? "rgba(127,29,29,.97)" : "rgba(6,78,59,.97)",
-            color: deleteNotice.tone === "error" ? "#fee2e2" : "#d1fae5",
-            boxShadow: "0 18px 54px rgba(2,6,23,.58)",
-          }}
+          style={{ borderColor: deleteNotice.tone === "error" ? "var(--danger)" : "var(--success)", background: deleteNotice.tone === "error" ? "var(--danger-bg)" : "var(--success-bg)", color: deleteNotice.tone === "error" ? "var(--danger)" : "var(--success)" }}
         >
-          <span aria-hidden="true" style={{ fontSize: 18, fontWeight: 900 }}>
+          <span aria-hidden="true" className={surface.surface9}>
             {deleteNotice.tone === "error" ? "!" : "✓"}
           </span>
-          <span style={{ flex: 1, lineHeight: 1.5 }}>{deleteNotice.message}</span>
+          <span className={surface.surface10}>{deleteNotice.message}</span>
         </div>
       ), document.body) : null}
 
       {!loading && (workerStatusUnavailable || workerStatus?.automation_available === false) ? (
         <div
           role="status"
-          style={{
-            marginBottom: 18,
-            padding: 14,
-            borderRadius: 16,
-            border: "1px solid rgba(251, 191, 36, 0.32)",
-            background: "rgba(120, 53, 15, 0.2)",
-            color: "#fde68a",
-          }}
+          className={surface.surface11}
         >
           {isZh
             ? "任务可排队，但自动执行服务不可用。完整平台恢复 manager 后会自动处理已有任务。"
@@ -672,12 +617,7 @@ export default function BacktestsPage() {
       {!loading && !error ? (
         <div className={motion.enter}>
           <section
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-              gap: 16,
-              marginBottom: 20,
-            }}
+            className={surface.surface12}
           >
             <MetricCard
               label={isZh ? "可回测策略" : "Backtestable Strategies"}
@@ -687,7 +627,6 @@ export default function BacktestsPage() {
                   ? `当前共有 ${strategies.length} 个策略；运行前会检查参数和所需数据`
                   : `${strategies.length} strategies are available; parameters and required data are checked before execution.`
               }
-              accent="#0f766e"
             />
             <MetricCard
               label={isZh ? "累计 Runs" : "Total Runs"}
@@ -697,7 +636,6 @@ export default function BacktestsPage() {
                   ? "每次回测都会生成一条 strategy_run，并把交易与净值快照挂在这条运行记录下"
                   : "Every backtest generates one strategy_run and attaches transactions and equity snapshots to it."
               }
-              accent="#2563eb"
             />
             <MetricCard
               label="Completed"
@@ -707,7 +645,6 @@ export default function BacktestsPage() {
                   ? "完成态的回测数量。下一步很适合接详情页和权益曲线图"
                   : "Number of completed backtests. A strong top-line indicator before drilling into detail pages and equity curves."
               }
-              accent="#ca8a04"
             />
             <MetricCard
               label={isZh ? "最近收益" : "Latest Return"}
@@ -717,7 +654,6 @@ export default function BacktestsPage() {
                   ? "最近一次已完成回测的总收益率，方便快速判断最近策略迭代有没有明显改善"
                   : "Total return of the most recent completed backtest, useful for quickly checking whether recent strategy iterations improved."
               }
-              accent="#b45309"
             />
           </section>
 
@@ -729,40 +665,20 @@ export default function BacktestsPage() {
             onOpenChange={setBacktestDialogOpen}
           >
               <div
-                style={{
-                  marginBottom: 16,
-                  padding: 18,
-                  borderRadius: 20,
-                  background:
-                    "radial-gradient(circle at top right, rgba(34,197,94,0.08), transparent 32%), linear-gradient(135deg, rgba(8,15,24,0.92), rgba(15,23,42,0.86))",
-                  border: "1px solid rgba(71, 85, 105, 0.28)",
-                  boxShadow: "inset 0 1px 0 rgba(148, 163, 184, 0.06)",
-                }}
+                className={surface.surface13}
               >
-                <h2 style={{ margin: "0 0 10px", fontSize: 24, color: "#f8fafc" }}>
+                <h2 className={surface.surface14}>
                   {isZh ? "发起回测" : "Start Backtest"}
                 </h2>
                 <p
-                  style={{
-                    margin: "0 0 12px",
-                    color: "rgba(148, 163, 184, 0.88)",
-                    lineHeight: 1.6,
-                    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                  }}
+                  className={surface.surface15}
                 >
                   {isZh
                     ? "这一步会先创建一条 queued run，再由后端在后台继续执行回测"
                     : "This step first creates a queued run, then the backend continues executing the backtest in the background."}
                 </p>
                 <div
-                  style={{
-                    display: "grid",
-                    gap: 6,
-                    color: "rgba(148, 163, 184, 0.88)",
-                    fontSize: 13,
-                    lineHeight: 1.6,
-                    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                  }}
+                  className={surface.surface16}
                 >
                   <div>{isZh ? "1. 选择一个策略" : "1. Choose a strategy"}</div>
                   <div>{isZh ? "2. 设定回测区间、初始资金和对标基准" : "2. Set the backtest window, starting cash, and benchmark"}</div>
@@ -772,13 +688,13 @@ export default function BacktestsPage() {
 
               <form
                 onSubmit={handleSubmit}
-                style={{ display: "grid", gap: 16 }}
+                className={surface.surface17}
               >
-                <section style={formGroupStyle}>
+                <section className={surface.formGroup}>
                   <div>
-                    <div style={formGroupTitleStyle}>{isZh ? "策略与时间窗口" : "Strategy & Time Window"}</div>
+                    <div className={surface.formGroupTitle}>{isZh ? "策略与时间窗口" : "Strategy & Time Window"}</div>
                   </div>
-                  <div style={{ display: "grid", gap: 12 }}>
+                  <div className={surface.formGroup}>
                     {fieldBlock(
                       isZh ? "策略" : "Strategy",
                       isZh
@@ -834,13 +750,13 @@ export default function BacktestsPage() {
                             label: item.name,
                             description: isZh ? `${item.symbol_count} 只股票` : `${item.symbol_count} symbols`,
                             keywords: item.symbols,
-                            accent: "#38bdf8",
+                            accent: "var(--accent)",
                           }))}
                       />
                       </>
                     )}
 
-                    <div style={responsiveTwoColGridStyle}>
+                    <div className={surface.responsiveTwoColGrid}>
                       {fieldBlock(
                         isZh ? "开始日期" : "Start Date",
                         isZh
@@ -850,7 +766,7 @@ export default function BacktestsPage() {
                           type="date"
                           value={startDate}
                           onChange={(e) => setStartDate(e.target.value)}
-                          style={inputStyle}
+                          className={surface.input}
                         />,
                         isZh ? "样本起点" : "Sample Start"
                       )}
@@ -863,7 +779,7 @@ export default function BacktestsPage() {
                           type="date"
                           value={endDate}
                           onChange={(e) => setEndDate(e.target.value)}
-                          style={inputStyle}
+                          className={surface.input}
                         />,
                         isZh ? "样本终点" : "Sample End"
                       )}
@@ -871,16 +787,16 @@ export default function BacktestsPage() {
                   </div>
                 </section>
 
-                <section style={formGroupStyle}>
+                <section className={surface.formGroup}>
                   <div>
-                    <div style={formGroupTitleStyle}>{isZh ? "资金与对标" : "Capital & Benchmark"}</div>
-                    <div style={formGroupTextStyle}>
+                    <div className={surface.formGroupTitle}>{isZh ? "资金与对标" : "Capital & Benchmark"}</div>
+                    <div className={surface.surface6}>
                       {isZh
                         ? "这组参数决定你的账户规模，以及回测结果拿谁做参考"
                         : "These parameters define account size and what benchmark the results are compared against."}
                     </div>
                   </div>
-                  <div style={responsiveTwoColGridStyle}>
+                  <div className={surface.responsiveTwoColGrid}>
                     {fieldBlock(
                       isZh ? "初始资金" : "Initial Cash",
                       isZh
@@ -892,7 +808,7 @@ export default function BacktestsPage() {
                         step="1"
                         value={initialCash}
                         onChange={(e) => setInitialCash(Number(e.target.value))}
-                        style={inputStyle}
+                        className={surface.input}
                         placeholder={isZh ? "初始资金" : "Initial cash"}
                       />,
                       isZh ? "账户本金" : "Account Capital"
@@ -909,7 +825,7 @@ export default function BacktestsPage() {
                       <input
                         value={benchmarkSymbol}
                         onChange={(e) => setBenchmarkSymbol(e.target.value.toUpperCase())}
-                        style={inputStyle}
+                        className={surface.input}
                         placeholder={selectedBasketIsAShare ? A_SHARE_DEFAULT_BENCHMARK : "SPY"}
                       />,
                       isZh ? "表现参照物" : "Reference"
@@ -917,16 +833,16 @@ export default function BacktestsPage() {
                   </div>
                 </section>
 
-                <section style={formGroupStyle}>
+                <section className={surface.formGroup}>
                   <div>
-                    <div style={formGroupTitleStyle}>{isZh ? "交易成本假设" : "Trading Cost Assumptions"}</div>
-                    <div style={formGroupTextStyle}>
+                    <div className={surface.formGroupTitle}>{isZh ? "交易成本假设" : "Trading Cost Assumptions"}</div>
+                    <div className={surface.surface6}>
                       {isZh
                         ? "这组参数不会改变信号逻辑，但会直接影响成交结果和最终净值。设得越保守，结果通常越接近真实交易"
                         : "These settings do not change signal logic, but they directly affect fills and final equity. More conservative values usually get you closer to live trading."}
                     </div>
                   </div>
-                  <div style={responsiveThreeColGridStyle}>
+                  <div className={surface.responsiveTwoColGrid}>
                     {fieldBlock(
                       isZh ? "手续费 bps" : "Commission Bps",
                       isZh
@@ -938,7 +854,7 @@ export default function BacktestsPage() {
                         step="0.1"
                         value={commissionBps}
                         onChange={(e) => setCommissionBps(Number(e.target.value))}
-                        style={inputStyle}
+                        className={surface.input}
                         placeholder="commission bps"
                       />,
                       isZh ? "比例手续费" : "Proportional Fee"
@@ -954,7 +870,7 @@ export default function BacktestsPage() {
                         step="0.1"
                         value={commissionMin}
                         onChange={(e) => setCommissionMin(Number(e.target.value))}
-                        style={inputStyle}
+                        className={surface.input}
                         placeholder="commission min"
                       />,
                       isZh ? "单笔最低收费" : "Per-Trade Minimum"
@@ -970,7 +886,7 @@ export default function BacktestsPage() {
                         step="0.1"
                         value={slippageBps}
                         onChange={(e) => setSlippageBps(Number(e.target.value))}
-                        style={inputStyle}
+                        className={surface.input}
                         placeholder="slippage bps"
                       />,
                       isZh ? "成交摩擦" : "Execution Friction"
@@ -978,10 +894,10 @@ export default function BacktestsPage() {
                   </div>
                 </section>
 
-                <section style={formGroupStyle}>
+                <section className={surface.formGroup}>
                   <div>
-                    <div style={formGroupTitleStyle}>{isZh ? "结果明细" : "Result Detail"}</div>
-                    <div style={formGroupTextStyle}>
+                    <div className={surface.formGroupTitle}>{isZh ? "结果明细" : "Result Detail"}</div>
+                    <div className={surface.surface6}>
                       {isZh
                         ? "完整审计仍是默认值；初筛时可以只保存摘要，之后再对候选策略运行完整审计。"
                         : "Full audit remains the default. Use summary for screening, then rerun selected candidates with full detail."}
@@ -1008,16 +924,7 @@ export default function BacktestsPage() {
                 </section>
 
                 <div
-                  style={{
-                    padding: 14,
-                    borderRadius: 16,
-                    background: "rgba(120, 53, 15, 0.18)",
-                    border: "1px solid rgba(249, 115, 22, 0.14)",
-                    color: "#fed7aa",
-                    lineHeight: 1.6,
-                    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                    fontSize: 13,
-                  }}
+                  className={surface.surface18}
                 >
                   {isZh
                     ? "当前回测引擎按“当日收盘生成信号，下一有效交易日开盘成交”的规则执行，所以这组参数更适合先验证策略方向和结果落库，而不是做超精细撮合"
@@ -1026,16 +933,9 @@ export default function BacktestsPage() {
 
                 {selectedStrategy ? (
                   <div
-                    style={{
-                      padding: 14,
-                      borderRadius: 16,
-                      background: "rgba(15, 23, 42, 0.76)",
-                      color: "rgba(148, 163, 184, 0.88)",
-                      lineHeight: 1.6,
-                      fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                    }}
+                    className={surface.surface19}
                   >
-                    <div style={{ marginBottom: 6, fontWeight: 700, color: "#f8fafc" }}>
+                    <div className={surface.surface20}>
                       {selectedStrategy.name}
                     </div>
                     <div>{getStrategyDescription(selectedStrategy)}</div>
@@ -1044,63 +944,39 @@ export default function BacktestsPage() {
 
                 {selectedBasket ? (
                   <div
-                    style={{
-                      padding: 14,
-                      borderRadius: 16,
-                      background: "rgba(30, 64, 175, 0.18)",
-                      color: "#bfdbfe",
-                      lineHeight: 1.6,
-                      fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                    }}
+                    className={surface.surface21}
                   >
-                    <div style={{ marginBottom: 6, fontWeight: 700, color: "#f8fafc" }}>
+                    <div className={surface.surface20}>
                       {isZh ? "已绑定股票组合" : "Selected basket"}: {selectedBasket.name}
                     </div>
-                    <div style={{ marginBottom: 6 }}>
+                    <div className={surface.surface22}>
                       {selectedBasket.description?.trim() ||
                         (isZh
                           ? "这次回测将使用该股票范围"
                           : "This backtest will use this stock scope.")}
                     </div>
-                    <div style={{ color: "#1d4ed8", fontSize: 13 }}>
+                    <div className={surface.surface23}>
                       {selectedBasket.symbol_count} 只股票: {selectedBasket.symbols.slice(0, 8).join(", ")}
                       {selectedBasket.symbol_count > 8 ? ` +${selectedBasket.symbol_count - 8}` : ""}
                     </div>
                   </div>
                 ) : null}
 
-                <button
+                <Button variant="primary"
 
-                  className={motion.control}
+                  className={[motion.control, surface.surface24].filter(Boolean).join(" ")}
                   type="submit"
                   disabled={submitting}
-                  style={{
-                    padding: "12px 16px",
-                    borderRadius: 14,
-                    border: "none",
-                    background: "#0f766e",
-                    color: "#fff",
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                  }}
+
                 >
                       {submitting ? (isZh ? "提交中..." : "Submitting...") : isZh ? "开始回测" : "Start Backtest"}
-                </button>
+                </Button>
               </form>
 
-              {submitError ? <p style={{ color: "#fda4af", marginTop: 12 }}>{submitError}</p> : null}
+              {submitError ? <p className={surface.surface25}>{submitError}</p> : null}
               {submitSuccessRun ? (
                 <div
-                  style={{
-                    marginTop: 12,
-                    padding: 14,
-                    borderRadius: 14,
-                    background: "rgba(20, 83, 45, 0.22)",
-                    color: "#bbf7d0",
-                    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                    lineHeight: 1.6,
-                  }}
+                  className={surface.surface26}
                 >
                   <div>
                     {isZh ? "回测任务已提交到后台，当前状态是 " : "The backtest has been submitted. Current status: "}
@@ -1111,11 +987,7 @@ export default function BacktestsPage() {
                   </div>
                   <Link
                     href={`/backtests/${encodeURIComponent(submitSuccessRun.id)}`}
-                    style={{
-                      color: "#5eead4",
-                      textDecoration: "none",
-                      fontWeight: 700,
-                    }}
+                    className={surface.surface27}
                   >
                     {isZh ? "查看本次回测结果" : "View This Backtest"}
                   </Link>
@@ -1124,36 +996,17 @@ export default function BacktestsPage() {
           </WorkspaceDialog>
 
           <section
-              style={{
-                padding: 22,
-                borderRadius: 24,
-                border: "1px solid rgba(148, 163, 184, 0.18)",
-                background: "linear-gradient(180deg, rgba(8,15,24,0.92), rgba(15,23,42,0.88))",
-                color: "#e2e8f0",
-                boxShadow: "0 18px 44px rgba(2, 6, 23, 0.22)",
-              }}
+              className={surface.surface28}
             >
               <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  marginBottom: 14,
-                }}
+                className={surface.surface29}
               >
                 <div>
-                  <h2 style={{ margin: "0 0 8px", fontSize: 24 }}>
+                  <h2 className={surface.surface30}>
                     {isZh ? "最近回测" : "Recent Backtests"}
                   </h2>
                   <p
-                    style={{
-                      margin: 0,
-                      color: "rgba(148, 163, 184, 0.88)",
-                      lineHeight: 1.6,
-                      fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                    }}
+                    className={surface.surface31}
                   >
                     {isZh
                       ? "先用 run 列表确认回测是否真的落库完成，后面再补详细图表和单次 run 详情"
@@ -1161,7 +1014,7 @@ export default function BacktestsPage() {
                   </p>
                 </div>
                 {runs.length > 0 ? (
-                  <div style={paginationSummaryStyle}>
+                  <div className={surface.paginationSummary}>
                     <strong>
                       {hasRunFilters
                         ? (isZh ? `筛选出 ${filteredRuns.length} / ${runs.length} 条` : `${filteredRuns.length} of ${runs.length} runs`)
@@ -1173,9 +1026,9 @@ export default function BacktestsPage() {
               </div>
 
               {runs.length > 0 ? (
-                <div role="search" aria-label={isZh ? "筛选最近回测" : "Filter recent backtests"} style={runFilterBarStyle}>
-                  <label style={runFilterFieldStyle}>
-                    <span style={runFilterLabelStyle}>{isZh ? "搜索" : "Search"}</span>
+                <div role="search" aria-label={isZh ? "筛选最近回测" : "Filter recent backtests"} className={surface.runFilterBar}>
+                  <label className={surface.runFilterField}>
+                    <span className={surface.runFilterLabel}>{isZh ? "搜索" : "Search"}</span>
                     <input
                       type="search"
                       value={runSearch}
@@ -1184,11 +1037,11 @@ export default function BacktestsPage() {
                         setRunPageIndex(0);
                       }}
                       placeholder={isZh ? "策略名或股票组合" : "Strategy or basket"}
-                      style={runFilterControlStyle}
+                      className={surface.runFilterControl}
                     />
                   </label>
-                  <label style={runFilterFieldStyle}>
-                    <span style={runFilterLabelStyle}>{isZh ? "策略大类" : "Strategy category"}</span>
+                  <label className={surface.runFilterField}>
+                    <span className={surface.runFilterLabel}>{isZh ? "策略大类" : "Strategy category"}</span>
                     <SelectControl
                       value={runTypeFilter}
                       onValueChange={(value) => {
@@ -1207,8 +1060,8 @@ export default function BacktestsPage() {
                       ]}
                     />
                   </label>
-                  <label style={runFilterFieldStyle}>
-                    <span style={runFilterLabelStyle}>{isZh ? "运行状态" : "Run status"}</span>
+                  <label className={surface.runFilterField}>
+                    <span className={surface.runFilterLabel}>{isZh ? "运行状态" : "Run status"}</span>
                     <SelectControl
                       value={runStatusFilter}
                       onValueChange={(value) => {
@@ -1221,14 +1074,14 @@ export default function BacktestsPage() {
                       ]}
                     />
                   </label>
-                  <label style={runFilterFieldStyle}>
-                    <span style={runFilterLabelStyle}>{isZh ? "市场" : "Market"}</span>
+                  <label className={surface.runFilterField}>
+                    <span className={surface.runFilterLabel}>{isZh ? "市场" : "Market"}</span>
                     <SelectControl value={runMarketFilter} onValueChange={(value) => { setRunMarketFilter(value); setRunPageIndex(0); }} options={[
                       { value: "all", label: isZh ? "全部市场" : "All markets" }, { value: "CN", label: isZh ? "A 股" : "A-shares" }, { value: "US", label: isZh ? "美股" : "US stocks" },
                     ]} />
                   </label>
-                  <button
-                    className={motion.control}
+                  <Button variant="secondary"
+                    className={[motion.control, surface.inline2].join(" ")}
                     type="button"
                     disabled={!hasRunFilters}
                     onClick={() => {
@@ -1238,264 +1091,47 @@ export default function BacktestsPage() {
                       setRunMarketFilter("all");
                       setRunPageIndex(0);
                     }}
-                    style={{ ...runFilterResetStyle, opacity: hasRunFilters ? 1 : 0.5 }}
+                    style={{ opacity: hasRunFilters ? 1 : 0.5 }}
                   >
                     {isZh ? "重置筛选" : "Reset filters"}
-                  </button>
+                  </Button>
                 </div>
               ) : null}
 
               {runs.length === 0 ? (
                 <div
-                  style={{
-                    padding: 18,
-                    borderRadius: 18,
-                    background: "rgba(15, 23, 42, 0.76)",
-                    color: "rgba(148, 163, 184, 0.88)",
-                    fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                  }}
+                  className={surface.surface32}
                 >
                   {isZh
                     ? "还没有回测记录。先从一个 active 的策略开始"
                     : "No backtests yet. Start with one active strategy."}
                 </div>
               ) : filteredRuns.length === 0 ? (
-                <div style={{ ...emptyRunFilterStateStyle }}>
-                  <strong style={{ color: "#f8fafc" }}>{isZh ? "没有匹配的回测" : "No matching backtests"}</strong>
+                <div className={surface.surface33}>
+                  <strong className={surface.surface34}>{isZh ? "没有匹配的回测" : "No matching backtests"}</strong>
                   <span>{isZh ? "调整关键词或筛选条件后再试。" : "Try changing the search or filter criteria."}</span>
                 </div>
               ) : (
-                <div style={{ display: "grid", gap: 14 }}>
-                  {pagedRuns.map((run) => {
-                    const totalReturn = getMetric(run.summary_metrics, "total_return");
-                    const maxDrawdown = getMetric(run.summary_metrics, "max_drawdown");
-                    const strategyType: StrategyType | undefined = strategyTypesById.get(run.strategy_id);
-                    if (!strategyType) throw new Error(`Missing strategy type for backtest run: ${run.id}`);
-                    const categoryPresentation = getStrategyCategoryPresentation(
-                      strategyType,
-                      locale
-                    );
-                    return (
-                      <div key={run.id} style={{ position: "relative" }}>
-                      <Link
-                        href={`/backtests/${encodeURIComponent(run.id)}`}
-                        className={motion.card}
-                        style={{
-                          ...{ "--workspace-card-accent": categoryPresentation.accentRgb },
-                          display: "block",
-                          textDecoration: "none",
-                          color: "inherit",
-                        }}
-                      >
-                        <article
-                          style={{
-                            padding: 18,
-                            borderRadius: 18,
-                            border: `1px solid rgba(${categoryPresentation.accentRgb}, 0.42)`,
-                            background:
-                              `radial-gradient(circle at top right, rgba(${categoryPresentation.accentRgb}, 0.16), transparent 28%), linear-gradient(140deg, rgba(8,15,24,0.96), rgba(15,23,42,0.9))`,
-                            color: "#e2e8f0",
-                            position: "relative",
-                            overflow: "hidden",
-                          }}
-                        >
-                          <div
-                            aria-hidden="true"
-                            style={{
-                              position: "absolute",
-                              inset: "0 0 auto",
-                              height: 4,
-                              background: categoryPresentation.accent,
-                            }}
-                          />
-                          <div
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              gap: 12,
-                              alignItems: "flex-start",
-                              flexWrap: "wrap",
-                              marginBottom: 10,
-                            }}
-                          >
-                            <div>
-                              <h3 style={{ margin: "0 0 6px", fontSize: 19 }}>
-                                {run.strategy_name || run.strategy_id}
-                              </h3>
-                              <div
-                                style={{
-                                  display: "flex",
-                                  gap: 8,
-                                  flexWrap: "wrap",
-                                  fontFamily:
-                                    "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                                }}
-                              >
-                              <span
-                                style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: 7,
-                                  padding: "4px 9px",
-                                  borderRadius: 999,
-                                  background: `rgba(${categoryPresentation.accentRgb}, 0.15)`,
-                                  color: categoryPresentation.accent,
-                                  fontSize: 12,
-                                  fontWeight: 800,
-                                }}
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  style={{
-                                    width: 7,
-                                    height: 7,
-                                    borderRadius: 999,
-                                    background: categoryPresentation.accent,
-                                  }}
-                                />
-                                {categoryPresentation.label}
-                              </span>
-                              <Badge tone="info">{run.mode}</Badge>
-                              {run.basket_name ? <Badge>{run.basket_name}</Badge> : null}
-                              <Badge
-                                  tone={
-                                    run.status === "completed"
-                                      ? "success"
-                                      : run.status === "failed"
-                                        ? "warning"
-                                        : "neutral"
-                                  }
-                                >
-                                  {run.status}
-                                </Badge>
-                                <Badge>v{run.strategy_version}</Badge>
-                              </div>
-                            </div>
-                            <div
-                              style={{
-                                fontFamily:
-                                  "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                                color: "rgba(148, 163, 184, 0.88)",
-                                fontSize: 13,
-                              }}
-                            >
-                              {formatDateTime(run.finished_at || run.requested_at, locale)}
-                            </div>
-                          </div>
-
-                          {(run.status === "queued" || run.status === "running") && run.progress ? (
-                            <div style={{ marginBottom: 14 }}>
-                              <BacktestProgressBar progress={run.progress} isZh={isZh} />
-                            </div>
-                          ) : null}
-
-                          <div
-                            style={{
-                              display: "grid",
-                              gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
-                              gap: 12,
-                              marginBottom: 10,
-                              fontFamily:
-                                "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                            }}
-                          >
-                            <div>
-                              <div style={{ color: "#64748b", fontSize: 12, fontWeight: 700 }}>
-                                {isZh ? "窗口" : "Window"}
-                              </div>
-                              <div>
-                                {run.window_start} {"->"} {run.window_end}
-                              </div>
-                            </div>
-                            <div>
-                              <div style={{ color: "#64748b", fontSize: 12, fontWeight: 700 }}>
-                                {isZh ? "总收益" : "Total Return"}
-                              </div>
-                              <div>{formatPercent(totalReturn, 2)}</div>
-                            </div>
-                            <div>
-                              <div style={{ color: "#64748b", fontSize: 12, fontWeight: 700 }}>
-                                {isZh ? "最大回撤" : "Max Drawdown"}
-                              </div>
-                              <div>{formatPercent(maxDrawdown, 2)}</div>
-                            </div>
-                            <div>
-                              <div style={{ color: "#64748b", fontSize: 12, fontWeight: 700 }}>
-                                {isZh ? "期末权益" : "Final Equity"}
-                              </div>
-                              <div>
-                                {typeof run.final_equity === "number"
-                                  ? run.final_equity.toLocaleString(locale, {
-                                      maximumFractionDigits: 2,
-                                    })
-                                  : "-"}
-                              </div>
-                            </div>
-                            <div>
-                              <div style={{ color: "#64748b", fontSize: 12, fontWeight: 700 }}>
-                                {isZh ? "总耗时" : "Runtime"}
-                              </div>
-                              <div>{formatDurationMs(run.runtime_ms, locale)}</div>
-                            </div>
-                          </div>
-
-                          {run.error_message ? (
-                            <div
-                              style={{
-                                color: "#fda4af",
-                                fontFamily:
-                                  "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                              }}
-                            >
-                              {run.error_message}
-                            </div>
-                          ) : (
-                            <div
-                              style={{
-                                color: "#5eead4",
-                                fontWeight: 700,
-                                fontFamily:
-                                  "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                              }}
-                            >
-                              {isZh ? "查看详情" : "View Details"}
-                            </div>
-                          )}
-                        </article>
-                      </Link>
-                      {TERMINAL_RUN_STATUSES.has(run.status) ? (
-                        <button
-                          className={motion.control}
-                          type="button"
-                          aria-label={isZh ? `删除 ${run.strategy_name || "回测"}` : `Delete ${run.strategy_name || "backtest"}`}
-                          disabled={deletingRunId !== null}
-                          onClick={() => {
-                            setDeleteNotice(null);
-                            setPendingDeleteRun(run);
-                          }}
-                          style={{
-                            position: "absolute",
-                            right: 18,
-                            bottom: 16,
-                            zIndex: 2,
-                            padding: "7px 11px",
-                            borderRadius: 10,
-                            border: "1px solid rgba(251,113,133,.58)",
-                            background: "rgba(159,18,57,.22)",
-                            color: "#fecdd3",
-                            fontWeight: 800,
-                            cursor: deletingRunId !== null ? "wait" : "pointer",
-                            opacity: deletingRunId !== null ? 0.65 : 1,
-                          }}
-                        >
-                          {deletingRunId === run.id
-                            ? (isZh ? "删除中…" : "Deleting…")
-                            : (isZh ? "删除记录" : "Delete")}
-                        </button>
-                      ) : null}
-                      </div>
-                    );
-                  })}
+                <div className={surface.surface35}>
+                  <div className={terminal.tableScroll} tabIndex={0} role="region" aria-label={isZh ? "回测结果" : "Backtest results"}>
+                    <table className={terminal.table}><thead><tr>{(isZh ? ["策略 / 股票池", "窗口", "运行状态", "总收益", "最大回撤", "期末权益", "总耗时", "更新时间", "操作"] : ["Strategy / basket", "Window", "Run status", "Total return", "Max drawdown", "Final equity", "Runtime", "Updated", "Actions"]).map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+                    <tbody>{pagedRuns.map(run => {
+                      const strategyType = strategyTypesById.get(run.strategy_id);
+                      if (!strategyType) throw new Error(`Missing strategy type for backtest run: ${run.id}`);
+                      const category = getStrategyCategoryPresentation(strategyType, locale);
+                      return <tr key={run.id}>
+                        <td className={terminal.name}><Link href={`/backtests/${encodeURIComponent(run.id)}`} className={buttonClassName("ghost")}>{run.strategy_name || run.strategy_id}</Link><div className={terminal.category}><span className={terminal.dot} style={{ "--category-color": category.accent } as CSSProperties} />{category.label} · v{run.strategy_version}</div><div className={terminal.meta}>{run.basket_name} · {run.mode}</div></td>
+                        <td className={terminal.nowrap}>{run.window_start}<br />{run.window_end}</td>
+                        <td><Badge tone={run.status === "failed" ? "danger" : run.status === "running" || run.status === "queued" ? "info" : "neutral"}>{run.status}</Badge>{(run.status === "queued" || run.status === "running") && run.progress ? <BacktestProgressBar progress={run.progress} isZh={isZh} /> : null}{run.error_message && <p className={terminal.error}>{run.error_message}</p>}</td>
+                        <td className={terminal.number}>{formatPercent(getMetric(run.summary_metrics, "total_return"), 2)}</td>
+                        <td className={terminal.number}>{formatPercent(getMetric(run.summary_metrics, "max_drawdown"), 2)}</td>
+                        <td className={terminal.number}>{typeof run.final_equity === "number" ? run.final_equity.toLocaleString(locale, { maximumFractionDigits: 2 }) : "-"}</td>
+                        <td className={terminal.nowrap}>{formatDurationMs(run.runtime_ms, locale)}</td>
+                        <td className={terminal.nowrap}>{formatDateTime(run.finished_at || run.requested_at, locale)}</td>
+                        <td>{TERMINAL_RUN_STATUSES.has(run.status) && <Button variant="danger" aria-label={isZh ? `删除 ${run.strategy_name || "回测"}` : `Delete ${run.strategy_name || "backtest"}`} disabled={deletingRunId !== null} onClick={() => { setDeleteNotice(null); setPendingDeleteRun(run); }}>{deletingRunId === run.id ? (isZh ? "删除中…" : "Deleting…") : (isZh ? "删除记录" : "Delete")}</Button>}</td>
+                      </tr>;
+                    })}</tbody></table>
+                  </div>
                   <nav aria-label={isZh ? "回测结果分页" : "Backtest results pagination"} className={styles.paginationBar}>
                     <label className={styles.paginationSize}>
                       <span>{isZh ? "每页" : "Per page"}</span>
@@ -1511,24 +1147,24 @@ export default function BacktestsPage() {
                       />
                     </label>
                     <div className={styles.paginationControls}>
-                      <button
+                      <Button variant="secondary"
                         type="button"
                         disabled={runPageIndex === 0}
                         onClick={() => setRunPageIndex((current) => Math.max(0, current - 1))}
-                        style={paginationButtonStyle}
-                        className={`${motion.control} ${styles.paginationButton}`}
+
+                        className={[`${motion.control} ${styles.paginationButton}`, surface.paginationButton].filter(Boolean).join(" ")}
                       >
                         {isZh ? "上一页" : "Previous"}
-                      </button>
-                      <button
+                      </Button>
+                      <Button variant="secondary"
                         type="button"
                         disabled={runPageIndex >= runPageCount - 1}
                         onClick={() => setRunPageIndex((current) => Math.min(runPageCount - 1, current + 1))}
-                        style={paginationButtonStyle}
-                        className={`${motion.control} ${styles.paginationButton}`}
+
+                        className={[`${motion.control} ${styles.paginationButton}`, surface.paginationButton].filter(Boolean).join(" ")}
                       >
                         {isZh ? "下一页" : "Next"}
-                      </button>
+                      </Button>
                     </div>
                     <span className={styles.paginationPage}>
                       {isZh ? `第 ${runPageIndex + 1} / ${runPageCount} 页` : `Page ${runPageIndex + 1} of ${runPageCount}`}
@@ -1542,126 +1178,3 @@ export default function BacktestsPage() {
     </AppShell>
   );
 }
-
-const inputStyle: CSSProperties = {
-  width: "100%",
-  boxSizing: "border-box",
-  padding: 12,
-  borderRadius: 14,
-  border: "1px solid rgba(71, 85, 105, 0.34)",
-  background: "rgba(8, 15, 24, 0.82)",
-  fontSize: 14,
-  color: "#e2e8f0",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const formGroupStyle: CSSProperties = {
-  display: "grid",
-  gap: 12,
-};
-
-const formGroupTitleStyle: CSSProperties = {
-  marginBottom: 4,
-  color: "#f8fafc",
-  fontSize: 16,
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const formGroupTextStyle: CSSProperties = {
-  color: "rgba(148, 163, 184, 0.88)",
-  lineHeight: 1.6,
-  fontSize: 13,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const responsiveTwoColGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-  gap: 12,
-  alignItems: "stretch",
-};
-
-const responsiveThreeColGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-  gap: 12,
-  alignItems: "stretch",
-};
-
-const paginationSummaryStyle: CSSProperties = {
-  display: "grid",
-  gap: 4,
-  justifyItems: "end",
-  color: "#dbeafe",
-  fontSize: 13,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const runFilterBarStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(190px, 100%), 1fr))",
-  gap: 12,
-  alignItems: "end",
-  marginBottom: 16,
-  padding: 14,
-  borderRadius: 18,
-  border: "1px solid rgba(71, 85, 105, 0.28)",
-  background: "rgba(15, 23, 42, 0.62)",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const runFilterFieldStyle: CSSProperties = {
-  display: "grid",
-  gap: 6,
-  minWidth: 0,
-};
-
-const runFilterLabelStyle: CSSProperties = {
-  color: "#94a3b8",
-  fontSize: 12,
-  fontWeight: 700,
-};
-
-const runFilterControlStyle: CSSProperties = {
-  width: "100%",
-  minWidth: 0,
-  boxSizing: "border-box",
-  padding: "10px 12px",
-  borderRadius: 12,
-  border: "1px solid rgba(71, 85, 105, 0.48)",
-  background: "#0f172a",
-  color: "#e2e8f0",
-  fontSize: 14,
-};
-
-const runFilterResetStyle: CSSProperties = {
-  minHeight: 41,
-  padding: "10px 14px",
-  borderRadius: 12,
-  border: "1px solid rgba(71, 85, 105, 0.48)",
-  background: "rgba(30, 41, 59, 0.88)",
-  color: "#dbeafe",
-  fontWeight: 700,
-  cursor: "pointer",
-};
-
-const emptyRunFilterStateStyle: CSSProperties = {
-  display: "grid",
-  gap: 6,
-  padding: 20,
-  borderRadius: 18,
-  background: "rgba(15, 23, 42, 0.76)",
-  color: "rgba(148, 163, 184, 0.88)",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const paginationButtonStyle: CSSProperties = {
-  padding: "9px 12px",
-  borderRadius: 10,
-  border: "1px solid rgba(71, 85, 105, 0.48)",
-  background: "rgba(15, 23, 42, 0.92)",
-  color: "#dbeafe",
-  fontWeight: 700,
-  cursor: "pointer",
-};

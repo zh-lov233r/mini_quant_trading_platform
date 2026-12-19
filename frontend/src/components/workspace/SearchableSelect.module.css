@@ -1,7 +1,7 @@
 .trigger { composes: control from "../../styles/Motion.module.css"; }
 .clear { composes: control from "../../styles/Motion.module.css"; }
 .content { composes: popover from "../../styles/Motion.module.css"; }
-.trigger {
+.trigger.trigger {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -9,32 +9,32 @@
   width: 100%;
   min-width: 0;
   min-height: var(--workspace-control-height);
-  padding: 8px 11px 8px 12px;
-  border: 1px solid rgba(71, 85, 105, 0.54);
-  border-radius: 12px;
+  padding: 8px 12px 8px 12px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-control);
   outline: none;
-  background: linear-gradient(180deg, rgba(15, 29, 45, 0.98), rgba(8, 18, 30, 0.98));
-  color: #e2e8f0;
-  box-shadow: inset 0 1px 0 rgba(148, 163, 184, 0.05);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: none;
   cursor: pointer;
   text-align: left;
   transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease, scale var(--motion-fast) ease;
 }
 
 .trigger:hover:not(:disabled) {
-  border-color: rgba(45, 212, 191, 0.62);
-  background: linear-gradient(180deg, rgba(18, 37, 55, 0.98), rgba(9, 23, 36, 0.98));
+  border-color: var(--control-line);
+  background: var(--panel);
 }
 
 .trigger:focus-visible,
 .trigger[data-state="open"] {
-  border-color: #2dd4bf;
-  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.16), inset 0 1px 0 rgba(148, 163, 184, 0.06);
+  border-color: var(--control-line);
+  box-shadow: none;
 }
 
 .trigger[aria-invalid="true"] {
-  border-color: rgba(251, 113, 133, 0.84);
-  box-shadow: 0 0 0 3px rgba(251, 113, 133, 0.12);
+  border-color: var(--control-line);
+  box-shadow: none;
 }
 
 .trigger:disabled {
@@ -45,38 +45,41 @@
 .selected {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
+  flex: 1;
 }
 
 .selectedCopy,
 .optionCopy {
   display: grid;
-  gap: 2px;
+  flex: 1;
+  gap: 4px;
   min-width: 0;
 }
 
 .selectedLabel,
 .selectedDescription,
 .optionLabel,
-.optionDescription {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.optionDescription,
+.placeholder {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 
 .selectedLabel,
 .optionLabel {
-  color: #e2e8f0;
-  font-size: 14px;
+  color: var(--ink);
+  font-size: var(--font-body);
   font-weight: 700;
 }
 
 .placeholder,
 .selectedDescription,
 .optionDescription {
-  color: #94a3b8;
-  font-size: 12px;
+  color: var(--muted);
+  font-size: var(--font-meta);
 }
 
 .dot {
@@ -84,7 +87,7 @@
   width: 8px;
   height: 8px;
   border-radius: 999px;
-  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.1);
+  box-shadow: none;
 }
 
 .chevron {
@@ -92,7 +95,7 @@
   width: 17px;
   height: 17px;
   fill: none;
-  stroke: #94a3b8;
+  stroke: var(--muted);
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -101,28 +104,28 @@
 
 .chevronOpen {
   transform: rotate(180deg);
-  stroke: #5eead4;
+  stroke: var(--accent);
 }
 
 .content {
-  z-index: 140;
+  z-index: var(--layer-popup);
   width: var(--radix-popover-trigger-width);
   min-width: min(280px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
   padding: 8px;
-  border: 1px solid rgba(71, 85, 105, 0.58);
-  border-radius: 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
   outline: none;
-  background: rgba(7, 17, 28, 0.99);
-  box-shadow: 0 22px 65px rgba(2, 6, 23, 0.72);
-  color: #e2e8f0;
+  background: var(--panel);
+  box-shadow: none;
+  color: var(--ink);
 }
 
 .searchRow {
   position: relative;
   display: flex;
   align-items: center;
-  margin-bottom: 7px;
+  margin-bottom: 8px;
 }
 
 .searchIcon {
@@ -131,7 +134,7 @@
   width: 16px;
   height: 16px;
   fill: none;
-  stroke: #64748b;
+  stroke: var(--muted);
   stroke-width: 1.6;
   pointer-events: none;
 }
@@ -140,18 +143,18 @@
   width: 100%;
   min-height: 38px;
   padding: 8px 34px 8px 34px;
-  border: 1px solid rgba(71, 85, 105, 0.48);
-  border-radius: 9px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-control);
   outline: none;
-  background: rgba(15, 23, 42, 0.86);
-  color: #e2e8f0;
+  background: var(--panel);
+  color: var(--ink);
   color-scheme: dark;
-  font-size: 13px;
+  font-size: var(--font-body);
 }
 
 .searchInput:focus-visible {
-  border-color: #2dd4bf;
-  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.13);
+  border-color: var(--control-line);
+  box-shadow: none;
 }
 
 .clear {
@@ -163,49 +166,64 @@
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-panel);
   background: transparent;
-  color: #94a3b8;
+  color: var(--muted);
   cursor: pointer;
-  font-size: 18px;
+  font-size: var(--font-section);
 }
 
 .clear:hover {
-  background: rgba(51, 65, 85, 0.5);
-  color: #e2e8f0;
+  background: var(--panel);
+  color: var(--ink);
 }
 
 .listbox {
   display: grid;
-  gap: 3px;
+  gap: 4px;
   max-height: min(320px, 50dvh);
   overflow: auto;
   overscroll-behavior: contain;
 }
 
-.option {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+.option.option {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-height: 44px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 9px;
+  padding: 8px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-panel);
   outline: none;
   background: transparent;
-  color: #e2e8f0;
+  color: var(--ink);
   cursor: pointer;
   text-align: left;
 }
 
-.option:hover,
-.option[data-active="true"] {
-  background: rgba(8, 145, 178, 0.18);
+.option.option:hover:not(:disabled),
+.option.option[data-active="true"] {
+  background: color-mix(in srgb, var(--option-accent, var(--accent)) 12%, var(--raised));
+  border-color: var(--option-accent, var(--accent));
 }
 
-.option[aria-selected="true"] {
-  background: rgba(45, 212, 191, 0.13);
+.option.option[aria-selected="true"] {
+  background: color-mix(in srgb, var(--option-accent, var(--accent)) 16%, var(--raised));
+  border-color: var(--option-accent, var(--accent));
+}
+
+.trigger.trigger[data-accent="true"],
+.trigger.trigger[data-accent="true"]:hover:not(:disabled) {
+  border-color: var(--option-accent);
+  background: color-mix(in srgb, var(--option-accent) 10%, var(--panel));
+}
+
+.trigger[data-accent="true"] .selectedLabel,
+.option[aria-selected="true"] .optionLabel {
+  color: var(--option-accent, var(--ink));
 }
 
 .option:disabled {
@@ -214,16 +232,17 @@
 }
 
 .check {
-  color: #5eead4;
-  font-size: 14px;
+  flex: 0 0 auto;
+  color: var(--option-accent, var(--accent));
+  font-size: var(--font-body);
   font-weight: 900;
 }
 
 .empty {
-  padding: 22px 12px;
-  color: #94a3b8;
+  padding: 24px 12px;
+  color: var(--muted);
   text-align: center;
-  font-size: 13px;
+  font-size: var(--font-body);
 }
 
 @media (max-width: 767px) {
@@ -233,3 +252,5 @@
     min-height: 44px;
   }
 }
+
+.content { background:var(--raised); box-shadow:var(--surface-shadow); } .trigger:focus-visible { outline:2px solid var(--option-accent, var(--accent)); outline-offset:3px; } .trigger.trigger[aria-invalid=true], .trigger.trigger[aria-invalid=true]:hover:not(:disabled) { border-color:var(--danger); }

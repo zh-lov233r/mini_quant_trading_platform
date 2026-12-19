@@ -1,0 +1,20 @@
+.bar { position:sticky; top:0; z-index:30; display:flex; flex:0 0 36px; height:36px; min-width:0; overflow-x:auto; overflow-y:hidden; scrollbar-width:thin; background:var(--canvas); border-bottom:1px solid var(--line); margin-bottom:12px; }
+.item { display:flex; flex:0 0 auto; max-width:280px; min-width:180px; border-right:1px solid var(--line); border-bottom:2px solid transparent; }
+.item[data-active=true] { background:var(--panel); border-bottom-color:var(--accent); }
+.item button { border:0; border-radius:0; background:transparent; color:var(--muted); padding:0 10px; min-width:0; min-height:32px; font:inherit; font-size:13px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.item button[role=tab] { display:flex; align-items:center; gap:8px; flex:1; text-align:left; }
+.tabTitle { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.item[data-active=true] button { color:var(--ink); }
+.item .close { flex:0 0 28px; padding:0; }
+.item button:hover { background:var(--raised); }
+@media(max-width:767px) { .item { min-width:160px; max-width:240px; } .bar { top:56px; height:46px; flex-basis:46px; }.item button { min-height:44px; }.item .close { flex-basis:44px; } }
+.barLayout { display:flex; min-width:0; align-items:center; gap:6px; }
+.barLayout .bar { flex:1; min-width:0; }
+.barLayout > button { flex-shrink:0; font-size:12px; }
+.pickerSearch { width:100%; padding:8px; color:var(--ink); background:var(--surface); border:1px solid var(--line); }
+.pickerRow { width:100%; display:block; text-align:left; padding:10px 4px; background:transparent; color:var(--ink); border:0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; cursor:pointer; }
+.pickerRow[aria-current] { color:var(--accent); }
+@media(max-width:767px) { .barLayout > button { max-width:110px; min-height:44px; white-space:normal; } }
+.barLayout { position:sticky; top:0; z-index:30; flex:0 0 auto; min-height:36px; margin-bottom:12px; background:var(--canvas); }
+.barLayout .bar { position:static; margin-bottom:0; }
+@media(max-width:767px) { .barLayout { top:56px; min-height:46px; } }

@@ -1,36 +1,13 @@
+.card { border-radius: var(--radius-panel); }.enter { animation: none; }.kpis { min-width: 0; }
 .control {
   transition: color var(--motion-fast) ease, background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, scale var(--motion-fast) ease;
 }
-.control:focus-visible { outline: 2px solid #67e8f9; outline-offset: 3px; }
-.control:active:not(:disabled):not([data-disabled]):not([aria-disabled="true"]) { scale: .98; }
+.control:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 @media (hover: hover) and (pointer: fine) {
-  .control:hover:not(:disabled):not([data-disabled]):not([aria-disabled="true"]) { box-shadow: 0 0 0 1px rgba(148,163,184,.24); }
-}
-
-.card {
-  border-radius: 18px;
-  box-shadow: 0 14px 36px rgba(2,6,23,.24);
-  transition: transform var(--motion-fast) var(--motion-ease), box-shadow var(--motion-fast) ease;
-}
-.card:focus-visible {
-  outline: 2px solid rgb(var(--workspace-card-accent, 94,234,212));
-  outline-offset: 3px;
-  transform: translateY(-2px);
-  box-shadow: 0 0 0 1px rgba(var(--workspace-card-accent, 94,234,212),.38), 0 16px 36px rgba(2,6,23,.32);
-}
-@media (hover: hover) and (pointer: fine) {
-  .card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 0 0 1px rgba(var(--workspace-card-accent, 94,234,212),.38), 0 16px 36px rgba(2,6,23,.32);
-  }
+  .control:hover:not(:disabled):not([data-disabled]):not([aria-disabled="true"]) { box-shadow: none; }
 }
 
 /* Opacity only: page ancestors must not change fixed/sticky or chart coordinates. */
-.enter { animation: fadeIn var(--motion-enter) var(--motion-ease); }
-.kpis > * { animation: fadeIn var(--motion-enter) var(--motion-ease) backwards; }
-.kpis > :nth-child(2) { animation-delay: 30ms; }
-.kpis > :nth-child(3) { animation-delay: 60ms; }
-.kpis > :nth-child(4) { animation-delay: 90ms; }
 
 .overlay[data-state="open"] { animation: fadeIn var(--motion-surface) ease; }
 .overlay[data-state="closed"] { animation: fadeOut var(--motion-fast) ease; }
@@ -79,8 +56,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .control,.card,.progress,.backToTop { transition: none; }
-  .control:active:not(:disabled):not([data-disabled]):not([aria-disabled="true"]) { scale: none; }
-  .card:hover,.card:focus-visible,.backToTop[data-visible="false"] { transform: none; }
-  .enter,.kpis > *,.skeleton > div,.notice,
-  .overlay[data-state],.dialog[data-state],.drawer[data-state],.popover[data-state] { animation: none; }
+  .notice { animation: none; }
 }

@@ -4,9 +4,21 @@ from email.message import EmailMessage
 import os
 import smtplib
 import ssl
-from sqlalchemy import select
-from src.models.tables import SignalReportDelivery
-from src.services.signal_report_rendering import render, report_link
+from sqlalchemy import select,func,true,union
+from src.models.tables import SignalReportDelivery,SignalScanPlan
+from src.services.signal_report_rendering import render, report_link, result_label, summary_lines, strategy_line
+
+
+def recipient_choices(db, q="", limit=20):
+    if db.get_bind().dialect.name == "sqlite":
+        values=func.json_each(SignalScanPlan.recipients).table_valued("value")
+    else:
+        values=func.jsonb_array_elements_text(SignalScanPlan.recipients).table_valued("value").render_derived()
+    addresses=union(select(values.c.value.label("email")).select_from(SignalScanPlan).join(values,true()),
+                    select(SignalReportDelivery.recipient.label("email"))).subquery()
+    query=select(addresses.c.email)
+    if q.strip():query=query.where(func.lower(addresses.c.email).contains(q.strip().lower(),autoescape=True))
+    return list(db.scalars(query.order_by(func.lower(addresses.c.email),addresses.c.email).limit(limit)))
 
 
 def validate_smtp(recipients):
@@ -32,9 +44,11 @@ def send_delivery(db,delivery,report):
     if report.expired_at or not report.document:raise ValueError("report_expired")
     message=EmailMessage()
     message["From"]=os.environ["SIGNAL_SMTP_FROM"];message["To"]=delivery.recipient
-    message["Subject"]=f"[{report.summary['status']}] {report.summary['name']} · {report.summary['session_date']}"
+    message["Subject"]=f"[{result_label(report.document)}] {report.summary['market']} · {report.summary['name']} · {report.summary['session_date']}"
     message["Message-ID"]=f"<signal-{delivery.id}@signal-center.local>"
-    message.set_content(report_link(report.document))
+    message.set_content("\n".join(summary_lines(report.document)+[
+        strategy_line(section,report.document["language"]=="zh-CN") for section in report.document["strategy_sections"]
+    ]+[report_link(report.document)]))
     message.add_alternative(render(report.document,"html",summary_only=True).decode(),subtype="html")
     client=None;data_started=False
     try:

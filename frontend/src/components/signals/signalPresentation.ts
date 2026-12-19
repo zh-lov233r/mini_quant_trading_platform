@@ -4,7 +4,9 @@ export function object(value: Json | undefined): Record<string,Json> { return va
 function numeric(v:Json|undefined):number|null { return typeof v === "number" && Number.isFinite(v) ? v : null; }
 export function signalLayers(snapshot:ChartSnapshot): {markers:ChartOverlayMarker[];zones:ChartZoneOverlay[]} {
   const o=snapshot.observation;const current=snapshot.bars.find(b=>b.trade_date===o.session_date);
-  const markers:ChartOverlayMarker[]=[{key:o.id,label:o.event_type,date:o.session_date,price:current?.close??null,tone:"#5eead4",description:String(o.evidence.reason||o.event_type)}];
+  const eventType=o.event_type.toLowerCase();
+  const tone=eventType==="buy"?"buy_signal":eventType==="sell"?"sell_signal":"mark";
+  const markers:ChartOverlayMarker[]=[{key:o.id,label:o.event_type,date:o.session_date,price:current?.close??null,tone,description:String(o.evidence.reason||o.event_type)}];
   const setup=object(o.evidence.setup);const anchors=object(setup.anchors);
   for(const [name,date] of Object.entries(anchors)) {
     if(typeof date!=="string")continue;
@@ -12,7 +14,7 @@ export function signalLayers(snapshot:ChartSnapshot): {markers:ChartOverlayMarke
     const explicit=numeric(anchors[name.replace(/_trade_date$/, "_price")]);
     const lowAnchor=["head","left_shoulder","right_shoulder","bottom","left_bottom_trade_date","right_bottom_trade_date"].includes(name);
     const price=explicit??(lowAnchor?bar?.low:null);
-    if(bar&&price!==null&&price!==undefined)markers.push({key:`${o.id}:${name}`,label:name,date,price,tone:"#94a3b8",description:`${name}: ${date}`,showText:false});
+    if(bar&&price!==null&&price!==undefined)markers.push({key:`${o.id}:${name}`,label:name,date,price,tone:"neckline",description:`${name}: ${date}`,showText:false});
   }
   const support=object(o.evidence.support_resistance);const rawZone=object(support.zone);const zones:ChartZoneOverlay[]=[];
   const entries:Record<string,Json>[]=[];

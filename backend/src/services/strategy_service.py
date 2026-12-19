@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.models.tables import Strategy
 from src.services.strategy_registry import (
-    extract_description,
+    build_strategy_catalog,
+    require_strategy_algorithm,
     get_trend_engine_supported_windows,
     json_signature,
     normalize_strategy_params,
@@ -73,211 +75,101 @@ def validate_strategy_params(
     return normalized
 
 
-def _matches_create_request(
-    strategy: Strategy,
-    *,
-    name: str,
-    strategy_type: str,
-    status: str,
-    normalized_params: dict[str, Any],
-) -> bool:
-    existing_normalized = normalize_strategy_params(
-        strategy.strategy_type,
-        strategy.params,
-        extract_description(strategy.params),
-    )
-    return (
-        strategy.name == name
-        and strategy.strategy_type == strategy_type
-        and strategy.status == status
-        and json_signature(existing_normalized) == json_signature(normalized_params)
-    )
+def _matches_create_request(strategy, *, name, strategy_type, status, normalized_params):
+    return (strategy.name == name and strategy.strategy_type == strategy_type
+            and strategy.status == status and json_signature(strategy.params) == json_signature(normalized_params))
+
+
+def _save(db, strategy, *, commit):
+    db.add(strategy)
+    try:
+        db.flush()
+        if commit:
+            db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise StrategyCreateConflictError("Strategy changed concurrently; reload and retry") from exc
+    return strategy
 
 
 def create_strategy_version(
-    db: Session,
-    *,
-    name: str,
-    strategy_type: str,
-    params: dict[str, Any],
-    description: str | None,
-    status: str,
-    idempotency_key: str | None,
+    db: Session, *, name: str, strategy_type: str, params: dict[str, Any],
+    description: str | None, status: str, idempotency_key: str | None, commit: bool = True,
 ) -> Strategy:
-    normalized = validate_strategy_params(
-        db,
-        strategy_type=strategy_type,
-        params=params,
-        description=description,
-    )
+    """Create a new family. Existing families require an explicit source UUID."""
+    normalized = validate_strategy_params(db, strategy_type=strategy_type, params=params, description=description)
     clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("strategy name cannot be empty")
     if idempotency_key:
-        existing = db.execute(
-            select(Strategy).where(Strategy.idempotency_key == idempotency_key)
-        ).scalars().first()
+        existing = db.execute(select(Strategy).where(Strategy.idempotency_key == idempotency_key)).scalars().first()
         if existing is not None:
-            if _matches_create_request(
-                existing,
-                name=clean_name,
-                strategy_type=strategy_type,
-                status=status,
-                normalized_params=normalized,
-            ):
+            if _matches_create_request(existing, name=clean_name, strategy_type=strategy_type,
+                                       status=status, normalized_params=normalized):
                 return existing
-            raise StrategyCreateConflictError(
-                "idempotency key was already used with a different strategy request"
-            )
-    latest_same_name = db.execute(
-        select(Strategy)
-        .where(Strategy.name == clean_name)
-        .order_by(Strategy.version.desc())
-    ).scalars().first()
-
-    if latest_same_name:
-        existing_normalized = normalize_strategy_params(
-            latest_same_name.strategy_type,
-            latest_same_name.params,
-            extract_description(latest_same_name.params),
-        )
-        if (
-            latest_same_name.strategy_type == strategy_type
-            and latest_same_name.status == status
-            and json_signature(existing_normalized) == json_signature(normalized)
-        ):
-            return latest_same_name
-        strategy_key = latest_same_name.strategy_key
-        latest_family = db.execute(
-            select(Strategy)
-            .where(Strategy.strategy_key == strategy_key)
-            .order_by(Strategy.version.desc())
-        ).scalars().first()
-        next_version = (latest_family.version if latest_family else latest_same_name.version) + 1
-    else:
-        strategy_key = clean_name
-        next_version = 1
-
-    strategy = Strategy(
-        strategy_key=strategy_key,
-        name=clean_name,
-        strategy_type=strategy_type,
-        params=normalized,
-        status=status,
-        version=next_version,
-        idempotency_key=idempotency_key,
-    )
-    db.add(strategy)
-    try:
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        if idempotency_key:
-            concurrent = db.execute(
-                select(Strategy).where(Strategy.idempotency_key == idempotency_key)
-            ).scalars().first()
-            if concurrent is not None:
-                if _matches_create_request(
-                    concurrent,
-                    name=clean_name,
-                    strategy_type=strategy_type,
-                    status=status,
-                    normalized_params=normalized,
-                ):
-                    return concurrent
-                raise StrategyCreateConflictError(
-                    "idempotency key was concurrently used with a different strategy request"
-                ) from exc
-        raise StrategyCreateConflictError("create strategy failed") from exc
-    db.refresh(strategy)
-    return strategy
+            raise StrategyCreateConflictError("idempotency key was already used with a different strategy request")
+    if db.scalar(select(Strategy.id).where(or_(Strategy.name == clean_name, Strategy.strategy_key == clean_name)).limit(1)):
+        raise StrategyNameConflictError("Strategy name already exists; create a version from its strategy ID")
+    revision = next(item['algorithm_revision'] for item in build_strategy_catalog() if item['strategy_type'] == strategy_type)
+    return _save(db, Strategy(strategy_key=clean_name, name=clean_name, strategy_type=strategy_type,
+        params=normalized, status=status, version=1, algorithm_revision=revision, is_current=True,
+        idempotency_key=idempotency_key), commit=commit)
 
 
 def create_independent_strategy(
-    db: Session,
-    *,
-    name: str,
-    strategy_type: str,
-    params: dict[str, Any],
-    description: str | None,
-    idempotency_key: str | None,
+    db: Session, *, name: str, strategy_type: str, params: dict[str, Any],
+    description: str | None, idempotency_key: str | None, commit: bool = True,
 ) -> Strategy:
-    normalized = validate_strategy_params(
-        db,
-        strategy_type=strategy_type,
-        params=params,
-        description=description,
-    )
-    clean_name = name.strip()
+    return create_strategy_version(db, name=name, strategy_type=strategy_type, params=params,
+        description=description, status='draft', idempotency_key=idempotency_key, commit=commit)
 
-    if idempotency_key:
-        existing = db.execute(
-            select(Strategy).where(Strategy.idempotency_key == idempotency_key)
-        ).scalars().first()
-        if existing is not None:
-            if (
-                existing.strategy_key == clean_name
-                and existing.version == 1
-                and _matches_create_request(
-                    existing,
-                    name=clean_name,
-                    strategy_type=strategy_type,
-                    status="draft",
-                    normalized_params=normalized,
-                )
-            ):
-                return existing
-            raise StrategyCreateConflictError(
-                "idempotency key was already used with a different strategy request"
-            )
 
-    conflicting = db.execute(
-        select(Strategy)
-        .where(or_(Strategy.name == clean_name, Strategy.strategy_key == clean_name))
-        .limit(1)
-    ).scalars().first()
-    if conflicting is not None:
-        raise StrategyNameConflictError(
-            "strategy name must be unique when creating an independent strategy"
-        )
+def _lock_family(db, strategy):
+    # Lock the stable first version so derivation and current selection serialize per family.
+    db.scalar(select(Strategy).where(Strategy.strategy_key == strategy.strategy_key)
+        .order_by(Strategy.version).limit(1).with_for_update())
 
-    strategy = Strategy(
-        strategy_key=clean_name,
-        name=clean_name,
-        strategy_type=strategy_type,
-        params=normalized,
-        status="draft",
-        version=1,
-        idempotency_key=idempotency_key,
-    )
-    db.add(strategy)
-    try:
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        if idempotency_key:
-            concurrent = db.execute(
-                select(Strategy).where(Strategy.idempotency_key == idempotency_key)
-            ).scalars().first()
-            if concurrent is not None and (
-                concurrent.strategy_key == clean_name
-                and concurrent.version == 1
-                and _matches_create_request(
-                    concurrent,
-                    name=clean_name,
-                    strategy_type=strategy_type,
-                    status="draft",
-                    normalized_params=normalized,
-                )
-            ):
-                return concurrent
-        conflicting = db.execute(
-            select(Strategy)
-            .where(or_(Strategy.name == clean_name, Strategy.strategy_key == clean_name))
-            .limit(1)
-        ).scalars().first()
-        if conflicting is not None:
-            raise StrategyNameConflictError(
-                "strategy name must be unique when creating an independent strategy"
-            ) from exc
-        raise StrategyCreateConflictError("create independent strategy failed") from exc
+
+def derive_strategy_version(
+    db: Session, source_id, *, params: dict[str, Any], description: str | None,
+    idempotency_key: str, commit: bool = True, verified_algorithm_revision: int | None = None,
+) -> Strategy:
+    source = db.get(Strategy, source_id)
+    if source is None:
+        raise ValueError('strategy not found')
+    _lock_family(db, source)
+    revision = source.algorithm_revision
+    if verified_algorithm_revision is None:
+        require_strategy_algorithm(source)
+    else:
+        # Only validated artifact integration supplies this; public parameter edits cannot.
+        installed = next(item['algorithm_revision'] for item in build_strategy_catalog()
+                         if item['strategy_type'] == source.strategy_type)
+        if verified_algorithm_revision != installed:
+            raise ValueError('verified algorithm revision is not installed')
+        revision = verified_algorithm_revision
+    normalized = validate_strategy_params(db, strategy_type=source.strategy_type, params=params, description=description)
+    existing = db.scalar(select(Strategy).where(Strategy.idempotency_key == idempotency_key))
+    if existing is not None:
+        if (existing.parent_strategy_id == source.id and existing.algorithm_revision == revision
+                and json_signature(existing.params) == json_signature(normalized)):
+            return existing
+        raise StrategyCreateConflictError('idempotency key was already used with a different strategy version')
+    version = db.scalar(select(func.max(Strategy.version)).where(Strategy.strategy_key == source.strategy_key)) + 1
+    return _save(db, Strategy(strategy_key=source.strategy_key, name=source.name,
+        strategy_type=source.strategy_type, params=normalized, status='draft', version=version,
+        parent_strategy_id=source.id, algorithm_revision=revision, is_current=False,
+        idempotency_key=idempotency_key), commit=commit)
+
+
+def set_current_strategy(db: Session, strategy_id, *, commit: bool = True) -> Strategy:
+    strategy = db.get(Strategy, strategy_id)
+    if strategy is None:
+        raise ValueError('strategy not found')
+    _lock_family(db, strategy)
+    db.execute(Strategy.__table__.update().where(Strategy.strategy_key == strategy.strategy_key)
+        .values(is_current=False))
+    db.flush()
     db.refresh(strategy)
-    return strategy
+    strategy.is_current = True
+    return _save(db, strategy, commit=commit)

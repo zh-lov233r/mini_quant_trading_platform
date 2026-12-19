@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -22,6 +23,9 @@ except ModuleNotFoundError:
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+from src.services.corporate_action_service import CorporateActionResolutionError, inspect_corporate_actions
 
 SPLITS_URL = "https://api.massive.com/stocks/v1/splits"
 DIVIDENDS_URL = "https://api.massive.com/v3/reference/dividends"
@@ -367,6 +371,15 @@ async def main() -> None:
                     f"ambiguous={stats.unresolved_ambiguous}",
                     flush=True,
                 )
+
+        # Synchronization retains sources; requested-scope gates guard calculations and readiness.
+        action_report = inspect_corporate_actions(conn)
+        if action_report["issues"]:
+            print(
+                "Corporate-action audit pending scope-specific validation: "
+                f"{CorporateActionResolutionError(action_report['issues'])}",
+                flush=True,
+            )
 
     print(
         f"Fetched={stats.fetched} upserted={stats.inserted_or_updated} "

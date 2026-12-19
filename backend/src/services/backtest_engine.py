@@ -32,7 +32,8 @@ from src.services.columnar_market_data_loader import (
     close_market_dataset,
 )
 from src.services.support_resistance_risk_service import load_support_risk_context
-from src.services.market_data_maintenance_service import acquire_market_data_read_lock
+from src.services.backtest_benchmark_service import benchmark_metrics, equity_statistics, load_benchmark_input
+from src.services.market_data_maintenance_service import acquire_market_data_read_lock, ValidationScope
 from src.services.native_result_repository import (
     NativePersistenceCancelledError,
     persist_native_result,
@@ -72,47 +73,16 @@ class BacktestCancelledError(RuntimeError):
     pass
 
 
-SPLIT_ACTION_RANGE_SQL = """
-SELECT
-    ca.instrument_id,
-    i.ticker_canonical AS symbol,
-    ca.ex_date,
-    ca.action_type,
-    ca.split_from,
-    ca.split_to,
-    price_coverage.bar_count,
-    price_coverage.adjusted_value_count
-FROM corporate_actions ca
-JOIN instruments i
-  ON i.id = ca.instrument_id
-JOIN LATERAL (
-    SELECT
-        COUNT(*) AS bar_count,
-        COUNT(bars.open_fa)
-            + COUNT(bars.high_fa)
-            + COUNT(bars.low_fa)
-            + COUNT(bars.close_fa) AS adjusted_value_count
-    FROM eod_bars bars
-    WHERE bars.instrument_id = ca.instrument_id
-      AND bars.dt_ny BETWEEN :start_date AND ca.ex_date
-) price_coverage ON TRUE
-WHERE ca.ex_date BETWEEN :start_date AND :end_date
-  AND ca.action_type IN ('split', 'reverse_split', 'stock_dividend')
-  AND ca.split_from IS NOT NULL
-  AND ca.split_to IS NOT NULL
-  AND i.is_active = TRUE
-  AND i.ticker_canonical IN :symbols
-ORDER BY ca.ex_date, i.ticker_canonical, ca.id;
+SPLIT_PRICE_COVERAGE_SQL = """
+SELECT event.instrument_id, event.ex_date, i.ticker_canonical AS symbol,
+       count(bars.instrument_id) AS bar_count,
+       count(bars.open_fa) + count(bars.high_fa) + count(bars.low_fa) + count(bars.close_fa) AS adjusted_value_count
+FROM jsonb_to_recordset(CAST(:events AS jsonb)) AS event(instrument_id bigint, ex_date date)
+JOIN instruments i ON i.id=event.instrument_id
+LEFT JOIN eod_bars bars ON bars.instrument_id=event.instrument_id AND bars.dt_ny BETWEEN :start_date AND event.ex_date
+GROUP BY event.instrument_id,event.ex_date,i.ticker_canonical
+ORDER BY event.ex_date,event.instrument_id
 """
-
-SPLIT_ACTION_RANGE_V2_SQL = SPLIT_ACTION_RANGE_SQL.replace(
-    "  AND i.is_active = TRUE\n  AND i.ticker_canonical IN :symbols",
-    "  AND ca.instrument_id IN :instrument_ids",
-).replace(
-    "ORDER BY ca.ex_date, i.ticker_canonical, ca.id;",
-    "ORDER BY ca.ex_date, ca.instrument_id, ca.id;",
-)
-
 
 @dataclass(slots=True)
 class BacktestResult:
@@ -255,23 +225,6 @@ def _research_metrics_from_simulation(
     ending_positions: dict[str, dict[str, Any]],
     initial_cash: float,
 ) -> dict[str, Any]:
-    returns = [
-        (current / previous) - 1.0
-        for previous, current in zip(equity_points, equity_points[1:])
-        if previous > 0
-    ]
-    sharpe = None
-    sortino = None
-    if len(returns) > 1:
-        deviation = statistics.pstdev(returns)
-        if deviation > 0:
-            sharpe = statistics.mean(returns) / deviation * math.sqrt(252)
-        downside = [value for value in returns if value < 0]
-        if len(downside) > 1:
-            downside_deviation = statistics.pstdev(downside)
-            if downside_deviation > 0:
-                sortino = statistics.mean(returns) / downside_deviation * math.sqrt(252)
-
     current_duration = 0
     max_duration = 0
     for drawdown in drawdown_points:
@@ -280,11 +233,6 @@ def _research_metrics_from_simulation(
             max_duration = max(max_duration, current_duration)
         else:
             current_duration = 0
-
-    annualized_return = None
-    if equity_points and initial_cash > 0:
-        periods = max(len(equity_points) - 1, 1)
-        annualized_return = (equity_points[-1] / initial_cash) ** (252 / periods) - 1
 
     total_notional = sum(notional_by_symbol.values())
     average_equity = statistics.mean(equity_points) if equity_points else None
@@ -302,9 +250,7 @@ def _research_metrics_from_simulation(
     }
     total_absolute_pnl = sum(abs(value) for value in pnl_by_symbol.values())
     return {
-        "annualized_return": annualized_return,
-        "sharpe": sharpe,
-        "sortino": sortino,
+        **equity_statistics(equity_points, initial_cash),
         "max_drawdown_duration_sessions": max_duration,
         "turnover": turnover,
         "symbol_activity_share": activity,
@@ -369,48 +315,41 @@ def _load_split_adjustments_by_date(
     instrument_ids: list[int] | None = None,
 ) -> dict[date, dict[Any, float]]:
     """Load quantity adjustments only for price series that are entirely unadjusted."""
-    normalized_symbols = _normalize_symbols(symbols)
-    if instrument_ids is not None:
-        normalized_instrument_ids = sorted({int(value) for value in instrument_ids})
-        if not normalized_instrument_ids:
+    from src.services.corporate_action_service import load_effective_actions, SPLIT_TYPES
+    if instrument_ids is None:
+        if not _normalize_symbols(symbols):
             return {}
-        stmt = text(SPLIT_ACTION_RANGE_V2_SQL).bindparams(bindparam("instrument_ids", expanding=True))
-        filter_params: dict[str, Any] = {"instrument_ids": normalized_instrument_ids}
+        from src.services.backtest_universe_service import resolve_backtest_universe
+        instrument_ids = resolve_backtest_universe(db, symbols, start_date=start_date, end_date=end_date).instrument_ids
+        by_symbol = True
     else:
-        if not normalized_symbols:
-            return {}
-        stmt = text(SPLIT_ACTION_RANGE_SQL).bindparams(bindparam("symbols", expanding=True))
-        filter_params = {"symbols": normalized_symbols}
-    rows = db.execute(
-        stmt,
-        {**filter_params, "start_date": start_date, "end_date": end_date},
-    ).mappings().all()
-
+        by_symbol = False
+    ids = sorted(set(instrument_ids))
+    if not ids:
+        return {}
+    actions = [item for item in load_effective_actions(db, ids, start_date, end_date)
+        if item['action_type'] in SPLIT_TYPES]
+    if not actions:
+        return {}
+    events = sorted({(item['instrument_id'], item['ex_date']) for item in actions})
+    rows = db.execute(text(SPLIT_PRICE_COVERAGE_SQL), {'start_date': start_date,
+        'events': json.dumps([{'instrument_id': identity, 'ex_date': day.isoformat()} for identity, day in events])}).mappings().all()
+    coverage = {(row['instrument_id'], row['ex_date']): row for row in rows}
     adjustments_by_date: dict[date, dict[Any, float]] = {}
-    for row in rows:
-        symbol = str(row["symbol"]).upper()
-        trade_date = row["ex_date"]
-        split_from = float(row["split_from"])
-        split_to = float(row["split_to"])
-        if split_from <= 0 or split_to <= 0:
+    for action in actions:
+        trade_date = action['ex_date']
+        row = coverage[(action['instrument_id'], trade_date)]
+        symbol = str(row['symbol']).upper()
+        bar_count = int(row['bar_count'])
+        adjusted_count = int(row['adjusted_value_count'])
+        if bar_count and adjusted_count == bar_count * 4:
             continue
-
-        bar_count = int(row.get("bar_count") or 0)
-        adjusted_value_count = int(row.get("adjusted_value_count") or 0)
-        if adjusted_value_count == bar_count * 4 and bar_count > 0:
-            continue
-        if adjusted_value_count:
-            raise ValueError(
-                f"mixed adjusted and unadjusted OHLC before {symbol} corporate action "
-                f"on {trade_date.isoformat()}"
-            )
-
-        quantity_factor = split_to / split_from
-        day_adjustments = adjustments_by_date.setdefault(trade_date, {})
-        position_key: Any = int(row["instrument_id"]) if instrument_ids is not None else symbol
-        day_adjustments[position_key] = (
-            float(day_adjustments.get(position_key, 1.0)) * quantity_factor
-        )
+        if adjusted_count:
+            raise ValueError(f"mixed adjusted and unadjusted OHLC before {symbol} corporate action on {trade_date.isoformat()}")
+        factor = float(action['split_to'] / action['split_from'])
+        position_key = symbol if by_symbol else action['instrument_id']
+        day = adjustments_by_date.setdefault(trade_date, {})
+        day[position_key] = day.get(position_key, 1.0) * factor
 
     return adjustments_by_date
 
@@ -525,6 +464,10 @@ def _load_prepared_dataset(
     supplied: dict[str, Any] | None,
     performance: dict[str, Any],
 ) -> tuple[MarketDatasetPipeline, dict[str, Any], dict[str, Any], Any | None]:
+    if supplied and supplied.get("artifact_dataset_path"):
+        from src.research.artifact_dataset import FrozenPipeline
+        pipeline = FrozenPipeline(supplied, start_date, end_date, performance)
+        return pipeline, dict(supplied["manifest"]), {}, None
     sql_read_ms = 0.0
     if supplied is None:
         manifest = build_prepared_dataset_manifest(
@@ -620,7 +563,7 @@ def _native_research_metrics(result: Any, initial_cash: float) -> dict[str, Any]
         )
     positions_json = list(equity["positions_json"])
     ending_positions = json.loads(positions_json[-1]) if positions_json else {}
-    return _research_metrics_from_simulation(
+    metrics = _research_metrics_from_simulation(
         equity_points=[float(value) for value in equity["equity"]],
         drawdown_points=[float(value) for value in equity["drawdown"]],
         notional_by_symbol=notional_by_symbol,
@@ -628,6 +571,9 @@ def _native_research_metrics(result: Any, initial_cash: float) -> dict[str, Any]
         ending_positions=ending_positions,
         initial_cash=initial_cash,
     )
+    metrics["delisting_last_close_sensitivity"] = None
+    metrics["metric_unavailable_reasons"]["delisting_last_close_sensitivity"] = "counterfactual_not_simulated"
+    return metrics
 
 
 def _native_universe_membership(result: Any, policy: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -702,9 +648,13 @@ def run_backtest(
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     prepared_dataset: dict[str, Any] | None = None,
+    required_validation_scope: ValidationScope = "full",
+    research_trial_id: UUID | None = None,
+    event_risk_context: dict[str, Any] | None = None,
 ) -> BacktestResult:
     started = perf_counter()
     performance: dict[str, Any] = {}
+    geometry = None
     configured_intra_run_threads = resolve_backtest_intra_run_threads()
     effective_intra_run_threads = resolve_effective_backtest_intra_run_threads(
         configured_intra_run_threads
@@ -813,7 +763,28 @@ def run_backtest(
     db.refresh(run)
 
     try:
-        acquire_market_data_read_lock(db, allow_draining=True)
+        acquire_market_data_read_lock(db, allow_draining=True, required_scope=required_validation_scope)
+        if research_trial_id is not None:
+            from src.models.tables import ExperimentTrial, ResearchExperiment
+            trial = db.get(ExperimentTrial, research_trial_id)
+            experiment = db.get(ResearchExperiment, trial.experiment_id) if trial else None
+            expected_events = (experiment.run_manifest or {}).get('eventRiskContext') if experiment else None
+            if expected_events != event_risk_context:
+                raise ValueError('event risk context differs from the approved trial')
+        if progress_callback:
+            progress_callback({"phase": "preparing", "preparing_stage": "input_validation", "percent": 0.0})
+        geometry_access = None
+        if runtime["strategy_type"] == "support_resistance" and prepared_dataset and prepared_dataset.get("artifact_dataset_path"):
+            from src.services.frozen_sr_geometry import FrozenGeometry, cache_enabled, cache_metrics, geometry_key
+            performance["sr_geometry_cache"] = cache_metrics()
+            if research_trial_id is not None and cache_enabled():
+                from src.research.artifact_dataset import authorize_geometry_trial
+                from src.research.artifact_runtime import storage_root
+                def verify_geometry_access():
+                    authorize_geometry_trial(db, research_trial_id, run.id, prepared_dataset,
+                        start_date, end_date, runtime_params_override)
+                verify_geometry_access()
+                geometry_access = verify_geometry_access
         pipeline, manifest, support_hydration, reusable_materialization = _load_prepared_dataset(
             db,
             runtime=runtime,
@@ -825,18 +796,55 @@ def run_backtest(
             supplied=prepared_dataset,
             performance=performance,
         )
+        if event_risk_context is not None:
+            from src.services.event_risk_execution import verify_event_risk_context, require_current_event_snapshot
+            if getattr(quant_kernel, 'EVENT_RISK_POLICY_VERSION', None) != event_risk_context['policy']['version']:
+                raise ValueError('loaded native kernel does not implement the approved event risk policy')
+            verify_event_risk_context(event_risk_context, manifest['instrument_ids'], start_date, end_date)
+            # Freeze verification is a short read; do not lock the registry for the entire run.
+            with Session(db.get_bind()) as event_db:
+                require_current_event_snapshot(event_db, event_risk_context)
+            if research_trial_id is None:
+                raise ValueError('event risk requires an approved research trial')
+            if (trial is None or trial.backtest_run_id != run.id or experiment is None
+                    or experiment.run_manifest.get('eventRiskContext') != event_risk_context
+                    or experiment.spec.get('eventRisk') != event_risk_context['policy']):
+                raise ValueError('event risk context differs from the approved trial')
+            run.config_snapshot = {**run.config_snapshot, 'event_risk_context': event_risk_context}
+        if geometry_access is not None:
+            geometry = FrozenGeometry(storage_root() / "frozen-sr-geometry",
+                geometry_key(pipeline, runtime, descriptor["algorithm_revision"]), performance["sr_geometry_cache"])
+            def check_cache_cancel():
+                if cancel_check is not None and cancel_check():
+                    raise BacktestCancelledError("backtest cancelled while waiting for frozen SR geometry")
+            geometry.acquire(check_cache_cancel, geometry_access)
         session_dates: list[date] = []
         support_history = NativeSupportHistory() if runtime["strategy_type"] == "support_resistance" else None
         chunk_compute_ms: list[dict[str, Any]] = []
         performance["chunk_compute_ms"] = chunk_compute_ms
         coverage_start = date.fromisoformat(str(manifest["date_range"][0]))
         coverage_end = date.fromisoformat(str(manifest["date_range"][1]))
+        frozen_input_fingerprint = None
+        if prepared_dataset and prepared_dataset.get('artifact_dataset_path'):
+            from src.research.artifact_dataset import frozen_universe_resolution
+            frozen_input_fingerprint = prepared_dataset['content_sha256']
+            coverage_start, coverage_end = pipeline.start, pipeline.end
+            run.config_snapshot = {**run.config_snapshot, 'universe_resolution':
+                frozen_universe_resolution(manifest, frozen_input_fingerprint)}
         support_context: dict[str, Any] | None = None
+        benchmark_input = None
         try:
+            if benchmark_symbol:
+                benchmark_input = (pipeline.benchmark_input(benchmark_symbol)
+                    if prepared_dataset and prepared_dataset.get("artifact_dataset_path")
+                    else load_benchmark_input(db, benchmark_symbol, start_date, end_date))
             if runtime["strategy_type"] == "support_resistance":
-                context = load_support_risk_context(
-                    db, runtime["params"]["risk"], coverage_start, end_date
-                )
+                if prepared_dataset and prepared_dataset.get("artifact_dataset_path"):
+                    context = pipeline.support_risk_context(runtime["params"]["risk"])
+                else:
+                    context = load_support_risk_context(
+                        db, runtime["params"]["risk"], coverage_start, end_date
+                    )
                 support_context = context
                 run.config_snapshot = {**run.config_snapshot, "support_risk_context": context}
         except Exception:
@@ -854,7 +862,7 @@ def run_backtest(
                         "phase": "running",
                         "trade_date": trade_date.isoformat(),
                         "completed_days": completed,
-                        "total_days": max(total, completed),
+                        "total_days": len(benchmark_input["closes"]) if benchmark_input else None,
                         "percent": round(min(elapsed_days / day_span, 1.0) * 85.0, 3),
                     }
                 )
@@ -902,6 +910,8 @@ def run_backtest(
             return False
 
         try:
+            if progress_callback:
+                progress_callback({"phase": "preparing", "preparing_stage": "input_loading", "percent": 0.0})
             native_session = quant_kernel.create_backtest_session(
                 runtime,
                 {
@@ -912,12 +922,15 @@ def run_backtest(
                     "thread_count": effective_intra_run_threads,
                     "start_date": start_date,
                     "end_date": end_date,
+                    **({'event_risk': event_risk_context} if event_risk_context is not None else {}),
                 },
                 control,
                 finalize_native,
             )
             for chunk in pipeline:
                 dataset = chunk.dataset
+                if geometry is not None and not geometry.writer:
+                    dataset.sidecar = {**dict(dataset.sidecar), "frozen_sr_geometry": geometry.read}
                 if support_hydration:
                     dataset.sidecar = {
                         **dict(dataset.sidecar),
@@ -935,6 +948,8 @@ def run_backtest(
                 }))
                 compute_started = perf_counter()
                 try:
+                    if progress_callback and int(dataset.integers[:, PREPARED_INTEGER_INDEX["dt_ordinal"]].min()) < start_date.toordinal():
+                        progress_callback({"phase": "preparing", "preparing_stage": "warmup", "percent": 0.0})
                     native_session.consume(dataset)
                     if support_history is not None:
                         support_history.consume(dataset)
@@ -980,6 +995,8 @@ def run_backtest(
                     "total_items": None,
                 }
             )
+        benchmark_summary, benchmark_snapshots = (benchmark_metrics(benchmark_input, native_result, initial_cash)
+            if benchmark_input else ({}, {}))
         persist_stats = persist_native_result(
             db,
             run_id=run.id,
@@ -988,11 +1005,16 @@ def run_backtest(
             persist_level=level,
             cancel_check=cancel_check,
             performance=performance,
+            snapshot_metrics=benchmark_snapshots,
         )
         materialization = reusable_materialization
+        if frozen_input_fingerprint is not None:
+            symbols = sorted(pipeline.loaded_symbols)
         if runtime["strategy_type"] == "support_resistance":
             assert support_history is not None
             native_state = _native_support_state(native_result, support_history, check_finalization_cancel)
+            if geometry is not None and geometry.writer:
+                geometry.stage(native_state, check_finalization_cancel)
             materialization = persist_support_resistance_run(
                 db,
                 run=run,
@@ -1001,6 +1023,8 @@ def run_backtest(
                 symbols=symbols,
                 coverage_start=coverage_start,
                 coverage_end=coverage_end,
+                research_input_fingerprint=frozen_input_fingerprint,
+                frozen_geometry_key=geometry.key if geometry is not None else None,
                 persist_run_events=level == "full",
                 cancel_check=cancel_check,
                 progress_callback=report_persistence,
@@ -1018,7 +1042,11 @@ def run_backtest(
             "total_transaction_cost": float(summary["total_fees"]) + float(summary["total_slippage"]),
             "pending_signal_count": 0,
             "execution_lag": "next_session_open",
-            "universe_size": len(symbols),
+            "research_data_fingerprint": prepared_dataset.get('content_sha256') if prepared_dataset else None,
+            **({'event_risk': {'context_sha256': event_risk_context['sha256'],
+                'snapshot_sha256': event_risk_context['snapshot']['sha256'],
+                'policy': event_risk_context['policy']}} if event_risk_context else {}),
+            "universe_size": len(manifest['instrument_ids']) if frozen_input_fingerprint is not None else len(symbols),
             "symbols_loaded": sorted(symbols),
             "strategy_type": runtime["strategy_type"],
             "cost_model": {
@@ -1033,7 +1061,6 @@ def run_backtest(
             "support_resistance_cache_key": materialization.cache_key if materialization else None,
             "universe_membership": _native_universe_membership(native_result, policy),
             "delisting_zero_write_off": float(summary["delisting_zero_write_off"]),
-            "delisting_last_close_sensitivity": 0.0,
             "kernel": {
                 "version": quant_kernel.KERNEL_VERSION,
                 "abi": quant_kernel.ABI_VERSION,
@@ -1064,6 +1091,9 @@ def run_backtest(
                 "engine_total_ms": round((perf_counter() - started) * 1000.0, 3),
             },
             **research_metrics,
+            **benchmark_summary,
+            "metric_unavailable_reasons": {**research_metrics["metric_unavailable_reasons"],
+                **benchmark_summary.get("metric_unavailable_reasons", {})},
         }
         if progress_callback is not None:
             progress_callback(
@@ -1078,7 +1108,10 @@ def run_backtest(
                     "total_items": None,
                 }
             )
+        check_finalization_cancel()
         db.commit()
+        if geometry is not None:
+            geometry.publish_after_commit(db, run)
         db.refresh(run)
         return BacktestResult(
             run_id=str(run.id),
@@ -1115,3 +1148,6 @@ def run_backtest(
         if persistence_cancelled:
             raise BacktestCancelledError(str(exc)) from exc
         raise
+    finally:
+        if geometry is not None:
+            geometry.close()

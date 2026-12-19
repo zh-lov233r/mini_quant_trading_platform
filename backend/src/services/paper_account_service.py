@@ -159,6 +159,9 @@ def update_paper_account(
     if existing is not None:
         raise ValueError("paper account name already exists")
 
+    if (account.api_key_env, account.secret_key_env, account.base_url) != (api_key_env, secret_key_env, normalize_alpaca_base_url(base_url)):
+        from src.services.paper_execution_service import assert_paper_records_removable
+        assert_paper_records_removable(db, account_id=account.id)
     account.name = normalized_name
     account.api_key_env = str(api_key_env or "").strip()
     account.secret_key_env = str(secret_key_env or "").strip()
@@ -195,9 +198,13 @@ def rename_strategy_portfolio(
     *,
     name: str | None,
 ) -> StrategyPortfolio:
+    from src.research import projects
+    projects.scope_lock(db)
     portfolio = db.get(StrategyPortfolio, portfolio_id)
     if portfolio is None:
         raise ValueError("strategy portfolio not found")
+    if portfolio.project_id is not None:
+        projects.require_active(db, portfolio.project_id)
 
     normalized_name = normalize_portfolio_name(name)
     if normalized_name == portfolio.name:
@@ -214,6 +221,8 @@ def rename_strategy_portfolio(
         )
 
     old_name = portfolio.name
+    from src.services.paper_execution_service import assert_paper_records_removable
+    assert_paper_records_removable(db, portfolio_names={old_name})
     portfolio.name = normalized_name
 
     allocations = db.execute(
@@ -309,6 +318,8 @@ def delete_strategy_portfolio(
     if portfolio is None:
         raise ValueError("strategy portfolio not found")
 
+    from src.services.paper_execution_service import assert_paper_records_removable
+    assert_paper_records_removable(db, portfolio_names={portfolio.name})
     _purge_portfolio_related_records(db, {portfolio.name})
     db.delete(portfolio)
     db.commit()
@@ -323,6 +334,8 @@ def delete_paper_account(
     if account is None:
         raise ValueError("paper account not found")
 
+    from src.services.paper_execution_service import assert_paper_records_removable
+    assert_paper_records_removable(db, account_id=account.id)
     portfolios = list_strategy_portfolios(db, paper_account_id=account.id)
     portfolio_names = {portfolio.name for portfolio in portfolios}
     if portfolio_names:
@@ -449,7 +462,10 @@ def build_broker_account_isolation_report(
     active_external_position_count = 0
     position_mismatch_count = 0
 
-    for raw_position in raw_positions:
+    broker_symbols = {str(p.get('symbol') or '').upper() for p in raw_positions}
+    missing_positions = [dict(symbol=symbol, qty='0', side='long')
+                         for symbol in sorted(set(local_index['net_qty_by_symbol']) - broker_symbols)]
+    for raw_position in [*raw_positions, *missing_positions]:
         symbol = str(raw_position.get("symbol") or "").strip().upper()
         broker_qty = _signed_position_qty(raw_position)
         local_qty = float(local_index["net_qty_by_symbol"].get(symbol, 0.0))
@@ -495,7 +511,7 @@ def build_broker_account_isolation_report(
         )
     if position_mismatch_count > 0:
         warnings.append(
-            f"{position_mismatch_count} live Alpaca positions have quantity mismatches versus the local paper ledger."
+            f"{position_mismatch_count} symbols have quantity mismatches between Alpaca and the local paper ledger."
         )
     if recent_external_order_count > 0:
         warnings.append(
@@ -757,6 +773,9 @@ def build_paper_account_overview(
                     "notes": allocation.notes,
                     "latest_run_id": str(strategy_run.id) if strategy_run is not None else None,
                     "latest_run_status": strategy_run.status if strategy_run is not None else None,
+                    "latest_execution_errors": ((strategy_run.summary_metrics or {}).get("execution_errors", []) + ([strategy_run.error_message] if strategy_run.error_message else [])) if strategy_run is not None else [],
+                    "latest_execution_counts": (strategy_run.summary_metrics or {}).get("execution_counts", {}) if strategy_run is not None else {},
+                    "latest_execution_status": (strategy_run.summary_metrics or {}).get("execution_status") if strategy_run is not None else None,
                     "latest_run_requested_at": (
                         strategy_run.requested_at if strategy_run is not None else None
                     ),
@@ -777,6 +796,8 @@ def build_paper_account_overview(
             {
                 "id": str(portfolio.id),
                 "paper_account_id": str(account.id),
+                "project_id": portfolio.project_id,
+                "project_name": portfolio.project.name if portfolio.project is not None else None,
                 "name": portfolio.name,
                 "description": portfolio.description,
                 "status": portfolio.status,
@@ -788,6 +809,9 @@ def build_paper_account_overview(
                 ),
                 "latest_run_id": str(latest_run.id) if latest_run is not None else None,
                 "latest_run_status": latest_run.status if latest_run is not None else None,
+                "latest_execution_errors": ((latest_run.summary_metrics or {}).get("execution_errors", []) + ([latest_run.error_message] if latest_run.error_message else [])) if latest_run is not None else [],
+                "latest_execution_counts": (latest_run.summary_metrics or {}).get("execution_counts", {}) if latest_run is not None else {},
+                "latest_execution_status": (latest_run.summary_metrics or {}).get("execution_status") if latest_run is not None else None,
                 "latest_run_requested_at": (
                     latest_run.requested_at if latest_run is not None else None
                 ),
@@ -1076,6 +1100,7 @@ def build_paper_account_workspace(
 
     return {
         "account": overview["account"],
+        "ledger_sync": account.reconciliation or {},
         "broker_sync": broker_sync,
         "broker_account": broker_account,
         "broker_clock": broker_clock,

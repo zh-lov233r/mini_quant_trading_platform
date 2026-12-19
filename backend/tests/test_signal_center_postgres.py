@@ -28,18 +28,27 @@ class SignalPostgresTests(TestCase):
             self.instrument=instrument.id
             basket=StockBasket(name=str(uuid4()),symbols=[symbol]);db.add(basket);db.flush();self.basket=basket.id
             from src.services.strategy_registry import normalize_strategy_params
+            from src.services.signal_scan_service import CATALOG
             self.strategies=[]
             for threshold in (0,1):
-                s=Strategy(name='Trend '+str(threshold),strategy_key=str(uuid4()),strategy_type='trend',params=normalize_strategy_params('trend',{'signal':{'min_strength_score':threshold,'fast_indicator':{'kind':'ema','window':15},'slow_indicator':{'kind':'sma','window':20}}}))
+                s=Strategy(name='Trend '+str(threshold),strategy_key=str(uuid4()),strategy_type='trend',algorithm_revision=CATALOG['trend']['algorithm_revision'],params=normalize_strategy_params('trend',{'signal':{'min_strength_score':threshold,'fast_indicator':{'kind':'ema','window':15},'slow_indicator':{'kind':'sma','window':20}}}))
                 db.add(s);db.flush();self.strategies.append(s.id)
             for index in range(32):
                 day=date(2026,7,1)+timedelta(days=index)
                 db.execute(text('INSERT INTO eod_bars(instrument_id,ts_utc,open_u,high_u,low_u,close_u,open_fa,high_fa,low_fa,close_fa,volume) VALUES(:id,:ts,10,12,9,11,10,12,9,11,200)'),{'id':instrument.id,'day':day,'ts':datetime(day.year,day.month,day.day,21,tzinfo=timezone.utc)})
                 db.execute(text('INSERT INTO daily_features(instrument_id,dt_ny,ema_15,sma_20,atr_14,adv_20) VALUES(:id,:day,:fast,10,1,100)'),{'id':instrument.id,'day':day,'fast':11 if index==31 else 9})
-            from src.models.tables import SignalDataReady
+            from src.models.tables import SignalDataReady, SignalMarketSession
             db.merge(SignalDataReady(market="US",session_date=day,version="test-initial",coverage={},valid=False))
+            db.merge(SignalMarketSession(market="US",session_date=day,is_open=True,source="fixture",
+                opens_at=datetime(day.year,day.month,day.day,13,30,tzinfo=timezone.utc),closes_at=datetime(day.year,day.month,day.day,20,tzinfo=timezone.utc)))
             db.commit();self.session=day
     def tearDown(self):
+        with self.factory() as db:
+            for scan in db.scalars(select(SignalScanRun).where(
+                    SignalScanRun.manifest['basket_id'].as_string()==str(self.basket),
+                    SignalScanRun.status.in_(['queued','running']))):
+                scan.status='failed';scan.error='isolated fixture cleanup';scan.lease_expires_at=None
+            db.commit()
         self.env.stop();self.temp.cleanup();self.engine.dispose()
     def test_scan_snapshot_report_and_concurrent_claim(self):
         with self.factory() as db:
@@ -85,7 +94,7 @@ class SignalPostgresTests(TestCase):
         from src.services.signal_report_assets import asset_path
         from src.models.tables import SignalMarketSession
         with self.factory() as db:
-            plan=SignalScanPlan(name='scheduled isolated',market='US',basket_id=self.basket,strategies=strategy_snapshots(db,self.strategies),enabled=True,recipients=['isolated@example.com']);db.add(plan);db.commit();plan_id=plan.id
+            plan=SignalScanPlan(name='scheduled isolated',market='US',basket_id=self.basket,strategies=strategy_snapshots(db,self.strategies),enabled=True,retention_sessions=3,recipients=['isolated@example.com']);db.add(plan);db.commit();plan_id=plan.id
         # Uncommitted completion is invisible to a different scheduler connection.
         with self.factory() as writer,self.factory() as scheduler,patch.dict(os.environ,{'SIGNAL_SCAN_SCHEDULER_ENABLED':'true'}):
             writer.merge(SignalDataReady(market='US',session_date=self.session,version='test',coverage={'scope':'market'},valid=True));writer.flush()
@@ -111,3 +120,70 @@ class SignalPostgresTests(TestCase):
             self.assertEqual(db.scalar(select(SignalReportDelivery).where(SignalReportDelivery.report_id==report.id)).status,'expired')
             self.assertEqual(cleanup(db,apply=True,now=datetime(2026,1,9,tzinfo=timezone.utc)),[])
             db.get(SignalScanPlan,plan_id).enabled=False;db.commit()
+
+    def test_full_market_cn_freezes_current_version_and_accounts_for_missing_stock(self):
+        from src.models.tables import SignalDataReady, SignalMarketSession, SignalScanStrategyRun
+        from src.schemas.signals import PlanCreate
+        from src.services.signal_scan_service import create_plan
+        from src.services.signal_scan_job_service import schedule_ready
+        with self.factory() as db:
+            stock = Instrument(share_class_figi=str(uuid4()),ticker_canonical=uuid4().hex[:8].upper()+'.SH',
+                exchange='XSHG',asset_type='CS',currency='CNY',locale='cn',listed_at=date(2026,1,1))
+            missing = Instrument(share_class_figi=str(uuid4()),ticker_canonical=uuid4().hex[:8].upper()+'.SZ',
+                exchange='XSHE',asset_type='CS',currency='CNY',locale='cn',listed_at=date(2026,1,1))
+            etf = Instrument(share_class_figi=str(uuid4()),ticker_canonical=uuid4().hex[:8].upper()+'.SH',
+                exchange='XSHG',asset_type='ETF',currency='CNY',locale='cn')
+            db.add_all([stock,missing,etf]);db.flush()
+            db.execute(text('''INSERT INTO eod_bars(instrument_id,ts_utc,open_u,high_u,low_u,close_u,open_fa,high_fa,low_fa,close_fa,volume)
+                SELECT :target,ts_utc,open_u,high_u,low_u,close_u,open_fa,high_fa,low_fa,close_fa,volume FROM eod_bars WHERE instrument_id=:source'''),
+                {'target':stock.id,'source':self.instrument})
+            db.execute(text('''INSERT INTO daily_features(instrument_id,dt_ny,ema_15,sma_20,atr_14,adv_20)
+                SELECT :target,dt_ny,ema_15,sma_20,atr_14,adv_20 FROM daily_features WHERE instrument_id=:source'''),
+                {'target':stock.id,'source':self.instrument})
+            strategy=db.get(Strategy,self.strategies[0])
+            plan=create_plan(db,PlanCreate(name='Market CN',market='CN',universe_mode='market',version_policy='current',strategy_keys=[strategy.strategy_key]))
+            plan.enabled=True
+            db.merge(SignalDataReady(market='CN',session_date=self.session,version='cn-fixture',valid=True,coverage={'scope':'market'}))
+            db.merge(SignalMarketSession(market='CN',session_date=self.session,is_open=True,source='fixture',
+                opens_at=datetime.combine(self.session,datetime.min.time(),timezone.utc)+timedelta(hours=1,minutes=30),
+                closes_at=datetime.combine(self.session,datetime.min.time(),timezone.utc)+timedelta(hours=7)))
+            db.commit()
+            with patch.dict(os.environ,{'SIGNAL_SCAN_SCHEDULER_ENABLED':'true'}):
+                self.assertEqual(schedule_ready(db),1);db.commit()
+                self.assertEqual(schedule_ready(db),0)
+            scan=db.scalar(select(SignalScanRun).where(SignalScanRun.plan_id==plan.id))
+            membership={row['instrument_id'] for row in scan.manifest['members']}
+            self.assertIn(stock.id,membership);self.assertIn(missing.id,membership);self.assertNotIn(etf.id,membership)
+            strategy.is_current=False;db.flush()
+            db.add(Strategy(name='Next',strategy_key=strategy.strategy_key,version=2,is_current=True,
+                strategy_type=strategy.strategy_type,algorithm_revision=strategy.algorithm_revision,params=strategy.params))
+            db.commit()
+            with self.factory() as reader:execute_scan(db,scan,reader)
+            db.commit()
+            child=db.scalar(select(SignalScanStrategyRun).where(SignalScanStrategyRun.scan_id==scan.id))
+            self.assertEqual(child.version,1);self.assertEqual(child.coverage['expected'],len(membership))
+            self.assertGreaterEqual(child.coverage['reasons']['missing_session'],1)
+            self.assertEqual(scan.status,'partial')
+            own=list(db.scalars(select(SignalObservation).where(SignalObservation.scan_id==scan.id,SignalObservation.instrument_id==stock.id)))
+            self.assertEqual(len(own),1);self.assertEqual(own[0].direction,'bullish')
+            plan.enabled=False;db.commit()
+
+    def test_additive_plan_upgrade_preserves_existing_basket_versions_and_retention(self):
+        from backend.utils.signal_center_schema import upgrade_statements
+        schema='signal_upgrade_'+uuid4().hex
+        with self.engine.connect() as conn:
+            transaction=conn.begin()
+            try:
+                conn.execute(text(f'CREATE SCHEMA {schema}'))
+                conn.execute(text(f'SET LOCAL search_path TO {schema}'))
+                conn.execute(text('CREATE TABLE signal_scan_plans (id UUID PRIMARY KEY,basket_id UUID NOT NULL,strategies JSONB NOT NULL,retention_sessions INTEGER NOT NULL)'))
+                identity,basket=uuid4(),uuid4()
+                conn.execute(text("INSERT INTO signal_scan_plans VALUES (:id,:basket,'[{\"strategy_id\":\"saved-version\"}]',3)"),{'id':identity,'basket':basket})
+                for _ in range(2):
+                    for statement in upgrade_statements():conn.execute(text(statement))
+                row=conn.execute(text('SELECT * FROM signal_scan_plans')).mappings().one()
+                self.assertEqual((row['id'],row['basket_id'],row['retention_sessions']),(identity,basket,3))
+                self.assertEqual((row['universe_mode'],row['version_policy']),('basket','fixed'))
+                self.assertEqual(row['strategies'],[{'strategy_id':'saved-version'}])
+            finally:
+                transaction.rollback()

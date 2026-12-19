@@ -1,22 +1,50 @@
 from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationInfo, model_validator
 from src.schemas.research import (DateWindow, CostScenario, AdaptiveSearchPolicy,
     AdaptiveCandidateProposal, PointInTimeUniversePolicy, ExperimentStopPolicy)
 from src.services.strategy_types import StrategyType
+from src.research.comparison_schemas import ComparisonPlan
+from src.research.signal_schemas import SignalStudyPlan
+from src.services.event_risk_execution import EventRiskPolicy
 
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
+ResearchKind = Literal['new_strategy', 'improve_strategy', 'diagnosis', 'signal_effectiveness', 'strategy_comparison']
+
+
+class SignalEvidencePage(StrictModel):
+    offset: int
+    limit: int
+    total: int
+    next_offset: int | None
+    items: list[dict[str, Any]]
+    summary: dict[str, Any]
+    sha256: str
+
+
+class StudySummaryOut(StrictModel):
+    kind: Literal['strategy_comparison', 'signal_effectiveness']
+    step_id: str
+    status: str
+    uri: str
+    result: dict[str, Any] | None
+    available: bool
+    error: str | None
+
+
 class TopicCreate(StrictModel):
-    project_id: UUID | None = None
+    project_id: UUID
     question: str = Field(min_length=1, max_length=4000)
     title: str | None = Field(default=None, min_length=1, max_length=160)
     source_type: Literal["strategy", "backtest"] | None = None
     source_id: UUID | None = None
+    research_kind: ResearchKind
+    baseline_strategy_id: UUID | None = None
 
     @model_validator(mode="after")
     def source_pair(self):
@@ -24,13 +52,24 @@ class TopicCreate(StrictModel):
             raise ValueError("source_type and source_id must be supplied together")
         if not self.question.strip():
             raise ValueError("question must not be blank")
+        if self.research_kind == "new_strategy" and self.baseline_strategy_id:
+            raise ValueError("New strategy research does not have a baseline strategy")
+        if self.research_kind == "improve_strategy" and not (self.baseline_strategy_id or self.source_id):
+            raise ValueError("Existing strategy research requires a strategy version")
         return self
 
 
+class OosCostRobustnessSelection(StrictModel):
+    kind: Literal['oos_cost_robustness'] = 'oos_cost_robustness'
+    cost_scenarios: tuple[Literal['base'], Literal['stress']] = ('base', 'stress')
+
+
 class PlanDraft(StrictModel):
+    kind: Literal['adaptive_backtest'] = 'adaptive_backtest'
     name: str = Field(min_length=1, max_length=128)
     hypothesis: str = Field(min_length=1, max_length=2000)
-    strategy_type: StrategyType
+    strategy_type: str = Field(min_length=1, max_length=64)
+    runtime_artifact_id: UUID | None = None
     strategy_id: UUID | None = None
     strategy_overrides: dict[str, Any] = Field(default_factory=dict, max_length=30)
     basket_id: UUID | None = None
@@ -40,14 +79,25 @@ class PlanDraft(StrictModel):
     cost_scenarios: list[CostScenario] = Field(min_length=2, max_length=5)
     initial_cash: float = Field(default=100000, gt=0)
     benchmark_symbol: str | None = None
+    persist_level: Literal['summary', 'trades', 'full'] = 'summary'
+    event_risk: EventRiskPolicy | None = None
     search_policy: AdaptiveSearchPolicy
     stop_policy: ExperimentStopPolicy = Field(default_factory=lambda: ExperimentStopPolicy(maxDurationSeconds=3600))
     initial_candidates: list[AdaptiveCandidateProposal] = Field(min_length=1, max_length=5)
     parameter_space: dict[str, list[int | float | bool | str]] = Field(min_length=1, max_length=30)
     sealed_holdout: DateWindow | None = None
+    selection_policy: OosCostRobustnessSelection | None = None
 
     @model_validator(mode="after")
-    def boundaries(self):
+    def boundaries(self, info: ValidationInfo):
+        if self.event_risk and (self.runtime_artifact_id is not None or (info.context or {}).get('engineering')):
+            raise ValueError("Event risk requires a registered native backtest")
+        if (self.runtime_artifact_id is not None or (info.context or {}).get('engineering')) and self.persist_level != 'summary':
+            raise ValueError("Runtime artifact research supports only persist_level=summary; trades/full backtest details are unavailable")
+        if self.runtime_artifact_id is None and not (info.context or {}).get('engineering'):
+            from typing import get_args
+            if self.strategy_type not in get_args(StrategyType):
+                raise ValueError("Unregistered algorithms require a verified runtime artifact")
         if (self.basket_id is None) == (self.universe_policy is None):
             raise ValueError("exactly one of basket_id or universe_policy is required")
         if self.in_sample.end_date >= self.out_of_sample.start_date:
@@ -57,16 +107,37 @@ class PlanDraft(StrictModel):
             raise ValueError("cost_scenarios require unique names including base and stress")
         if self.sealed_holdout and self.sealed_holdout.start_date <= self.out_of_sample.end_date:
             raise ValueError("sealed_holdout must follow out_of_sample")
+        if self.selection_policy:
+            if self.search_policy.max_rounds != 1:
+                raise ValueError('Fixed selection requires maxRounds=1')
+            if not {'base', 'stress'}.issubset(names):
+                raise ValueError('Fixed selection requires base and stress cost scenarios')
         for values in self.parameter_space.values():
             if not values or len(values) > 20:
                 raise ValueError("each parameter requires 1 to 20 allowed values")
         return self
 
 
+class PlanPersistLevelInput(StrictModel):
+    persist_level: Literal['summary', 'trades', 'full']
+
+
+PlanSpec = PlanDraft | ComparisonPlan | SignalStudyPlan
+
+
+def parse_plan(payload, *, engineering=False):
+    return TypeAdapter(PlanSpec).validate_python(payload, context={'engineering': engineering})
+
+
+def plan_json_schema():
+    return TypeAdapter(PlanSpec).json_schema()
+
+
 class AIResult(StrictModel):
     version: int = Field(ge=1)
     outcome: Literal["continue", "conclude", "blocked", "engineering"]
     analysis: str = Field(min_length=1, max_length=12000)
+    analysis_basis: Literal['reasoning', 'observed_evidence'] | None = None
     candidates: list[AdaptiveCandidateProposal] = Field(default_factory=list, max_length=5)
     evidence_refs: list[str] = Field(default_factory=list, max_length=30)
     error_code: Literal["codex_unavailable", "codex_auth_required"] | None = None
@@ -77,13 +148,16 @@ class AIResult(StrictModel):
             raise ValueError("only continue requires candidates")
         if (self.outcome == "blocked") != (self.error_code is not None):
             raise ValueError("only blocked requires error_code")
-        if self.outcome in {"conclude", "engineering"} and not self.evidence_refs:
-            raise ValueError("conclusion and engineering requests require evidence_refs")
+        if self.outcome == 'engineering' and not self.evidence_refs:
+            raise ValueError('engineering requests require evidence_refs')
         return self
 
 
 class TopicOut(StrictModel):
-    project_id: str | None
+    research_kind: ResearchKind
+    baseline_strategy_id: UUID | None
+    baseline_snapshot: dict[str, Any] | None
+    project_id: str
     creation_context: dict[str, Any]
     id: str
     title: str
@@ -101,7 +175,7 @@ class PlanOut(StrictModel):
     id: str
     topic_id: str
     revision: int
-    spec: PlanDraft
+    spec: PlanSpec
     snapshot: dict[str, Any]
     approved_at: datetime | None
     created_at: datetime
@@ -113,11 +187,36 @@ class PlanSavedOut(StrictModel):
     status: str
 
 
+class PreflightCheckOut(StrictModel):
+    code: str
+    status: Literal['ready', 'warn', 'blocked']
+    message: str
+    details: dict[str, Any]
+
+
+class ResearchPreflightOut(StrictModel):
+    status: Literal['ready', 'warn', 'blocked']
+    checked_at: datetime
+    checks: list[PreflightCheckOut]
+    latest_observed_date: date | None
+    latest_research_ready_date: date | None
+    scope_fingerprint: str
+
+
+class CumulativeResearchBudgetOut(StrictModel):
+    allocated: int
+    completed: int
+    failed: int
+    cancelled: int
+    plan_count: int
+
+
 class PlanValidationOut(StrictModel):
     valid: bool
     initial_trial_count: int
     discovery_budget: int
     holdout_reserved: int
+    preflight: ResearchPreflightOut | None = None
 
 
 class PlanApprovedOut(StrictModel):
@@ -135,19 +234,52 @@ class TopicDetailOut(StrictModel):
     experiments: list[dict[str, Any]]
     evidence: list[dict[str, Any]]
     conclusion: dict[str, Any] | None
+    intake: dict[str, str] | None = None
+    studies: list[StudySummaryOut] = Field(default_factory=list)
+    cumulative_budget: CumulativeResearchBudgetOut
 
 
 class ResearchBudgetOut(StrictModel):
+    unit: Literal['backtests', 'prefix_calls'] = 'backtests'
     limit: int
     allocated: int
     completed: int
     failed: int
     cancelled: int
     holdout_reserved: int
+    verification_reserved: int = 0
     remaining: int
     deadline: datetime | None
     expired: bool
     approved: bool
+
+
+class CandidateAdoptionInput(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class CandidateAdoptionOut(StrictModel):
+    candidate_id: UUID
+    status: Literal['not_verified','queued','running','failed','verified','adopted','adopted_pending_integration']
+    verification_run_id: str | None
+    strategy_id: UUID | None
+    outcome_id: str | None
+    error: str | None
+
+
+class ResearchOutcomeOut(StrictModel):
+    id: str
+    topic_id: str
+    candidate_id: str
+    runtime_artifact_id: str | None
+    strategy_id: str | None
+    status: Literal['pending_integration','integrated']
+    rules: dict[str, Any]
+    review: dict[str, Any]
+    evidence_refs: list[str]
+    decision: str | None
+    created_at: datetime
+    decided_at: datetime | None
 
 
 class RoundProgressOut(StrictModel):
@@ -176,8 +308,42 @@ class AnalysisPageOut(StrictModel):
     unavailable_reason: str | None
 
 
+ResearchAction = Literal["copy_planning", "review_plan", "view_experiment", "copy_analysis", "view_evidence", "resolve_blocker", "review_engineering", "request_revision", "resume_ai", "reconcile_ai", "view_progress", "review_candidates", "view_outcomes", "view_conclusion"]
+
+
+class GuideEngineeringOut(StrictModel):
+    id: str
+    status: str
+    revision: int
+    error_message: str | None
+
+
+class GuideCandidateOut(StrictModel):
+    id: str
+    experiment_id: str
+    status: Literal['not_verified', 'queued', 'running', 'failed', 'verified', 'adopted', 'adopted_pending_integration']
+
+
+class GuideOutcomesOut(StrictModel):
+    total: int
+    pending_integration: int
+    integrated: int
+
+
+class ResearchGuideOut(StrictModel):
+    stage: Literal['planning', 'approval', 'execution', 'conclusion', 'adoption']
+    notice: Literal['needs_input', 'cancelled', 'concluded', 'pending_integration', 'adopted', 'verifying', 'ready_to_adopt', 'verification_failed', 'review_candidates', 'awaiting_approval', 'executing', 'uncertain', 'failed', 'analyzing', 'engineering_required', 'revision', 'paused', 'needs_configuration', 'ai_working', 'service_offline']
+    primary_action: ResearchAction
+    primary_target: Literal['discussion', 'plan', 'engineering', 'progress', 'conclusion']
+    engineering: GuideEngineeringOut | None
+    candidates: list[GuideCandidateOut]
+    candidate_count: int
+    outcomes: GuideOutcomesOut
+
+
 class WorkspaceSummaryOut(StrictModel):
-    next_action: Literal["copy_planning","review_plan","view_experiment","copy_analysis","view_evidence","resolve_blocker","review_engineering","request_revision"]
+    guide: ResearchGuideOut
+    next_action: ResearchAction
     phase: Literal['planning','approval','experiment','analysis','completed','cancelled','blocked','engineering','revision']
     source: dict[str, Any]
     plan_revision: int | None
@@ -187,6 +353,7 @@ class WorkspaceSummaryOut(StrictModel):
     task: dict[str, Any] | None
     block_reason: str | None
     budget: ResearchBudgetOut
+    cumulative_budget: CumulativeResearchBudgetOut
     round_progress: RoundProgressOut | None
     ai_state: str
     needs_attention: bool
@@ -222,7 +389,7 @@ class WorkspaceEventOut(StrictModel):
 
 class WorkspaceEvidenceOut(StrictModel):
     uri: str
-    kind: Literal['experiment','backtest','strategy']
+    kind: Literal['experiment','backtest','strategy','study']
     id: str
     available: bool
     name: str
@@ -233,12 +400,109 @@ class WorkspaceEvidenceOut(StrictModel):
     metrics: dict[str, float | None]
 
 
-class WorkspaceDetailOut(TopicDetailOut):
-    latest_analysis: AnalysisPageOut | None
-    conclusion_unavailable_reason: str | None
+class WorkspaceTopicIdentity(StrictModel):
+    id: str
+    title: str
+    question: str
+    hypothesis: str | None
+    status: str
+    project_id: str
+    research_kind: ResearchKind
+    baseline_strategy_id: UUID | None
+    current_plan_id: str | None
+    source: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+    closed_at: datetime | None
+
+
+class WorkspacePlanIdentity(StrictModel):
+    id: str
+    revision: int
+    approved_at: datetime | None
+
+
+class SelectionCheckOut(StrictModel):
+    metric: Literal['excess_return', 'max_drawdown']
+    cost_scenario: Literal['base', 'stress']
+    operator: Literal['gt', 'lte']
+    reference: float | None
+    value: float | None
+    passed: bool
+    reason: str | None
+    trial_id: UUID | None
+    run_id: UUID | None
+
+
+class CandidateSelectionOut(StrictModel):
+    candidate_id: UUID
+    params_hash: str
+    status: Literal['qualified', 'not_qualified', 'insufficient_evidence']
+    checks: list[SelectionCheckOut]
+    stress_excess_return: float | None
+
+
+class SelectionDecisionOut(StrictModel):
+    status: Literal['qualified', 'not_qualified', 'insufficient_evidence']
+    policy: OosCostRobustnessSelection
+    policy_hash: str
+    experiment_id: UUID
+    baseline_candidate_id: UUID
+    baseline_strategy_id: UUID
+    baseline_params_hash: str
+    baseline_trial_id: UUID | None
+    baseline_run_id: UUID | None
+    selected_candidate_id: UUID | None
+    selected_params_hash: str | None
+    candidates: list[CandidateSelectionOut]
+    selected_at: datetime
+
+
+class WorkspaceStepOut(StrictModel):
+    id: str
+    plan_id: str
+    sequence: int
+    step_type: str
+    executor_type: str
+    status: str
+    experiment_id: UUID | None
+    error_code: str | None
+    error_detail: str | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    selection: SelectionDecisionOut | None
+    selection_unavailable_reason: str | None
+
+
+class WorkspaceDetailOut(StrictModel):
+    topic: WorkspaceTopicIdentity
+    source: dict[str, Any]
     summary: WorkspaceSummaryOut
-    events: list[WorkspaceEventOut]
+    cumulative_budget: CumulativeResearchBudgetOut
+    intake: dict[str, str] | None
+    plan: WorkspacePlanIdentity | None
+    steps: list[WorkspaceStepOut]
+
+
+class WorkspacePanelOut(StrictModel):
+    panel: Literal['overview', 'evidence', 'activity', 'conclusion']
+    offset: int
+    limit: int
+    total: int
+    topic: TopicOut | None
+    steps: list[WorkspaceStepOut]
+    studies: list[StudySummaryOut]
+    experiments: list[dict[str, Any]]
     evidence: list[WorkspaceEvidenceOut]
+    events: list[WorkspaceEventOut]
+    activity: list[dict[str, Any]]
+    ai_tasks: list[dict[str, Any]]
+    latest_analysis: AnalysisPageOut | None
+    conclusion: dict[str, Any] | None
+    conclusion_unavailable_reason: str | None
+    text_offset: int
+    text_total: int
+    next_text_offset: int | None
 
 
 class PlanHistoryOut(StrictModel):
@@ -255,8 +519,8 @@ class ExperimentWorkspaceOut(StrictModel):
     status: str
     topic_id: str
     topic_title: str
-    project_id: str | None
-    project_name: str | None
+    project_id: str
+    project_name: str
     plan_id: str | None
     plan_revision: int | None
     is_current_plan: bool

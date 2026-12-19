@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import StrategyForm from "./StrategyForm";
 import type { StrategyOut } from "@/types/strategy";
 
+vi.mock("@/components/workspace/ConfirmProvider", () => ({ useWorkspaceConfirm: () => vi.fn() }));
 vi.mock("next/router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/i18n/provider", () => ({ useI18n: () => ({ locale: "zh-CN" }) }));
 

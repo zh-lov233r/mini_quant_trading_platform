@@ -1,19 +1,18 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Optional
+from typing import Annotated, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from src.core.db import get_db
+from src.codex.security import require_browser
 from src.models.tables import (
     PaperTradingAccount,
-    Strategy,
-    StrategyAllocation,
     StrategyPortfolio,
 )
 from src.services.paper_account_service import (
@@ -30,12 +29,9 @@ from src.services.paper_account_service import (
     update_paper_account,
 )
 from src.services.paper_portfolio_activation_service import (
-    PAPER_TRADING_TRIGGER_ACTIVATION,
     PortfolioActivationResult,
     activate_portfolio_for_live_trading,
-    run_live_paper_trading_for_portfolio,
 )
-from src.services.strategy_allocation_service import validate_portfolio_allocations
 
 
 class PaperTradingAccountCreate(BaseModel):
@@ -76,11 +72,18 @@ class PaperTradingAccountUpdate(BaseModel):
 
 
 class StrategyPortfolioCreate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     paper_account_id: UUID
+    project_id: UUID | None = None
     name: str = Field(..., min_length=1, max_length=64)
     description: str | None = Field(default=None, max_length=500)
     strategy_ids: list[UUID] = Field(default_factory=list)
-    status: str = Field(default="active")
+
+
+class StrategyPortfolioProjectUpdate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    previous_project_id: UUID | None
+    project_id: UUID | None
 
 
 class StrategyPortfolioRename(BaseModel):
@@ -91,6 +94,8 @@ class StrategyPortfolioOut(BaseModel):
     id: UUID
     paper_account_id: UUID
     paper_account_name: str | None = None
+    project_id: str | None = None
+    project_name: str | None = None
     name: str
     description: str | None = None
     status: str
@@ -125,6 +130,9 @@ class PortfolioStrategyOverviewOut(BaseModel):
     notes: str | None = None
     latest_run_id: str | None = None
     latest_run_status: str | None = None
+    latest_execution_status: str | None = None
+    latest_execution_counts: dict[str, int] = Field(default_factory=dict)
+    latest_execution_errors: list[str] = Field(default_factory=list)
     latest_run_requested_at: datetime | None = None
     latest_run_equity: float | None = None
 
@@ -132,6 +140,8 @@ class PortfolioStrategyOverviewOut(BaseModel):
 class StrategyPortfolioOverviewOut(BaseModel):
     id: str
     paper_account_id: str
+    project_id: str | None = None
+    project_name: str | None = None
     name: str
     description: str | None = None
     status: str
@@ -141,6 +151,9 @@ class StrategyPortfolioOverviewOut(BaseModel):
     active_allocation_pct_total: float
     latest_run_id: str | None = None
     latest_run_status: str | None = None
+    latest_execution_status: str | None = None
+    latest_execution_counts: dict[str, int] = Field(default_factory=dict)
+    latest_execution_errors: list[str] = Field(default_factory=list)
     latest_run_requested_at: datetime | None = None
     latest_run_equity: float | None = None
     strategies: list[PortfolioStrategyOverviewOut]
@@ -301,7 +314,44 @@ class PaperTradingWorkspaceStatsOut(BaseModel):
     transaction_count: int
 
 
+class PaperReconcileRequest(BaseModel):
+    apply: bool = False
+
+
+class PaperOrderChangeOut(BaseModel):
+    order_id: str
+    symbol: str
+    before: str | None
+    after: str
+    filled_qty: float
+
+
+class PaperPositionDifferenceOut(BaseModel):
+    symbol: str
+    broker_qty: float
+    local_qty: float
+    qty_delta: float
+
+
+class PaperLedgerSyncOut(BaseModel):
+    status: str = "unknown"
+    checked_at: datetime | None = None
+    last_success_at: datetime | None = None
+    error: str | None = None
+    pending_order_count: int = 0
+    unresolved_intent_count: int = 0
+    isolation_status: str = "unknown"
+    warnings: list[str] = Field(default_factory=list)
+    changed_orders: list[PaperOrderChangeOut] = Field(default_factory=list)
+    position_differences: list[PaperPositionDifferenceOut] = Field(default_factory=list)
+
+
+class PaperReconcileOut(PaperLedgerSyncOut):
+    applied: bool
+
+
 class PaperTradingWorkspaceOut(BaseModel):
+    ledger_sync: PaperLedgerSyncOut
     account: PaperTradingAccountOut
     broker_sync: BrokerSyncOut
     broker_account: BrokerAccountSummaryOut | None = None
@@ -349,6 +399,8 @@ def _to_portfolio_out(
         id=portfolio.id,
         paper_account_id=portfolio.paper_account_id,
         paper_account_name=paper_account_name,
+        project_id=portfolio.project_id,
+        project_name=portfolio.project.name if portfolio.project else None,
         name=portfolio.name,
         description=portfolio.description,
         status=portfolio.status,
@@ -457,6 +509,18 @@ def get_paper_account_overview(account_id: UUID, db: Session = Depends(get_db)):
     return PaperTradingAccountOverviewOut.model_validate(payload)
 
 
+@router.post("/paper-accounts/{account_id}/reconcile", response_model=PaperReconcileOut)
+def reconcile_paper_account(account_id: UUID, payload: PaperReconcileRequest, db: Session = Depends(get_db)):
+    from src.services.paper_execution_service import reconcile_account
+    from src.services.alpaca_services import AlpacaClientError
+    try:
+        return reconcile_account(db, account_id, apply=payload.apply)
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if str(exc) == "paper account not found" else 409, detail=str(exc)) from exc
+    except AlpacaClientError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @router.get("/paper-accounts/{account_id}/workspace", response_model=PaperTradingWorkspaceOut)
 def get_paper_account_workspace(account_id: UUID, db: Session = Depends(get_db)):
     try:
@@ -480,105 +544,51 @@ def get_strategy_portfolios(
     db: Session = Depends(get_db),
     paper_account_id: UUID | None = Query(default=None),
     status_filter: Optional[str] = Query(default=None, alias="status"),
+    project_id: UUID | None = Query(default=None),
+    unassigned: bool = Query(default=False),
 ):
-    rows = db.execute(
-        select(StrategyPortfolio, PaperTradingAccount.name)
+    if project_id is not None and unassigned:
+        raise HTTPException(422, detail="project_id and unassigned cannot be combined")
+    stmt = (select(StrategyPortfolio, PaperTradingAccount.name)
         .join(PaperTradingAccount, PaperTradingAccount.id == StrategyPortfolio.paper_account_id)
-        .order_by(StrategyPortfolio.created_at.asc(), StrategyPortfolio.name.asc())
-    ).all()
+        .options(joinedload(StrategyPortfolio.project))
+        .order_by(StrategyPortfolio.created_at.asc(), StrategyPortfolio.name.asc()))
+    if paper_account_id is not None:
+        stmt = stmt.where(StrategyPortfolio.paper_account_id == paper_account_id)
+    if status_filter is not None:
+        stmt = stmt.where(StrategyPortfolio.status == status_filter)
+    if project_id is not None:
+        stmt = stmt.where(StrategyPortfolio.project_id == str(project_id))
+    if unassigned:
+        stmt = stmt.where(StrategyPortfolio.project_id.is_(None))
+    return [_to_portfolio_out(portfolio, paper_account_name=account_name)
+        for portfolio, account_name in db.execute(stmt).all()]
 
-    items: list[StrategyPortfolioOut] = []
-    for portfolio, account_name in rows:
-        if paper_account_id is not None and portfolio.paper_account_id != paper_account_id:
-            continue
-        if status_filter is not None and portfolio.status != status_filter:
-            continue
-        items.append(_to_portfolio_out(portfolio, paper_account_name=account_name))
-    return items
+
+def require_project_creation_browser(payload: StrategyPortfolioCreate, request: Request):
+    if payload.project_id is not None:
+        require_browser(request)
 
 
-@router.post("/strategy-portfolios", response_model=StrategyPortfolioOut, status_code=status.HTTP_201_CREATED)
-def create_strategy_portfolio(payload: StrategyPortfolioCreate, db: Session = Depends(get_db)):
-    account = db.get(PaperTradingAccount, payload.paper_account_id)
-    if account is None:
-        raise HTTPException(status_code=404, detail="paper account not found")
+@router.post("/strategy-portfolios", response_model=StrategyPortfolioOut, status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_project_creation_browser)])
+def create_strategy_portfolio(payload: StrategyPortfolioCreate, db: Session = Depends(get_db),
+        idempotency_key: Annotated[str | None, Header(alias='Idempotency-Key', min_length=1, max_length=128)] = None):
+    from src.services.project_paper_service import create_portfolio
+    from src.research.api import call
+    portfolio = call(db, create_portfolio, payload, idempotency_key)
+    return _to_portfolio_out(portfolio, paper_account_name=portfolio.paper_account.name)
 
-    existing = db.execute(
-        select(StrategyPortfolio).where(StrategyPortfolio.name == payload.name.strip())
-    ).scalars().first()
-    if existing is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="strategy portfolio name already exists; first version requires globally unique portfolio names",
-        )
 
-    portfolio = StrategyPortfolio(
-        paper_account_id=payload.paper_account_id,
-        name=payload.name.strip(),
-        description=(payload.description or "").strip() or None,
-        status=payload.status,
-    )
-    db.add(portfolio)
-    db.flush()
-
-    selected_strategy_ids = list(dict.fromkeys(payload.strategy_ids))
-    if selected_strategy_ids:
-        strategy_rows = db.execute(
-            select(Strategy).where(Strategy.id.in_(selected_strategy_ids))
-        ).scalars().all()
-        found_ids = {strategy.id for strategy in strategy_rows}
-        missing_ids = [str(item) for item in selected_strategy_ids if item not in found_ids]
-        if missing_ids:
-            raise HTTPException(
-                status_code=404,
-                detail=f"strategies not found: {', '.join(missing_ids)}",
-            )
-
-        equal_weight = 1.0 / len(selected_strategy_ids)
-        allocation_rows: list[StrategyAllocation] = []
-        for strategy_id in selected_strategy_ids:
-            allocation = StrategyAllocation(
-                strategy_id=strategy_id,
-                portfolio_name=portfolio.name,
-                allocation_pct=equal_weight,
-                capital_base=None,
-                allow_fractional=1,
-                auto_run_enabled=True,
-                notes="Auto-created when strategy portfolio was initialized",
-                status="active",
-            )
-            db.add(allocation)
-            allocation_rows.append(allocation)
-
-        try:
-            validate_portfolio_allocations(allocation_rows)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    db.commit()
-    db.refresh(portfolio)
-
-    if portfolio.status == "active":
-        try:
-            run_live_paper_trading_for_portfolio(
-                db,
-                str(portfolio.id),
-                trigger=PAPER_TRADING_TRIGGER_ACTIVATION,
-            )
-            db.refresh(portfolio)
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(
-                status_code=_portfolio_activation_status_code(detail),
-                detail=f"portfolio created, but immediate live paper trading failed: {detail}",
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500,
-                detail=f"portfolio created, but immediate live paper trading failed: {exc}",
-            ) from exc
-
-    return _to_portfolio_out(portfolio, paper_account_name=account.name)
+@router.patch("/strategy-portfolios/{portfolio_id}/project", response_model=StrategyPortfolioOut,
+    dependencies=[Depends(require_browser)])
+def assign_strategy_portfolio_project(portfolio_id: UUID, payload: StrategyPortfolioProjectUpdate,
+        db: Session = Depends(get_db),
+        idempotency_key: Annotated[str | None, Header(alias='Idempotency-Key', min_length=1, max_length=128)] = None):
+    from src.services.project_paper_service import assign_portfolio
+    from src.research.api import call
+    portfolio = call(db, assign_portfolio, portfolio_id, payload.previous_project_id, payload.project_id, idempotency_key)
+    return _to_portfolio_out(portfolio, paper_account_name=portfolio.paper_account.name)
 
 
 @router.patch("/strategy-portfolios/{portfolio_id}", response_model=StrategyPortfolioOut)

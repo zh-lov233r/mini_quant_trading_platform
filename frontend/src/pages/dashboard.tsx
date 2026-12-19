@@ -1,3 +1,4 @@
+import { Button } from "@/components/workspace/Button";
 import AppShell, { PageActionLink } from "@/components/AppShell";
 import { DashboardContent, DashboardSkeleton } from "@/components/dashboard/DashboardContent";
 import { useDashboardOverview } from "@/hooks/useDashboardOverview";
@@ -15,9 +16,9 @@ export default function DashboardPage() {
     <PageActionLink href="/paper-trading">{t("dashboard.paperLink")}</PageActionLink>
   </div>}>
     <div className={styles.toolbar}><div><p>{t("dashboard.subtitle")}</p><p className={styles.hint}>{data ? t("dashboard.refreshed", { time: formatDateTime(data.generated_at, locale) }) : t("dashboard.refreshHint")}</p></div>
-      <button className={styles.button} disabled={refreshing} onClick={() => void refresh()}>{t(refreshing ? "dashboard.refreshing" : "dashboard.refresh")}</button>
+      <Button type="submit" variant="secondary" className={styles.button} disabled={refreshing} onClick={() => void refresh()}>{t(refreshing ? "dashboard.refreshing" : "dashboard.refresh")}</Button>
     </div>
-    {failed && <div className={styles.error} role="alert"><strong>{t("dashboard.failure")}</strong>{data && <p>{t("dashboard.stale")}</p>}<button className={styles.button} disabled={refreshing} onClick={() => void refresh()}>{t("dashboard.retry")}</button></div>}
+    {failed && <div className={styles.error} role="alert"><strong>{t("dashboard.failure")}</strong>{data && <p>{t("dashboard.stale")}</p>}<Button type="submit" variant="secondary" className={styles.button} disabled={refreshing} onClick={() => void refresh()}>{t("dashboard.retry")}</Button></div>}
     {!data && refreshing && <DashboardSkeleton />}
     {data && <DashboardContent data={data} />}
   </AppShell>;

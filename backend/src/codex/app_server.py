@@ -97,7 +97,7 @@ class AppServer:
         while True:
             page = await self.request("model/list", {"limit": 50, "includeHidden": False, **({"cursor": cursor} if cursor else {})})
             fields = ("id", "model", "displayName", "isDefault", "defaultReasoningEffort", "supportedReasoningEfforts")
-            result.extend({key: item[key] for key in fields} for item in page["data"]); cursor = page.get("nextCursor")
+            result.extend({**{key: item[key] for key in fields}, 'inputModalities': item.get('inputModalities')} for item in page["data"]); cursor = page.get("nextCursor")
             if not cursor: return result
             if cursor in seen or len(result) > 1000: raise RpcError("Invalid model pagination")
             seen.add(cursor)

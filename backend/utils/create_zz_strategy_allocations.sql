@@ -5,9 +5,9 @@ CREATE TABLE IF NOT EXISTS strategy_allocations (
     allocation_pct NUMERIC(12,8) NOT NULL DEFAULT 0,
     capital_base NUMERIC(20,8),
     allow_fractional INTEGER NOT NULL DEFAULT 1,
-    auto_run_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    auto_run_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     notes TEXT,
-    status VARCHAR(16) NOT NULL DEFAULT 'active',
+    status VARCHAR(16) NOT NULL DEFAULT 'draft',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_strategy_allocations_strategy_portfolio

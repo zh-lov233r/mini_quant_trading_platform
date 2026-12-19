@@ -38,23 +38,35 @@ def sign(value):
 
 def open_session(request: Request, response: Response):
     origin_check(request)
-    stamp = str(int(time.time())) + ':' + secrets.token_hex(16)
-    token = stamp + ':' + sign(stamp)
-    response.set_cookie("quant_research", token, httponly=True, samesite="strict", max_age=43200, path="/api/research")
+    token = request.cookies.get("quant_research", "")
+    if not valid_session(token):
+        stamp = str(int(time.time())) + ':' + secrets.token_hex(16)
+        token = stamp + ':' + sign(stamp)
+    response.set_cookie("quant_research", token, httponly=True, samesite="strict", max_age=43200, path="/api")
     response.headers["Cache-Control"] = "no-store"
     return {"csrf_token": sign('csrf:' + token)}
 
 
-def require_browser(request: Request):
-    origin_check(request)
-    token = request.cookies.get("quant_research", "")
+def valid_session(token):
     try:
         stamp, signature = token.rsplit(':', 1)
         age = time.time() - int(stamp.split(':')[0])
         valid = 0 <= age <= 43200 and hmac.compare_digest(signature, sign(stamp))
     except ValueError:
         valid = False
-    if not valid:
+    return valid
+
+
+def require_browser(request: Request):
+    origin_check(request)
+    token = request.cookies.get("quant_research", "")
+    if not valid_session(token):
         raise HTTPException(401, detail="Refresh the local research browser session")
     if request.method not in {"GET", "HEAD"} and not hmac.compare_digest(request.headers.get('x-research-csrf', ''), sign('csrf:' + token)):
         raise HTTPException(403, detail="Research CSRF token required")
+
+
+def browser_owner(request: Request):
+    """Opaque ownership of a validated browser upload; never persist its cookie."""
+    require_browser(request)
+    return hashlib.sha256(request.cookies["quant_research"].encode()).hexdigest()

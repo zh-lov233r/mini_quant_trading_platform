@@ -70,7 +70,6 @@ struct Config {
     int pivot_right_bars = 3;
     int detection_window = 120;
     int min_line_pivots = 2;
-    int min_line_span_sessions = 10;
     int max_zones_per_kind = 3;
     double pivot_tolerance_atr = 0.05;
     double line_inlier_tolerance_atr = 0.75;
@@ -298,6 +297,11 @@ struct LineFit {
     double total_weight = 0.0;
 };
 
+struct SessionClose {
+    std::int32_t date_ordinal;
+    double close;
+};
+
 struct SymbolState {
     std::int32_t phase_start_ordinal = 0;
     std::vector<Bar> history;
@@ -311,6 +315,11 @@ struct SymbolState {
     std::vector<JsonObject> zone_versions;
     std::map<std::string, std::string> version_signatures;
     std::vector<CachedZoneVersion> cached_zone_timeline;
+    bool replay_frozen_geometry = false;
+    std::vector<SessionClose> replay_closes;
+    std::vector<Zone> frozen_zone_births;
+    std::size_t next_zone_birth = 0;
+    std::size_t next_regime = 0;
     std::vector<JsonObject> regime_versions;
     Regime current_regime = Regime::Transition;
     JsonObject current_regime_evidence;

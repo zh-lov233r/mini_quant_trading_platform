@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from pydantic import ValidationError
 
 from src.schemas.research import PointInTimeUniversePolicy, SupportResistanceValidationProtocol
+from src.services.adaptive_research_service import _normalize_candidate, create_category_study
 from src.services.backtest_universe_service import point_in_time_entry_eligible
 from src.services.research_experiment_service import _finalize_if_ready
 from src.services.support_resistance_validation_report_service import (
@@ -18,7 +19,8 @@ from src.services.support_resistance_validation_report_service import (
     render_markdown,
     write_report_artifacts,
 )
-from src.services.support_resistance_validation_service import fixed_mode_candidates
+from src.services.strategy_registry import SUPPORT_RESISTANCE_DEFAULTS, build_strategy_catalog
+from src.services.support_resistance_validation_service import create_effectiveness_study, fixed_mode_candidates
 
 
 class PointInTimeUniversePolicyTests(unittest.TestCase):
@@ -58,6 +60,23 @@ class PointInTimeUniversePolicyTests(unittest.TestCase):
 
 
 class PreRegisteredCandidateTests(unittest.TestCase):
+    def test_historical_strategy_cannot_start_a_new_unfrozen_study(self):
+        installed = next(item["algorithm_revision"] for item in build_strategy_catalog()
+                         if item["strategy_type"] == "support_resistance")
+        strategy = SimpleNamespace(status="draft", strategy_type="support_resistance",
+                                   algorithm_revision=installed - 1)
+        spec = MagicMock(strategy_type="support_resistance", runtime_artifact_id=None)
+        spec.model_dump.return_value = {}
+        db = MagicMock()
+        db.get.return_value = strategy
+        db.execute.return_value.scalar_one_or_none.return_value = None
+        db.execute.return_value.scalars.return_value.first.return_value = None
+        for create in (create_effectiveness_study, create_category_study):
+            with self.subTest(create=create.__name__), patch(f"{create.__module__}.assert_market_data_submission_allowed"):
+                with self.assertRaisesRegex(ValueError, "algorithm_revision_unavailable"):
+                    create(db, research_topic_id="topic", spec=spec, idempotency_key="stale")
+                db.add.assert_not_called()
+
     def test_one_bounce_discovery_advances_to_three_eight_trial_folds(self) -> None:
         from src.services.support_resistance_validation_service import _create_fold_children
         candidate = SimpleNamespace(id="candidate", params_hash="hash", parameter_overrides={})
@@ -96,6 +115,9 @@ class PreRegisteredCandidateTests(unittest.TestCase):
             )
             for item in candidates:
                 self.assertTrue(item.overrides[enabled_key])
+                _normalize_candidate(None, strategy_type="support_resistance",
+                    base_params=SUPPORT_RESISTANCE_DEFAULTS, overrides=item.overrides,
+                    symbols=["AAPL"], basket_id=None)
                 self.assertEqual(
                     sum(
                         bool(item.overrides[key])

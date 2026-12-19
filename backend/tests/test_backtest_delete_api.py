@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.tests.research_fixtures import create_project
 
 from datetime import UTC, date, datetime
 import unittest
@@ -21,7 +22,7 @@ from src.models.tables import (
     ExperimentRound,
     ExperimentTrial,
     PortfolioSnapshot,
-    ResearchExperiment, ResearchTopic,
+    ResearchExperiment, ResearchPlan, ResearchTopic,
     Signal,
     Strategy,
     StrategyRun,
@@ -87,7 +88,7 @@ class BacktestDeleteApiTests(unittest.TestCase):
         return run
 
     def make_experiment(self) -> ResearchExperiment:
-        topic = ResearchTopic(question="Delete evidence test", title="Test")
+        topic = ResearchTopic(project_id=create_project(self.db), research_kind="new_strategy", question="Delete evidence test", title="Test")
         self.db.add(topic); self.db.flush()
         experiment = ResearchExperiment(
             research_topic_id=topic.id,
@@ -273,6 +274,19 @@ class BacktestDeleteApiTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 409)
         self.assertIsNotNone(self.db.get(StrategyRun, run_id))
+
+    def test_strategy_history_filters_sealed_runs_before_pagination(self) -> None:
+        topic_id = self.make_experiment().research_topic_id
+        self.db.add(ResearchPlan(topic_id=topic_id, revision=1, approved_at=datetime.now(UTC),
+            spec={"sealed_holdout": {"startDate": "2025-01-02", "endDate": "2025-01-31"}}, snapshot={}))
+        visible = self.make_run()
+        visible.window_end = date(2025, 1, 1)
+        self.make_run()
+        self.db.commit()
+
+        page = list_backtests(db=self.db, strategy_id=self.strategy.id, mode="backtest",
+                              status_filter=None, limit=1, offset=0)
+        self.assertEqual([run.id for run in page], [visible.id])
 
     def test_research_delete_preserves_trial_evidence_and_marks_tombstone(self) -> None:
         experiment = self.make_experiment()

@@ -21,6 +21,9 @@ class _JsonRows(Sequence[dict[str, Any]]):
         self.indices = indices
         self.check_cancel = check_cancel
 
+    def encoded_rows(self):
+        return (self.payloads[index] for index in self.indices)
+
     def __len__(self) -> int:
         return len(self.indices)
 

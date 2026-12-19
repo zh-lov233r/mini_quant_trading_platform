@@ -1,5 +1,7 @@
-import Link from "next/link";
-import { useRouter } from "next/router";
+import surface from "./new.module.css";
+import { Button } from "@/components/workspace/Button";
+import Link from "@/components/workspace/WorkspaceLink";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 import { useEffect, useState } from "react";
 
 import { getStrategy } from "@/api/strategies";
@@ -8,7 +10,7 @@ import GuidedStrategyCreate from "@/components/GuidedStrategyCreate";
 import { DialogGroup as ContextGroup, DialogLink as ContextLink, DialogLinks as ContextLinks, DialogNote as ContextNote, DialogStack as ContextStack, WorkspaceDialog } from "@/components/workspace/WorkspaceDialog";
 import { useI18n } from "@/i18n/provider";
 import type { StrategyOut } from "@/types/strategy";
-
+import { strategyLibraryMessages } from "@/i18n/messages/strategy-library";
 
 export default function NewStrategyPage() {
   const router = useRouter();
@@ -51,6 +53,7 @@ export default function NewStrategyPage() {
     return () => { cancelled = true; };
   }, [cloneFrom, cloneReloadKey, copy.clone.loadFailed, router.isReady]);
 
+  const projectId = !cloneFrom && typeof router.query.projectId === "string" ? router.query.projectId : undefined;
   const cloning = Boolean(cloneFrom);
   return (
     <AppShell
@@ -58,29 +61,30 @@ export default function NewStrategyPage() {
       subtitle={cloning ? copy.clone.pageSubtitle : copy.page.subtitle}
       actions={
         <>
-          <PageActionLink href="/strategies">{copy.page.back}</PageActionLink>
+          <PageActionLink href={projectId?`/research/projects/${projectId}?project_tab=strategies`:"/strategies"}>{projectId?(isZh?"返回项目策略":"Back to project strategies"):copy.page.back}</PageActionLink>
           <WorkspaceDialog triggerLabel={isZh ? "创建指引" : "Creation Guide"} title={isZh ? "创建指引" : "Creation Guide"}>
             <ContextStack>
               <ContextGroup title={isZh ? "安全边界" : "Safety Boundary"}><ContextNote>{isZh ? "新策略保存为 Draft；参数校验成功不代表数据完整或已获准交易。" : "New strategies are saved as drafts; parameter validation does not establish data completeness or trading permission."}</ContextNote></ContextGroup>
-              <ContextGroup title={isZh ? "相关入口" : "Related Workspaces"}><ContextLinks><ContextLink href="/research">{isZh ? "打开 Agent 研究" : "Open agent research"}</ContextLink><ContextLink href="/strategies">{isZh ? "查看策略库" : "View strategy library"}</ContextLink></ContextLinks></ContextGroup>
+              <ContextGroup title={isZh ? "相关入口" : "Related Workspaces"}><ContextLinks><ContextLink href={projectId?`/research/new?project_id=${encodeURIComponent(projectId)}`:"/research"}>{isZh ? "打开 Agent 研究" : "Open agent research"}</ContextLink><ContextLink href="/strategies">{isZh ? "查看策略库" : "View strategy library"}</ContextLink></ContextLinks></ContextGroup>
             </ContextStack>
           </WorkspaceDialog>
         </>
       }
     >
       {cloneLoading ? <p>{copy.clone.loading}</p> : null}
+      {cloneSource?.execution_unavailable_reason && !cloneLoading && <p role="status">{strategyLibraryMessages[locale].legacyCopyNote}</p>}
       {cloneError ? (
-        <section style={{ padding: 20, borderRadius: 18, border: "1px solid rgba(244,63,94,.45)", background: "rgba(127,29,29,.12)", color: "#fecdd3" }}>
+        <section className={surface.surface1}>
           <strong>{copy.clone.loadFailed}</strong>
           <p>{cloneError}</p>
-          <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-            <button type="button" onClick={() => setCloneReloadKey((current) => current + 1)} style={{ padding: "9px 13px", borderRadius: 10, border: "1px solid rgba(244,63,94,.5)", background: "rgba(127,29,29,.28)", color: "#fecdd3", cursor: "pointer" }}>{copy.catalog.retry}</button>
-            <Link href="/strategies" style={{ color: "#67e8f9" }}>{copy.page.back}</Link>
+          <div className={surface.surface2}>
+            <Button variant="danger" type="button" onClick={() => setCloneReloadKey((current) => current + 1)} className={surface.surface3}>{copy.catalog.retry}</Button>
+            <Link href="/strategies" className={surface.surface4}>{copy.page.back}</Link>
           </div>
         </section>
       ) : null}
       {!cloneLoading && !cloneError && (!cloning || cloneSource) ? (
-        <GuidedStrategyCreate cloneSource={cloneSource} />
+        <GuidedStrategyCreate cloneSource={cloneSource} projectId={projectId} />
       ) : null}
     </AppShell>
   );

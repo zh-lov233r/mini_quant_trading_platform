@@ -1,16 +1,22 @@
 from typing import Any, Literal
+from uuid import UUID
 from pydantic import Field, model_validator
 from src.research.schemas import StrictModel
+from src.research.context_schemas import ContextReference
 
 
 class ConfigurationInput(StrictModel):
     model: str = Field(min_length=1, max_length=128)
     effort: str = Field(min_length=1, max_length=24)
     max_auto_turns: int = Field(default=5, ge=1, le=100)
-    timeout_seconds: int = Field(default=900, ge=60, le=3600)
+    max_auto_tokens: int | None = Field(default=None, gt=0, le=9007199254740991, strict=True)
+    timeout_seconds: int | None = Field(default=None, ge=60, le=86400)
 
 
 class MessageInput(StrictModel):
+    context_references: list[ContextReference] | None = Field(default=None, max_length=50)
+    context_revision: int | None = Field(default=None, ge=0)
+    task_draft_id: UUID | None = None
     text: str = Field(min_length=1, max_length=12000)
     config_id: str = Field(min_length=1, max_length=64)
 
@@ -47,6 +53,9 @@ class ConfigurationOut(ConfigurationInput):
 
 
 class TurnOut(StrictModel):
+    context_references: list[ContextReference] = Field(default_factory=list)
+    artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    task_draft_id: str | None = None
     id: str
     conversation_id: str
     config_id: str
@@ -74,6 +83,22 @@ class CurrentTurn(StrictModel):
     id: str
     status: str
     error_code: str | None
+    created_at: str
+
+
+class TokenUsageBucket(StrictModel):
+    turns: int
+    total_tokens: int
+    unknown_turns: int
+
+
+class ResearchTokenUsage(StrictModel):
+    automatic: TokenUsageBucket
+    manual: TokenUsageBucket
+    total: TokenUsageBucket
+    max_auto_tokens: int | None
+    remaining_tokens: int | None
+    overrun_tokens: int | None
 
 
 class ChatState(StrictModel):
@@ -88,6 +113,7 @@ class ChatState(StrictModel):
     auto_turns_used: int
     manual_turns_used: int
     default_max_auto_turns: int
+    token_usage: ResearchTokenUsage
 
 
 class TurnPage(StrictModel):
@@ -102,6 +128,7 @@ class ModelEffort(StrictModel):
 
 
 class ModelEntry(StrictModel):
+    inputModalities: list[str] | None = None
     id: str
     model: str
     displayName: str
@@ -119,6 +146,9 @@ class ModelPage(StrictModel):
 
 class RuntimeOut(StrictModel):
     available: bool
+    worker_state: Literal['online', 'offline']
+    heartbeat_at: str | None
+    checked_at: str
     authenticated: bool = False
     account: dict[str, Any] | None = None
     models: list[ModelEntry] = Field(default_factory=list)

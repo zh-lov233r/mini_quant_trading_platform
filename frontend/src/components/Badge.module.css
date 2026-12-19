@@ -1,0 +1,6 @@
+.badge { display: inline-flex; align-items: center; padding: 4px 4px; border-radius: var(--radius-control); font-size: var(--font-meta); font-weight: 500; line-height: 1.5; white-space: nowrap; }
+.neutral { background: var(--neutral-bg); color: var(--neutral-ink); }
+.info { background: var(--selected); color: var(--accent-hover); }
+.success { background: var(--success-bg); color: var(--success); }
+.warning { background: var(--warning-bg); color: var(--warning); }
+.danger { background: var(--danger-bg); color: var(--danger); }

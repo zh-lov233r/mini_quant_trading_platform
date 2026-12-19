@@ -18,10 +18,10 @@ from psycopg.types.json import Jsonb
 
 try:
     from .backfill_daily_features import backfill_daily_features
-    from .run_daily_market_backfill import MaintenanceWindow
+    from .run_daily_market_backfill import MaintenanceWindow, MarketDataQualityError, _run_quality_check
 except ImportError:
     from backfill_daily_features import backfill_daily_features
-    from run_daily_market_backfill import MaintenanceWindow
+    from run_daily_market_backfill import MaintenanceWindow, MarketDataQualityError, _run_quality_check
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -736,7 +736,8 @@ def main() -> None:
                 end_date,
                 skip_features=args.skip_features,
             )
-            maintenance.succeed()
+            quality_report = _run_quality_check(args.database_url, end_date, strict=False, market='CN')
+            maintenance.succeed(quality_report=quality_report)
             return
 
         instruments = _fetch_instruments(client, selected)
@@ -789,6 +790,7 @@ def main() -> None:
             end_date,
             skip_features=args.skip_features,
         )
+        quality_report = _run_quality_check(args.database_url, end_date, strict=False, market='CN')
         if not selected and not args.skip_features:
             try:
                 from .signal_market_state import publish_ready, sync_cn_calendar
@@ -800,8 +802,10 @@ def main() -> None:
                 sync_cn_calendar(args.database_url,client,date.today(),date.today()+timedelta(days=60))
             except (ValueError, OSError) as exc:
                 print(f"Calendar refresh unavailable ({type(exc).__name__}); retention will wait for a trusted calendar")
-        maintenance.succeed()
+        maintenance.succeed(quality_report=quality_report)
     except (Exception, SystemExit) as exc:
+        if isinstance(exc, MarketDataQualityError):
+            maintenance.quality_report = exc.report
         if __package__:
             from .run_daily_market_backfill import redact_error
         else:

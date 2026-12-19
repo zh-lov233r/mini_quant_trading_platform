@@ -194,8 +194,7 @@ struct WeightedPivot {
 };
 
 std::optional<std::pair<double, double>> fit_line(
-    const std::vector<WeightedPivot>& pivots,
-    int minimum_span
+    const std::vector<WeightedPivot>& pivots
 ) {
     std::vector<std::pair<double, double>> slopes;
     for (std::size_t left_index = 0; left_index < pivots.size(); ++left_index) {
@@ -203,7 +202,7 @@ std::optional<std::pair<double, double>> fit_line(
         for (std::size_t right_index = left_index + 1U; right_index < pivots.size(); ++right_index) {
             const WeightedPivot& right = pivots[right_index];
             const int span = right.pivot->session_index - left.pivot->session_index;
-            if (span < minimum_span) continue;
+            if (span == 0) continue;
             slopes.emplace_back(
                 (right.pivot->price - left.pivot->price) / static_cast<double>(span),
                 std::sqrt(left.weight * right.weight)
@@ -236,9 +235,7 @@ std::optional<FitResult> fit_pivot_line(
     int current_index,
     const Config& config
 ) {
-    if (raw_pivots.size() < static_cast<std::size_t>(config.min_line_pivots)
-        || raw_pivots.back()->session_index - raw_pivots.front()->session_index
-            < config.min_line_span_sessions) {
+    if (raw_pivots.size() < static_cast<std::size_t>(config.min_line_pivots)) {
         return std::nullopt;
     }
     std::vector<WeightedPivot> pivots;
@@ -253,7 +250,7 @@ std::optional<FitResult> fit_pivot_line(
             ),
         });
     }
-    const auto initial = fit_line(pivots, config.min_line_span_sessions);
+    const auto initial = fit_line(pivots);
     if (!initial) return std::nullopt;
     const auto [initial_slope, initial_intercept] = *initial;
     std::vector<WeightedPivot> inliers;
@@ -265,12 +262,10 @@ std::optional<FitResult> fit_pivot_line(
             inliers.push_back(pivot);
         }
     }
-    if (inliers.size() < static_cast<std::size_t>(config.min_line_pivots)
-        || inliers.back().pivot->session_index - inliers.front().pivot->session_index
-            < config.min_line_span_sessions) {
+    if (inliers.size() < static_cast<std::size_t>(config.min_line_pivots)) {
         return std::nullopt;
     }
-    const auto refined = fit_line(inliers, config.min_line_span_sessions);
+    const auto refined = fit_line(inliers);
     if (!refined) return std::nullopt;
     const auto [slope, intercept] = *refined;
     std::vector<std::pair<double, double>> atrs;
@@ -397,14 +392,14 @@ RegimeEvidence classify_market_regime(
         set(result.payload, "upper_pivot_count", upper_pivots.size());
         return finish(Regime::Transition, "insufficient_pivot_structure");
     }
-    const int span = std::max(config.min_line_span_sessions, 1);
+    constexpr int direction_horizon_sessions = 10;
     const double half_width_ratio = config.zone_half_width_atr;
     const std::string lower_boundary_direction = direction(
-        lower->slope_per_session * span,
+        lower->slope_per_session * direction_horizon_sessions,
         std::max(lower->atr * half_width_ratio, 1e-12)
     );
     const std::string upper_boundary_direction = direction(
-        upper->slope_per_session * span,
+        upper->slope_per_session * direction_horizon_sessions,
         std::max(upper->atr * half_width_ratio, 1e-12)
     );
     const std::string lower_pivot_direction = pivot_direction(lower_pivots, half_width_ratio);
@@ -607,6 +602,20 @@ std::string_view name(Setup value) {
 
 double stored_zone_price(double value) {
     if (!std::isfinite(value)) throw std::invalid_argument("zone price must be finite");
+    // A shortest decimal lies within one ulp of its binary64 value. Allow for
+    // that error and the multiplication before rounding away from a decimal tie.
+    constexpr double scale = 1e10;
+    const double magnitude = std::abs(value);
+    if (magnitude <= 1e5) {
+        const double scaled = magnitude * scale;
+        const double fraction = scaled - std::floor(scaled);
+        const double error_bound = 4 * std::numeric_limits<double>::epsilon()
+            * std::max(1.0, scaled);
+        if (std::abs(fraction - 0.5) > error_bound) {
+            // Both the rounded integer (<= 10^15) and the divisor are exact.
+            return std::copysign(std::round(scaled) / scale, value);
+        }
+    }
     std::array<char, 64> buffer{};
     std::string shortest;
     for (int precision = 1; precision <= std::numeric_limits<double>::max_digits10; ++precision) {
@@ -1254,12 +1263,13 @@ const Candidate* select_candidate(const std::vector<Candidate>& candidates) {
     return eligible.front();
 }
 
-std::optional<Decision> resolve_exit(
+template<typename History>
+std::optional<Decision> resolve_exit_with_history(
     const PositionView& position,
     const Bar& bar,
     const Config& config,
     const RegimeEvidence& regime,
-    const SymbolState& state
+    const History& history
 ) {
     if (!position.entry_signal_features) return std::nullopt;
     const JsonObject* frozen = get<JsonObject>(*position.entry_signal_features, "support_resistance");
@@ -1277,8 +1287,8 @@ std::optional<Decision> resolve_exit(
             int elapsed = position.holding_days.value_or(0) + 1;
             if (const auto* signal_date = get<std::string>(*frozen, "signal_date")) {
                 const auto ordinal = date_ordinal(*signal_date);
-                elapsed = 1 + static_cast<int>(std::count_if(state.history.begin(), state.history.end(),
-                    [&](const Bar& past) { return past.date_ordinal > ordinal; }));
+                elapsed = 1 + static_cast<int>(std::count_if(history.begin(), history.end(),
+                    [&](const auto& past) { return past.date_ordinal > ordinal; }));
             }
             zone_line = *zone_line + std::max(slope, 0.0) * elapsed;
         }
@@ -1293,8 +1303,8 @@ std::optional<Decision> resolve_exit(
     const double initial_risk = *entry - initial_stop;
     if (const auto* signal_date = get<std::string>(*frozen, "signal_date")) {
         const auto ordinal = date_ordinal(*signal_date);
-        if (initial_risk > 0.0 && std::any_of(state.history.begin(), state.history.end(),
-            [&](const Bar& past) {
+        if (initial_risk > 0.0 && std::any_of(history.begin(), history.end(),
+            [&](const auto& past) {
                 return past.date_ordinal > ordinal
                     && past.close >= *entry + config.break_even_at_r * initial_risk;
             })) stop = std::max(stop, *entry);
@@ -1318,6 +1328,13 @@ std::optional<Decision> resolve_exit(
     set(metadata, "exit_regime", std::string(name(regime.regime)));
     set(metadata, "exit_regime_evidence", regime.payload);
     return Decision{Action::Sell, *reason, std::nullopt, std::move(metadata)};
+}
+
+std::optional<Decision> resolve_exit(const PositionView& position, const Bar& bar,
+    const Config& config, const RegimeEvidence& regime, const SymbolState& state) {
+    return state.replay_frozen_geometry
+        ? resolve_exit_with_history(position, bar, config, regime, state.replay_closes)
+        : resolve_exit_with_history(position, bar, config, regime, state.history);
 }
 
 void apply_current_bar_zone_state(
@@ -1447,7 +1464,7 @@ void rebuild_zones(SymbolState& state, const Bar& bar, const Config& config) {
         for (std::size_t i = 0; i < pivots.size(); ++i) {
             for (std::size_t j = i + 1; j < pivots.size(); ++j) {
                 const int span = pivots[j]->session_index - pivots[i]->session_index;
-                if (span < config.min_line_span_sessions) continue;
+                if (span == 0) continue;
                 const double slope = (pivots[j]->price - pivots[i]->price) / span;
                 std::vector<const Pivot*> members;
                 for (const Pivot* pivot : pivots) {
@@ -1596,8 +1613,10 @@ std::optional<Decision> advance_market_symbol(
         || bar.atr_14 <= 0.0) {
         return std::nullopt;
     }
-    const int session_index = static_cast<int>(state.history.size());
-    const bool has_cached_zones = !state.cached_zone_timeline.empty() || !state.cached_regime_timeline.empty();
+    const int session_index = static_cast<int>(state.replay_frozen_geometry
+        ? state.replay_closes.size() : state.history.size());
+    const bool has_cached_zones = !state.replay_frozen_geometry
+        && (!state.cached_zone_timeline.empty() || !state.cached_regime_timeline.empty());
     if (!state.cached_zone_timeline.empty()) activate_cached_zones(state, bar.date_ordinal);
 
     if (state.phase_start_ordinal == 0) {
@@ -1682,7 +1701,22 @@ std::optional<Decision> advance_market_symbol(
 
     RegimeEvidence regime;
     const bool has_cached_regimes = !state.cached_regime_timeline.empty();
-    if (has_cached_regimes) {
+    if (state.replay_frozen_geometry) {
+        // The interval starts on T. Until that date only the previous evidence is visible.
+        if (state.next_regime < state.cached_regime_timeline.size()
+            && state.cached_regime_timeline[state.next_regime].effective_from_ordinal == bar.date_ordinal) {
+            auto& transition = state.cached_regime_timeline[state.next_regime++];
+            regime.regime = transition.regime;
+            regime.reason_code = transition.reason_code;
+            regime.lower_zone_key = transition.lower_zone_key;
+            regime.upper_zone_key = transition.upper_zone_key;
+            regime.payload = std::move(transition.evidence);
+            record_regime_version(state, bar.date_ordinal, regime);
+        }
+        if (state.next_regime == 0) throw std::invalid_argument("missing frozen SR regime at current session");
+        regime.regime = state.current_regime;
+        regime.payload = state.current_regime_evidence;
+    } else if (has_cached_regimes) {
         regime = activate_cached_regime(state, bar.date_ordinal);
         record_regime_version(state, bar.date_ordinal, regime);
     } else {
@@ -1774,8 +1808,22 @@ std::optional<Decision> advance_market_symbol(
     }
 
     apply_current_bar_zone_state(state, bar, session_index, config);
+    if (state.replay_frozen_geometry) {
+        // Replay needs prior valid dates and closes for stops, and only the latest full bar.
+        state.replay_closes.push_back({bar.date_ordinal, bar.close});
+        state.history.clear();
+    }
     state.history.push_back(bar);
-    if (!has_cached_zones) {
+    if (state.replay_frozen_geometry) {
+        // A line first confirmed at T close can enter the channel only on the next bar.
+        while (state.next_zone_birth < state.frozen_zone_births.size()
+            && state.frozen_zone_births[state.next_zone_birth].valid_from_ordinal == bar.date_ordinal) {
+            Zone zone = std::move(state.frozen_zone_births[state.next_zone_birth++]);
+            record_zone_version(state, zone, bar.date_ordinal, ZoneStatus::Active);
+            const auto key = zone.zone_key;
+            state.zones.emplace(key, std::move(zone));
+        }
+    } else if (!has_cached_zones) {
         confirm_pivots(state, config);
         rebuild_zones(state, bar, config);
     } else if (!state.cached_zone_timeline.empty()) {

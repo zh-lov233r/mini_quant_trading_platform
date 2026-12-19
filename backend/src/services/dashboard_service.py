@@ -184,10 +184,13 @@ def build_dashboard_overview(db: Session, *, research: dict, scheduler: dict, ch
         .where(StrategyRun.mode == "paper", StrategyRun.config_snapshot["paper_trading"]["trigger"].as_string() == "scheduler")
         .order_by(StrategyRun.requested_at.desc(), StrategyRun.id.desc()).limit(1)).first()
     maintenance_status = maintenance.status if maintenance else "unknown"
+    limited_data = bool(maintenance and maintenance_status == 'ready' and maintenance.validation_scope == 'forward_only')
     research_status = {"disabled": "disabled", "idle": "healthy", "running": "healthy", "stopping": "degraded", "failed": "failed"}[research["state"]]
     system = [
-        dict(key="market_data", status={"ready": "healthy", "draining": "degraded", "updating": "degraded", "failed": "failed", "unknown": "unknown"}[maintenance_status],
-             reason=f"maintenance_{maintenance_status}", observed_at=maintenance.finished_at if maintenance else None),
+        dict(key="market_data", status='degraded' if limited_data else {"ready": "healthy", "draining": "degraded", "updating": "degraded", "failed": "failed", "unknown": "unknown"}[maintenance_status],
+             reason='maintenance_forward_only' if limited_data else f"maintenance_{maintenance_status}", observed_at=maintenance.finished_at if maintenance else None,
+             validation_scope=maintenance.validation_scope if maintenance else None,
+             quality_report=maintenance.quality_report if maintenance else None),
         dict(key="backtest", status="healthy" if worker["automation_available"] else "failed", reason="worker_available" if worker["automation_available"] else "worker_unavailable",
              active=worker["active_jobs"], capacity=worker["configured_concurrency"], queued=worker["queued_jobs"]),
         dict(key="research", status=research_status, reason=f"research_{research['state']}", enabled=research["enabled"],
@@ -206,6 +209,8 @@ def build_dashboard_overview(db: Session, *, research: dict, scheduler: dict, ch
     alert("overallocated", "critical", paper_alerts["overallocated"], "/paper-trading")
     if maintenance_status in {"failed", "draining", "updating"}:
         alert("maintenance_blocked", "critical" if maintenance_status == "failed" else "warning", 1, "/backtest-tasks", maintenance.updated_at)
+    if limited_data:
+        alert('maintenance_forward_only', 'warning', 1, '/research', maintenance.updated_at)
     alert("backtest_blocked", "warning", worker["queued_jobs"] if not worker["automation_available"] else 0, "/backtest-tasks")
     alert("research_blocked", "warning", waiting if research_status != "healthy" else 0, "/backtest-tasks")
     alert("backtests_failed", "warning", run_counts.failed, "/backtest-tasks", run_counts.failed_at)

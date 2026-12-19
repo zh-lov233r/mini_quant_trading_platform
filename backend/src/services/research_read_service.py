@@ -1,17 +1,20 @@
 """Read-only research lineage and visibility, using saved ownership and frozen windows."""
 from datetime import date
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import defer
 from src.models.tables import (ExperimentCandidate, ExperimentRound, ExperimentTrial,
     ResearchConclusion, ResearchExperiment, ResearchPlan, ResearchStep, ResearchTopic, Strategy, StrategyRun)
 
 
 def sealed_windows(db):
-    rows = db.execute(select(ResearchPlan.spec, ResearchStep.output_manifest)
+    approved = select(ResearchPlan.topic_id, func.max(ResearchPlan.revision).label('revision')).where(
+        ResearchPlan.approved_at.is_not(None)).group_by(ResearchPlan.topic_id).subquery()
+    rows = db.execute(select(ResearchPlan.spec['sealed_holdout'], ResearchStep.output_manifest['opened_at'].as_string())
+        .join(approved, and_(ResearchPlan.topic_id == approved.c.topic_id, ResearchPlan.revision == approved.c.revision))
         .outerjoin(ResearchStep, and_(ResearchStep.plan_id == ResearchPlan.id, ResearchStep.step_type == 'holdout'))
-        .where(ResearchPlan.approved_at.is_not(None)))
-    return [(date.fromisoformat(spec['sealed_holdout']['startDate']), date.fromisoformat(spec['sealed_holdout']['endDate']))
-        for spec, output in rows if spec.get('sealed_holdout') and not (output or {}).get('opened_at')]
+    )
+    return [(date.fromisoformat(holdout['startDate']), date.fromisoformat(holdout['endDate']))
+        for holdout, opened_at in rows if holdout and not opened_at]
 
 
 def window_sealed(windows, start, end):
@@ -95,9 +98,8 @@ def sealed_experiment_ids(db, experiments, windows):
         ExperimentTrial.experiment_id, ExperimentTrial.window_start, ExperimentTrial.window_end)
         .where(ExperimentTrial.experiment_id.in_(ids)).distinct()) if window_sealed(windows, start, end))
     verification_owners = {}
-    for identity, aggregate in db.execute(select(ExperimentCandidate.experiment_id, ExperimentCandidate.aggregate_metrics)
+    for identity, verification in db.execute(select(ExperimentCandidate.experiment_id, ExperimentCandidate.aggregate_metrics['verification'])
             .where(ExperimentCandidate.experiment_id.in_(ids))):
-        verification = aggregate.get('verification') if isinstance(aggregate, dict) else None
         if isinstance(verification, dict) and isinstance(verification.get('runId'), str):
             try:
                 run_id = UUID(verification['runId'])

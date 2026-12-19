@@ -27,7 +27,7 @@ The JSON output contains yearly eligible membership and exclusion observations. 
 
 ## Fixed candidate and time budget
 
-Discovery runs only `support_bounce`. Four fixed detector profiles cover minimum Pivot count/span, inlier tolerance, slope cap, zone half-width, and recency half-life, with three trigger profiles: 12 candidates and 48 trials total. Confirmed geometry is immutable, stock phases reset on close breaks or structural conflicts, and qualifying repeated trades in the same zone are allowed. The classifier adds no tunable parameter. A champion requires positive 2020 base and stress excess returns, then deterministic ordering by excess return, Sharpe, drawdown, concentration, and parameter hash.
+Discovery runs only `support_bounce`. Four fixed detector profiles cover minimum pivot count, inlier tolerance, slope cap, zone half-width, and recency half-life, with three trigger profiles: 12 candidates and 48 trials total. Confirmed geometry is immutable, stock phases reset on close breaks or structural conflicts, and qualifying repeated trades in the same zone are allowed. The classifier adds no tunable parameter. A champion requires positive 2020 base and stress excess returns, then deterministic ordering by excess return, Sharpe, drawdown, concentration, and parameter hash.
 
 The default plus the support-bounce champion enter the 2021, 2022, and 2023 folds. A calibrated champion must have positive base excess return in all three folds and is frozen by median annual excess return, worst drawdown, stress decay, then hash. Final trials are out-of-sample only and include `base_cache_replay` with identical base costs for exact comparison of events, signals, transactions, positions, and NAV. At most 78 trials are scheduled; unused capacity is never reassigned.
 
@@ -36,7 +36,7 @@ The public final decision is normalized to `validated`, `not_validated`, or `inc
 In addition to existing metrics, the v3 report covers days, duration, and transitions for all four regimes; zero-overlap and zero-gap timeline checks; candidate, admitted, rejected, filled, and return results by regime/setup; confirmed-downtrend exits and their post-exit/drawdown impact; and exact replay equality for both zone and regime caches. Any regime timeline integrity error fails the materialization before it can enter a research result.
 
 
-The current detector revision is 14 and state-logic revision is 4. Annual folds schedule 24 trials (2 candidates × 3 years × 4 sample/cost combinations), followed by at most 6 final trials. Start a new study; do not continue an earlier multi-mode protocol or reuse its materializations. For the read-only funnel, rejection-return audit, and optional market filtering, see [Strategy rules](support-resistance-strategy.md).
+The current detector revision is 15 and state-logic revision is 4. Annual folds schedule 24 trials (2 candidates × 3 years × 4 sample/cost combinations), followed by at most 6 final trials. Start a new study; do not continue an earlier multi-mode protocol or reuse its materializations. For the read-only funnel, rejection-return audit, and optional market filtering, see [Strategy rules](support-resistance-strategy.md).
 
 ## Reports
 

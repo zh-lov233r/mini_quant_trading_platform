@@ -1,5 +1,6 @@
 from datetime import date
 from io import BytesIO
+from http.client import IncompleteRead
 from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 from unittest import TestCase
@@ -13,6 +14,49 @@ from backend.utils.signal_market_state import coverage_is_ready, publish_ready
 
 
 class MarketBackfillRecoveryTests(TestCase):
+    def test_first_ex_action_quote_anchors_both_price_series_without_a_previous_close(self):
+        bars = [adjustments.BarRow(date(2024, 1, 2), 10, 10, 10, 10),
+                adjustments.BarRow(date(2024, 1, 3), 5, 5, 5, 5)]
+        actions = [adjustments.ActionRow(date(2024, 1, 2), 'cash_dividend', None, None, 103.75),
+                   adjustments.ActionRow(date(2024, 1, 2), 'reverse_split', 10, 1, None),
+                   adjustments.ActionRow(date(2024, 1, 3), 'split', 1, 2, None)]
+        rows = adjustments._compute_adjusted_rows(1, bars, actions)
+        self.assertEqual([row[7] for row in rows], [5, 5])
+        self.assertEqual([row[11] for row in rows], [10, 10])
+        self.assertEqual(rows[0][3], 1)
+        without_first_event = adjustments._compute_adjusted_rows(1, bars, actions[-1:])
+        self.assertEqual(rows, without_first_event)
+
+    def test_invalid_interior_dividend_does_not_inherit_the_first_quote_exception(self):
+        for previous, amount in ((None, 1), (10, 10), (10, 11)):
+            bars = [adjustments.BarRow(date(2024, 1, 2), previous, previous, previous, previous),
+                    adjustments.BarRow(date(2024, 1, 3), 5, 5, 5, 5)]
+            with self.subTest(previous=previous, amount=amount), self.assertRaises(ValueError):
+                adjustments._compute_adjusted_rows(1, bars,
+                    [adjustments.ActionRow(date(2024, 1, 3), 'cash_dividend', None, None, amount)])
+
+    def test_forward_adjustment_calculates_only_forward_fields(self):
+        bars = [adjustments.BarRow(date(2024, 1, 2), 100, 100, 100, 100),
+                adjustments.BarRow(date(2024, 1, 3), 50, 50, 50, 50)]
+        rows = adjustments._compute_adjusted_rows(1, bars,
+            [adjustments.ActionRow(date(2024, 1, 3), 'split', 1, 2, None)], validation_scope='forward_only')
+        self.assertEqual(rows, [(1, date(2024, 1, 2), .5, 50, 50, 50, 50),
+            (1, date(2024, 1, 3), 1, 50, 50, 50, 50)])
+        conn = MagicMock()
+        adjustments._flush_stage(conn, rows, validation_scope='forward_only')
+        cursor = conn.cursor.return_value.__enter__.return_value
+        self.assertIn(adjustments.APPLY_FORWARD_STAGE_SQL, [call.args[0] for call in cursor.execute.call_args_list])
+        self.assertNotIn('bwd_factor', adjustments.APPLY_FORWARD_STAGE_SQL)
+        for field in ('open_ba', 'high_ba', 'low_ba', 'close_ba'):
+            self.assertNotIn(field, adjustments.APPLY_FORWARD_STAGE_SQL)
+
+    def test_forward_only_scope_cannot_publish_signal_readiness(self):
+        from backend.utils import signal_market_state
+        with patch.object(signal_market_state.psycopg, 'connect') as connect:
+            with self.assertRaisesRegex(ValueError, 'requires full'):
+                publish_ready('unused', 'US', date(2024, 1, 2), date(2024, 1, 3), validation_scope='forward_only')
+            connect.assert_not_called()
+
     def test_new_split_repairs_pre_event_history(self):
         bars = [adjustments.BarRow(date(2026, 9, 3), 100, 100, 100, 100),
                 adjustments.BarRow(date(2026, 9, 4), 50, 50, 50, 50)]
@@ -31,6 +75,11 @@ class MarketBackfillRecoveryTests(TestCase):
             [adjustments.ActionRow(date(2026, 9, 4), 'cash_dividend', None, None, .32)])
         self.assertAlmostEqual(rows[0][7], 62.72)
         self.assertAlmostEqual(rows[1][7] / rows[0][7] - 1, -0.0006377551020407823)
+
+    def test_invalid_dividend_factor_is_not_silently_replaced_with_one(self):
+        for previous, amount in ((None, 1), (0, 1), (float('nan'), 1), (10, 10), (10, 11)):
+            with self.subTest(previous=previous, amount=amount), self.assertRaises(ValueError):
+                adjustments._event_factor_for_date(amount, previous)
 
     def test_catchup_keeps_recheck_window_and_older_gaps(self):
         args = SimpleNamespace(lookback_days=14,end_date='2026-09-08',start_date=None,cutoff_hour_ny=20)
@@ -89,9 +138,27 @@ class MarketBackfillRecoveryTests(TestCase):
         self.assertEqual(fetch.call_count,1)
         sleep.assert_not_called()
 
+    def test_incomplete_response_is_retried_from_the_start(self):
+        response = MagicMock()
+        response.__enter__.return_value.read.side_effect = [
+            IncompleteRead(b'{"results":["partial'), b'{"results":[1]}']
+        with patch.object(network.request, 'urlopen', return_value=response) as fetch, patch.object(network.time, 'sleep') as sleep:
+            self.assertEqual(network.fetch_json('https://api.massive.com', api_key='secret'), {'results': [1]})
+        self.assertEqual(fetch.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    def test_incomplete_response_exhausts_bounded_retries_without_body(self):
+        response = MagicMock()
+        response.__enter__.return_value.read.side_effect = IncompleteRead(b'private response data')
+        with patch.object(network.request, 'urlopen', return_value=response) as fetch, patch.object(network.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError, r'^Massive request failed after 5 attempts \(IncompleteRead\)$'):
+                network.fetch_json('https://api.massive.com', api_key='secret')
+        self.assertEqual(fetch.call_count, 5)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4, 8])
+
     def test_step_failure_keeps_reason_and_redacts_credentials(self):
         error = subprocess.CalledProcessError(1,['child'],stderr='RuntimeError: DNS failed apiKey=secret\npostgresql://user:password@host/db')
-        with patch.object(runner.subprocess,'run',side_effect=error),patch('builtins.print'):
+        with patch.object(runner.subprocess,'run',side_effect=error),patch('builtins.print') as output:
             with self.assertRaises(RuntimeError) as captured:
                 runner._run_step('sync-security-master',runner.REPO_ROOT/'child.py',[],database_url='postgresql://user:password@host/db')
         message=str(captured.exception)
@@ -99,6 +166,7 @@ class MarketBackfillRecoveryTests(TestCase):
         self.assertIn('DNS failed',message)
         self.assertNotIn('secret',message)
         self.assertNotIn('password',message)
+        self.assertTrue(any('status=failed elapsed_seconds=' in str(call) for call in output.call_args_list))
 
     def test_refresh_rejects_invalid_vendor_bar_before_staging(self):
         from datetime import datetime, timezone

@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import Badge from "@/components/Badge";
 import { useI18n } from "@/i18n/provider";
 import { formatDateTime } from "@/utils/strategy";
+import { formatBacktestQuantity } from "@/utils/backtestTransactions";
 
 import { DenseDataTable } from "./DenseDataTable";
 
@@ -31,7 +32,7 @@ export default function BacktestTransactionsDenseTable({ rows }: { rows: Backtes
     { id: "time", header: isZh ? "时间" : "Time", accessor: (row: BacktestTransactionDenseRow) => row.ts || "", cell: (value: unknown) => formatDateTime(String(value || ""), locale), sortable: true, width: 190 },
     { id: "side", header: isZh ? "方向" : "Side", accessor: (row: BacktestTransactionDenseRow) => row.side, cell: (value: unknown) => <Badge tone={value === "BUY" ? "success" : "warning"}>{String(value)}</Badge>, sortable: true, filterable: true, width: 100 },
     { id: "symbol", header: isZh ? "标的" : "Symbol", accessor: (row: BacktestTransactionDenseRow) => row.symbol, sortable: true, filterable: true, width: 110 },
-    { id: "qty", header: isZh ? "成交股数" : "Shares Filled", accessor: (row: BacktestTransactionDenseRow) => row.qty, cell: (value: unknown) => `${Number(value).toLocaleString(locale, { maximumFractionDigits: 4 })}${isZh ? " 股" : " shares"}`, sortable: true, width: 150 },
+    { id: "qty", header: isZh ? "成交股数" : "Shares Filled", accessor: (row: BacktestTransactionDenseRow) => row.qty, cell: (value: unknown) => `${formatBacktestQuantity(Number(value), locale)}${isZh ? " 股" : " shares"}`, sortable: true, width: 150 },
     { id: "price", header: isZh ? "成交价" : "Price", accessor: (row: BacktestTransactionDenseRow) => row.price, cell: (value: unknown) => formatCurrency(Number(value), locale), sortable: true, width: 130 },
     { id: "fee", header: isZh ? "费用" : "Fee", accessor: (row: BacktestTransactionDenseRow) => row.fee, cell: (value: unknown) => formatCurrency(typeof value === "number" ? value : null, locale), sortable: true, width: 120 },
     { id: "cash", header: isZh ? "现金流" : "Cash Flow", accessor: (row: BacktestTransactionDenseRow) => row.netCashFlow, cell: (value: unknown) => formatCurrency(typeof value === "number" ? value : null, locale), sortable: true, width: 140 },

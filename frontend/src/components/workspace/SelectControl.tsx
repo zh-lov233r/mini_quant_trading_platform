@@ -1,3 +1,6 @@
+import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
+import {useContext,useEffect,useState} from 'react';
+import {ResearchAppearanceContext,researchAppearance} from '../research/ResearchAppearance';
 import { Select } from "radix-ui";
 import type { CSSProperties, ReactNode } from "react";
 
@@ -30,11 +33,14 @@ export interface SelectControlProps {
   className?: string;
   placeholder?: string;
   style?: CSSProperties;
-  layer?: number;
+  layer?: number | string;
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
 }
+
+const EMPTY_VALUE = "__workspace_empty__";
+const radixValue = (value: SelectControlValue) => normalizeSelectControlValue(value) || EMPTY_VALUE;
 
 export function SelectControl({
   value,
@@ -54,15 +60,19 @@ export function SelectControl({
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
 }: SelectControlProps) {
+  const researchTheme=useContext(ResearchAppearanceContext);
+ const workspaceActive=useWorkspaceActive();
+  const [open,setOpen]=useState(false);
+  useEffect(()=>{if(!workspaceActive)setOpen(false);},[workspaceActive]);
   const normalizedValue = normalizeSelectControlValue(value);
   const selectedOption = options.find(
     (option) => normalizeSelectControlValue(option.value) === normalizedValue,
   );
 
   return (
-    <Select.Root
-      value={normalizedValue}
-      onValueChange={onValueChange}
+    <Select.Root open={open && workspaceActive} onOpenChange={setOpen}
+      value={radixValue(value)}
+      onValueChange={value => onValueChange(value === EMPTY_VALUE ? "" : value)}
       disabled={disabled || options.length === 0}
       required={required}
       name={name}
@@ -89,13 +99,13 @@ export function SelectControl({
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal>
-        <Select.Content className={styles.content} style={layer === undefined ? undefined : {zIndex: layer}} position="popper" sideOffset={6} collisionPadding={12}>
+        <Select.Content className={`${styles.content} ${researchTheme?researchAppearance:''}`} style={layer === undefined ? undefined : {zIndex: layer}} position="popper" sideOffset={6} collisionPadding={12}>
           <Select.ScrollUpButton className={styles.scrollButton} aria-hidden="true">⌃</Select.ScrollUpButton>
           <Select.Viewport className={styles.viewport}>
             {options.map((option) => (
               <Select.Item
                 key={normalizeSelectControlValue(option.value)}
-                value={normalizeSelectControlValue(option.value)}
+                value={radixValue(option.value)}
                 disabled={option.disabled}
                 className={styles.option}
               >

@@ -117,6 +117,7 @@ def _candidate_out(item: ExperimentCandidate) -> ExperimentCandidateOut:
         roundId=item.round_id,
         ordinal=item.ordinal,
         overrides=item.parameter_overrides or {},
+        isBaseline=item.is_baseline,
         params=item.params or {},
         paramsHash=item.params_hash,
         rationale=item.rationale,

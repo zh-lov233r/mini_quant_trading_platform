@@ -30,6 +30,8 @@ export const enUSMessages: MessageSchema = {
     requestFailed: "Request failed with status {status}",
   },
   nav: {
+    knowledge: "Knowledge Library",
+    eventRisk: "Event risk",
     signals: "Signal Center",
     dashboard: "Operations Overview",
     strategies: "Strategies",

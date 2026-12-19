@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from hashlib import sha256
 from math import isfinite
 from time import perf_counter
@@ -37,7 +38,7 @@ from src.services.native_support_state import (
 
 
 BATCH_INSERT_SIZE = 5_000
-AUDIT_SCHEMA_VERSION = 2
+AUDIT_SCHEMA_VERSION = 3
 MATERIALIZATION_EVENT_TYPES = frozenset({
     "touch",
     "invalidation",
@@ -46,7 +47,6 @@ MATERIALIZATION_EVENT_TYPES = frozenset({
     "entry_channel_started",
     "entry_channel_ended",
 })
-NUMERIC_24_10_ABS_LIMIT = 100_000_000_000_000.0
 NUMERIC_20_10_ABS_LIMIT = 10_000_000_000.0
 PersistenceProgressCallback = Callable[[str, int, int], None]
 CancellationCheck = Callable[[], bool]
@@ -124,6 +124,8 @@ def find_reusable_materialization(
     symbols: list[str],
     coverage_start: date,
     coverage_end: date,
+    research_input_fingerprint: str | None = None,
+    frozen_geometry_key: str | None = None,
 ) -> SupportResistanceMaterialization | None:
     metadata = runtime["params"].get("metadata", {}) or {}
     algorithm_version = str(metadata.get("algorithm_version") or "pivot-slope-regime-v3")
@@ -132,6 +134,10 @@ def find_reusable_materialization(
         or "forward_adjusted_preferred_unadjusted_fallback"
     )
     detector = normalized_detector_params(runtime["params"])
+    if research_input_fingerprint is not None:
+        detector["research_input_fingerprint"] = research_input_fingerprint
+    if frozen_geometry_key is not None:
+        detector["frozen_geometry_key"] = frozen_geometry_key
     symbols_hash = universe_hash(symbols)
     candidates = db.execute(
         select(SupportResistanceMaterialization)
@@ -254,6 +260,8 @@ def persist_support_resistance_run(
     symbols: list[str],
     coverage_start: date,
     coverage_end: date,
+    research_input_fingerprint: str | None = None,
+    frozen_geometry_key: str | None = None,
     persist_run_events: bool = True,
     performance: dict[str, Any] | None = None,
     progress_callback: PersistenceProgressCallback | None = None,
@@ -269,6 +277,10 @@ def persist_support_resistance_run(
         or "forward_adjusted_preferred_unadjusted_fallback"
     )
     detector = normalized_detector_params(runtime["params"])
+    if research_input_fingerprint is not None:
+        detector["research_input_fingerprint"] = research_input_fingerprint
+    if frozen_geometry_key is not None:
+        detector["frozen_geometry_key"] = frozen_geometry_key
     normalized_symbols = sorted({str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()})
     symbols_hash = universe_hash(normalized_symbols)
     candidates = db.execute(
@@ -695,6 +707,20 @@ def _validate_regime_versions(
         raise ValueError(f"{symbol}: regime versions must be contiguous and one-based")
 
 
+PRICE_FIELDS = ('center_price', 'lower_price', 'upper_price', 'atr_width', 'slope_per_session',
+    'end_center_price', 'end_lower_price', 'end_upper_price')
+
+
+def _quantize_prices(row: dict[str, Any]) -> None:
+    # PostgreSQL NUMERIC(p,10) formerly performed this rounding. Keep that scale
+    # explicitly while allowing the entire finite native double integer domain.
+    with localcontext() as context:
+        context.prec = 330
+        for key in PRICE_FIELDS:
+            if key in row and row[key] is not None and isfinite(float(row[key])):
+                row[key] = Decimal(str(row[key])).quantize(Decimal('0.0000000001'), rounding=ROUND_HALF_UP)
+
+
 def _zone_version_rows(
     materialization: SupportResistanceMaterialization,
     state: SupportResistanceState | NativeSupportState,
@@ -788,6 +814,7 @@ def _zone_version_rows(
                         "last_inside": payload["last_inside"],
                     },
                 }
+                _quantize_prices(row)
                 _validate_persisted_zone_row(row)
                 yield row
 
@@ -810,10 +837,10 @@ def _validate_persisted_zone_row(row: dict[str, Any]) -> None:
     if row["status"] not in {"active", "expired", "broken", "transformed"}:
         raise ValueError(f"{identity}: invalid zone status")
     if any(
-        not isfinite(value) or abs(value) >= NUMERIC_24_10_ABS_LIMIT
+        not isfinite(value)
         for value in values.values()
     ):
-        raise ValueError(f"{identity}: zone geometry exceeds the NUMERIC(24,10) domain")
+        raise ValueError(f"{identity}: zone geometry exceeds the finite native price domain")
     if (
         values["atr_width"] <= 0
         or values["lower_price"] <= 0
@@ -939,6 +966,7 @@ def _materialization_event_rows(
 
 def _validated_event_rows(rows: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
     for row in rows:
+        _quantize_prices(row)
         _validate_run_event_row(row)
         yield row
 
@@ -1017,6 +1045,8 @@ def _validate_run_event_row(row: dict[str, Any]) -> None:
         raise ValueError(f"{identity}: posterior sample count is negative")
     lower = row.get("lower_price")
     upper = row.get("upper_price")
+    if any(not isfinite(float(value)) or float(value) <= 0 for value in (lower, upper) if value is not None):
+        raise ValueError(f"{identity}: event geometry exceeds the finite positive native price domain")
     if lower is not None and upper is not None:
         lower_value = float(lower)
         upper_value = float(upper)
@@ -1025,10 +1055,8 @@ def _validate_run_event_row(row: dict[str, Any]) -> None:
             or not isfinite(upper_value)
             or lower_value <= 0
             or lower_value > upper_value
-            or abs(lower_value) >= NUMERIC_24_10_ABS_LIMIT
-            or abs(upper_value) >= NUMERIC_24_10_ABS_LIMIT
         ):
-            raise ValueError(f"{identity}: event geometry exceeds the NUMERIC(24,10) domain")
+            raise ValueError(f"{identity}: event geometry exceeds the finite positive native price domain")
     _validate_strict_json(row["payload"], f"{identity}: event payload")
 
 

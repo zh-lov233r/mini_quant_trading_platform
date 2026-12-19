@@ -1,0 +1,40 @@
+.surface1 { margin: 0; padding: 0 0 48px; font-family: var(--font-ui); color: var(--ink); }
+.surface2 { margin-bottom: 16px; display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
+.surface3 { padding: 8px 12px; font-weight: 700; cursor: pointer; }
+.surface4 { color: var(--danger); margin-bottom: 16px; }
+.surface5 { margin-bottom: 16px; padding: 12px 12px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); color: var(--muted); line-height: 1.6; }
+.surface6 { display: flex; flex-direction: column; gap: 16px; }
+.surface7 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.surface8 { color: var(--muted); line-height: 1.5; }
+.surface9 { margin-top: 0; }
+.surface10 { margin-bottom: 12px; color: var(--muted); font-size: var(--font-body); line-height: 1.6; }
+.surface11 { color: var(--muted); font-size: var(--font-body); line-height: 1.6; }
+.surface12 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+.surface13 { color: var(--muted); font-size: var(--font-meta); margin-top: 4px; }
+.surface14 { display: grid; gap: 12px; }
+.surface15 { margin-top: 0; color: var(--muted); line-height: 1.6; }
+.surface16 { padding: 12px 16px; font-weight: 600; cursor: pointer; }
+.surface17 { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: var(--font-body); line-height: 1.6; color: var(--ink); }
+.surface18 { color: var(--danger); }
+.cardStatic { padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); color: var(--ink); box-shadow: none; }
+.boxStatic { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; }
+.inputStatic { padding: 12px; border: 1px solid var(--control-line); border-radius: var(--radius-control); font-size: var(--font-body); background: var(--panel); color: var(--ink); font-family: var(--font-ui); }
+.static1 { padding: 12px; border: 1px solid var(--control-line); border-radius: var(--radius-control); font-size: var(--font-body); background: var(--panel); color: var(--ink); font-family: var(--font-ui); min-height: 90px; resize: vertical; }
+.static2 { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; margin-top: 12px; }
+.groupedPanelStatic { padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); }
+.groupedPanelTitleStatic { margin: 0 0 4px; font-size: var(--font-meta); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.groupedPanelHintStatic { margin: 0 0 12px; color: var(--muted); font-size: var(--font-body); line-height: 1.55; }
+.groupedGridStatic { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.groupedBoxStatic { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.groupedCompactGridStatic { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.static3 { display: flex; flex-direction: row; gap: 8px; margin: 0; align-items: center; }
+.static4 { padding: 12px; border: 1px solid var(--control-line); border-radius: var(--radius-control); font-size: var(--font-body); background: var(--panel); color: var(--ink); font-family: var(--font-mono); min-height: 320px; resize: vertical; }
+.inline1 { padding: 8px 12px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); color: var(--ink); font-weight: 700; font-family: var(--font-ui); }
+.inline2 { padding: 8px 12px; border-radius: var(--radius-control); border: none; background: var(--selected); color: var(--ink); font-weight: 700; font-family: var(--font-ui); }
+.inline3 { display: grid; gap: 16px; align-items: start; }
+.boxStatic, .groupedBoxStatic, .cardStatic, .groupedPanelStatic { min-width:0; }
+.surface7 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.surface12 { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.groupedGridStatic { grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); }
+.groupedCompactGridStatic { grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); }
+@media(max-width:767px) { .surface7,.surface12 { grid-template-columns:minmax(0,1fr); } }

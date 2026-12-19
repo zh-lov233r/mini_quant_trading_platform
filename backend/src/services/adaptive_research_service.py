@@ -9,8 +9,8 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.models.tables import ExperimentCandidate, ExperimentRound, ExperimentTrial, ResearchExperiment, Strategy, StrategyRun
-from src.schemas.research import AdaptiveCandidateProposal, AdaptiveExperimentSpec, CandidatePromotionRequest, CategoryStudyValidationRequest, ExperimentRoundSubmit
+from src.models.tables import ExperimentCandidate, ExperimentRound, ExperimentTrial, ResearchExperiment, ResearchPlan, ResearchStep, Strategy, StrategyRun
+from src.schemas.research import AdaptiveCandidateProposal, AdaptiveExperimentSpec, CategoryStudyValidationRequest, ExperimentRoundSubmit
 from src.services.research_experiment_service import (
     ExperimentConflictError,
     ExperimentNotFoundError,
@@ -19,10 +19,9 @@ from src.services.research_experiment_service import (
     build_experiment_report,
     canonical_hash,
 )
-from src.services.backtest_job_service import enqueue_backtest_job
 from src.services.market_data_maintenance_service import assert_market_data_submission_allowed
-from src.services.strategy_registry import build_strategy_catalog, extract_description
-from src.services.strategy_service import create_strategy_version, validate_strategy_params
+from src.services.strategy_registry import build_strategy_catalog, extract_description, require_strategy_algorithm
+from src.services.strategy_service import validate_strategy_params
 
 
 MAX_ADAPTIVE_ROUNDS = 5
@@ -248,6 +247,16 @@ def _trial_definitions(
     return result
 
 
+def _remaining_trial_budget(db, experiment, spec, current_trials):
+    remaining = spec.search_policy.max_trials - current_trials
+    plan = db.scalar(select(ResearchPlan).join(ResearchStep, ResearchStep.plan_id == ResearchPlan.id)
+        .where(ResearchStep.experiment_id == experiment.id))
+    if plan is not None:
+        from src.research.budgets import plan_budget
+        remaining = min(remaining, plan_budget(db, plan)['remaining'])
+    return remaining
+
+
 def _create_round(
     db: Session,
     *,
@@ -256,10 +265,10 @@ def _create_round(
     round_ordinal: int,
     proposals: Iterable[AdaptiveCandidateProposal],
 ) -> ExperimentRound:
-    strategy = db.get(Strategy, spec.strategy_id)
-    if strategy is None:
+    strategy = db.get(Strategy, spec.strategy_id) if spec.strategy_id else None
+    if strategy is None and not spec.runtime_artifact_id:
         raise ValueError("strategy not found")
-    if strategy.strategy_type != spec.strategy_type:
+    if strategy and strategy.strategy_type != spec.strategy_type and not spec.runtime_artifact_id:
         raise ValueError("strategyType does not match the created draft")
     base_params = experiment.run_manifest["baseParams"]
     symbols = list(experiment.run_manifest["universe"].get("symbols") or [])
@@ -276,10 +285,20 @@ def _create_round(
         ).scalars()
     )
     normalized: list[tuple[AdaptiveCandidateProposal, dict[str, Any], str]] = []
+    baseline = experiment.run_manifest.get('baseline')
+    baseline_hash = baseline['params_hash'] if baseline else None
+    if baseline and baseline_hash not in existing_hashes:
+        normalized.append((AdaptiveCandidateProposal.model_construct(overrides={}, rationale='Frozen original strategy baseline'), baseline['params'], baseline_hash))
     for proposal in proposals:
-        params = _normalize_candidate(
+        if spec.runtime_artifact_id:
+            from src.research.artifact_runtime import normalize_candidate
+            params = _apply_scalar_overrides(base_params, proposal.overrides)
+            params['universe'] = {'symbols': symbols, 'selection_mode': 'point_in_time_liquid' if universe_policy else 'stock_basket', **({'policy': universe_policy} if universe_policy else {})}
+            params = normalize_candidate(db, spec.runtime_artifact_id, params)
+        else:
+            params = _normalize_candidate(
             db,
-            strategy_type=strategy.strategy_type,
+            strategy_type=spec.strategy_type,
             base_params=base_params,
             overrides=proposal.overrides,
             symbols=symbols,
@@ -301,10 +320,10 @@ def _create_round(
             )
         ).scalar_one()
     )
-    remaining = spec.search_policy.max_trials - current_trials
+    remaining = _remaining_trial_budget(db, experiment, spec, current_trials)
     if remaining < per_candidate:
         raise ExperimentConflictError("max_trials_reached")
-    normalized = normalized[: min(MAX_CANDIDATES_PER_ROUND, remaining // per_candidate)]
+    normalized = normalized[: min(MAX_CANDIDATES_PER_ROUND + int(bool(baseline and baseline_hash not in existing_hashes)), remaining // per_candidate)]
 
     round_row = ExperimentRound(
         experiment_id=experiment.id,
@@ -329,6 +348,7 @@ def _create_round(
             experiment_id=experiment.id,
             round_id=round_row.id,
             ordinal=ordinal,
+            is_baseline=params_hash == baseline_hash,
             parameter_overrides=dict(sorted(proposal.overrides.items())),
             params=params,
             params_hash=params_hash,
@@ -365,14 +385,16 @@ def create_category_study(
         if existing.research_topic_id == research_topic_id and (existing.run_manifest or {}).get("requestHash") == request_hash:
             return existing
         raise ExperimentConflictError("idempotency key was used with a different category study")
-    assert_market_data_submission_allowed(db)
+    assert_market_data_submission_allowed(db,
+        required_scope='forward_only' if frozen is not None and study_kind == 'adaptive_category' else 'full')
 
-    strategy = db.get(Strategy, spec.strategy_id)
-    if strategy is None:
+    strategy = db.get(Strategy, spec.strategy_id) if spec.strategy_id else None
+    if strategy is None and not spec.runtime_artifact_id:
         raise ValueError("strategy not found")
-    if strategy.strategy_type != spec.strategy_type:
+    if strategy and strategy.strategy_type != spec.strategy_type and not spec.runtime_artifact_id:
         raise ValueError("strategyType does not match the draft strategy")
     if frozen is None:
+        require_strategy_algorithm(strategy)
         base_params = validate_strategy_params(db, strategy_type=strategy.strategy_type,
             params=strategy.params, description=extract_description(strategy.params))
         symbols, universe = _load_universe(db, spec)
@@ -381,6 +403,14 @@ def create_category_study(
         universe = frozen["universe"]
         symbols = universe.get("symbols", [])
     now = datetime.now(UTC)
+    event_context = None
+    if spec.event_risk:
+        from src.services.event_risk_execution import freeze_event_risk_context
+        event_context = ((frozen or {}).get('preflight') or {}).get('event_risk_context')
+        if event_context is None:
+            event_context = freeze_event_risk_context(db, universe['instrumentIds'],
+                min(spec.in_sample.start_date, spec.out_of_sample.start_date),
+                max(spec.in_sample.end_date, spec.out_of_sample.end_date), spec.event_risk)
     experiment = ResearchExperiment(
         parent_experiment_id=parent_experiment_id,
         study_kind=study_kind,
@@ -390,13 +420,16 @@ def create_category_study(
         spec=spec.model_dump(mode="json", by_alias=True) | {"researchMode": "adaptive_category"},
         run_manifest={
             "requestHash": request_hash,
-            "strategyId": str(strategy.id),
+            "strategyId": str(strategy.id) if strategy else None,
             "strategyVersion": frozen["strategy"]["version"] if frozen else strategy.version,
-            "strategyType": strategy.strategy_type,
+            "strategyType": spec.strategy_type,
+            "runtimeArtifactId": str(spec.runtime_artifact_id) if spec.runtime_artifact_id else None,
+            "baseline": frozen.get('baseline') if frozen else None,
             "universe": universe,
             "policyStartedAt": now.isoformat(),
-            "algorithmRevision": frozen["strategy"]["algorithm_revision"] if frozen else _catalog_item(strategy.strategy_type)["algorithm_revision"],
+            "algorithmRevision": frozen["strategy"]["algorithm_revision"] if frozen else strategy.algorithm_revision,
             "baseParams": base_params,
+            **({'eventRiskContext': event_context} if event_context else {}),
         },
         progress={},
     )
@@ -657,7 +690,7 @@ def finalize_adaptive_round_if_ready(db: Session, experiment: ResearchExperiment
         stop_reason = "no_valid_candidates"
     elif current_round.ordinal >= spec.search_policy.max_rounds:
         stop_reason = "max_rounds_reached"
-    elif trial_count >= spec.search_policy.max_trials:
+    elif _remaining_trial_budget(db, experiment, spec, trial_count) < len(spec.sample_kinds) * len(spec.cost_scenarios):
         stop_reason = "max_trials_reached"
     if stop_reason:
         manifest["termination"] = {
@@ -678,150 +711,6 @@ def finalize_adaptive_round_if_ready(db: Session, experiment: ResearchExperiment
     experiment.finished_at = None
     experiment.report = build_adaptive_report(db, experiment)
     return True
-
-
-def promote_candidates(
-    db: Session,
-    experiment_id: UUID,
-    payload: CandidatePromotionRequest,
-    *,
-    idempotency_key: str,
-) -> list[Strategy]:
-    experiment = db.get(ResearchExperiment, experiment_id)
-    if experiment is None:
-        raise ExperimentNotFoundError(str(experiment_id))
-    if experiment.research_topic_id != payload.research_topic_id:
-        raise ExperimentConflictError("topic does not own this experiment")
-    if experiment.status not in _TERMINAL:
-        raise ExperimentConflictError("experiment is not terminal")
-    if not payload.candidate_ids:
-        return []
-    assert_market_data_submission_allowed(db)
-    candidates = list(
-        db.execute(
-            select(ExperimentCandidate).where(
-                ExperimentCandidate.experiment_id == experiment.id,
-                ExperimentCandidate.id.in_(payload.candidate_ids),
-            )
-        ).scalars()
-    )
-    if len(candidates) != len(set(payload.candidate_ids)):
-        raise ValueError("one or more candidates do not belong to the experiment")
-    if any(item.pareto_rank not in {1, 2} for item in candidates):
-        raise ValueError("only Pareto rank 1-2 candidates can be promoted")
-    candidates.sort(key=lambda item: (item.pareto_rank or 99, item.params_hash))
-    verification_pending = False
-    for candidate in candidates:
-        aggregate = dict(candidate.aggregate_metrics or {})
-        verification = aggregate.get("verification")
-        if isinstance(verification, dict) and verification.get("status") == "completed":
-            continue
-        if isinstance(verification, dict) and verification.get("status") == "failed":
-            raise ExperimentConflictError(
-                f"candidate {candidate.id} verification failed; promotion is blocked"
-            )
-        if isinstance(verification, dict) and verification.get("status") in {"queued", "running"}:
-            verification_pending = True
-            continue
-        base_oos = next(
-            (
-                item
-                for item in candidate.trials
-                if item.status == "completed"
-                and item.sample_kind == "out_of_sample"
-                and item.cost_scenario.lower() == "base"
-            ),
-            None,
-        )
-        if base_oos is None:
-            raise ExperimentConflictError(
-                f"candidate {candidate.id} has no completed OOS/base summary evidence"
-            )
-        strategy = db.get(Strategy, UUID(str((experiment.spec or {})["strategyId"])))
-        if strategy is None:
-            raise ExperimentConflictError("research strategy no longer exists")
-        universe = (experiment.run_manifest or {}).get("universe") or {}
-        symbols = list(universe.get("symbols") or [])
-        costs = dict(base_oos.cost_config or {})
-        run = StrategyRun(
-            strategy_id=strategy.id,
-            strategy_version=strategy.version,
-            mode="backtest",
-            status="queued",
-            window_start=base_oos.window_start,
-            window_end=base_oos.window_end,
-            initial_cash=float((experiment.spec or {})["initialCash"]),
-            benchmark_symbol=(experiment.spec or {}).get("benchmarkSymbol"),
-            config_snapshot={
-                **dict(base_oos.params or {}),
-                "run_options": {"persist_level": "full", "source": "verification"},
-            },
-        )
-        db.add(run)
-        db.flush()
-        enqueue_backtest_job(
-            db,
-            run=run,
-            source="verification",
-            priority=20,
-            payload={
-                "strategy_id": str(strategy.id),
-                "candidate_id": str(candidate.id),
-                "start_date": base_oos.window_start.isoformat(),
-                "end_date": base_oos.window_end.isoformat(),
-                "initial_cash": float((experiment.spec or {})["initialCash"]),
-                "benchmark_symbol": (experiment.spec or {}).get("benchmarkSymbol"),
-                "commission_bps": float(costs.get("commissionBps", 0)),
-                "commission_min": float(costs.get("commissionMin", 0)),
-                "slippage_bps": float(costs.get("slippageBps", 0)),
-                "universe_symbols": None if universe.get("universePolicy") else symbols,
-                "universe_metadata": universe,
-                "universe_policy": universe.get("universePolicy"),
-                "runtime_params_override": base_oos.params,
-                "persist_level": "full",
-                "expected_metrics": dict(base_oos.metrics or {}),
-                "metric_tolerance": VERIFICATION_METRIC_TOLERANCE,
-            },
-        )
-        aggregate["verification"] = {
-            "status": "queued",
-            "runId": str(run.id),
-            "sourceTrialId": str(base_oos.id),
-        }
-        candidate.aggregate_metrics = aggregate
-        verification_pending = True
-    if verification_pending:
-        db.commit()
-        raise ExperimentConflictError(
-            "full verification runs were queued; promotion remains blocked until they complete"
-        )
-    promoted: list[Strategy] = []
-    for candidate in candidates:
-        metadata = candidate.params.setdefault("metadata", {})
-        metadata["research_lineage"] = {
-            "researchTopicId": experiment.research_topic_id,
-            "experimentId": str(experiment.id),
-            "candidateId": str(candidate.id),
-            "backtestRunIds": [
-                str(item.backtest_run_id) for item in candidate.trials if item.backtest_run_id
-            ],
-            "paramsHash": candidate.params_hash,
-            "verificationRunId": (candidate.aggregate_metrics or {}).get("verification", {}).get("runId"),
-        }
-        name = f"{(experiment.spec or {}).get('name') or 'Research'} · Pareto R{candidate.pareto_rank} · {candidate.params_hash[:8]}"
-        strategy = create_strategy_version(
-            db,
-            name=name,
-            strategy_type=str((experiment.spec or {}).get("strategyType")),
-            params=candidate.params,
-            description=f"Promoted from adaptive experiment {experiment.id}",
-            status="draft",
-            idempotency_key=f"{idempotency_key}:{candidate.params_hash}",
-        )
-        candidate.promoted_strategy_id = strategy.id
-        promoted.append(strategy)
-    db.commit()
-    return promoted
 
 
 def list_rounds(db: Session, experiment_id: UUID) -> list[ExperimentRound]:

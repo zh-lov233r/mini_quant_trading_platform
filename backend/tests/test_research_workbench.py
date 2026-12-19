@@ -3,7 +3,7 @@ from unittest import TestCase
 from uuid import uuid4
 from sqlalchemy import event, select
 from backend.tests import test_research_controller as fixtures
-from src.models.tables import AITask, CodexConversation, CodexTurn, ResearchTopic, ResearchPlan, ExperimentTrial, ResearchConclusion
+from src.models.tables import AITask, CodexConversation, CodexTurn, CodexRuntime, ResearchTopic, ResearchPlan, ExperimentTrial, ResearchConclusion
 from src.research import workbench, workspace
 from src.research.service import ResearchError
 from src.research.schemas import ExperimentWorkspaceOut, WorkspaceSummaryOut
@@ -18,13 +18,13 @@ class WorkbenchTests(TestCase):
     def test_ai_activity_and_attention_filters_agree(self):
         topic_id=self.topic['id'];topic=self.db.get(ResearchTopic,topic_id)
         conv=CodexConversation(id=topic_id,topic_id=topic_id,config_id='chosen',paused=False)
-        self.db.add(conv);self.db.commit()
+        self.db.add_all([conv,CodexRuntime(id=1,updated_at=datetime.now(UTC),snapshot={})]);self.db.commit()
         for driver, paused, expected, attention in [('platform_codex',False,'pending',False),('platform_codex',True,'paused',True),('external_codex',True,'waiting_external',True)]:
             conv.driver=driver;conv.paused=paused;self.db.commit()
             self.assertEqual(workbench.activity(self.db,[topic_id])[topic_id]['ai_state'],expected)
-            page=workspace.list_workspace_topics(self.db,view='attention')
+            page=workspace.list_workspace_topics(self.db,project_id=self.project_id,view='attention')
             self.assertEqual(bool(page['items']),attention)
-            self.assertEqual(bool(workspace.list_workspace_topics(self.db,view='running')['items']),not attention)
+            self.assertEqual(bool(workspace.list_workspace_topics(self.db,project_id=self.project_id,view='running')['items']),not attention)
         topic.status='completed';self.db.commit()
         self.assertFalse(workbench.activity(self.db,[topic_id])[topic_id]['needs_attention'])
         self.assertEqual(workbench.activity(self.db,[topic_id])[topic_id]['ai_state'],'idle')
@@ -34,10 +34,31 @@ class WorkbenchTests(TestCase):
         now=datetime.now(UTC)
         first=CodexTurn(conversation_id=topic_id,config_id='c',generation=1,kind='chat',user_text='one',status='running',created_at=now)
         second=CodexTurn(conversation_id=topic_id,config_id='c',generation=1,kind='chat',user_text='two',status='queued',created_at=now+timedelta(seconds=1))
-        self.db.add_all([first,second]);self.db.commit()
+        self.db.add_all([first,second,CodexRuntime(id=1,updated_at=now,snapshot={})]);self.db.commit()
         self.assertEqual(workbench.activity(self.db,[topic_id])[topic_id]['ai_state'],'running')
         first.status='uncertain';self.db.commit()
         self.assertTrue(workbench.activity(self.db,[topic_id])[topic_id]['needs_attention'])
+
+    def test_offline_service_marks_queued_request_actionable_without_requeue(self):
+        topic_id=self.topic['id'];self.db.add(CodexConversation(id=topic_id,topic_id=topic_id,config_id='c',paused=False))
+        turn=CodexTurn(conversation_id=topic_id,config_id='c',generation=1,kind='chat',user_text='one',status='queued')
+        self.db.add_all([turn,CodexRuntime(id=1,updated_at=datetime.now(UTC)-timedelta(seconds=31),snapshot={})]);self.db.commit()
+        value=workspace.summaries(self.db,[self.db.get(ResearchTopic,topic_id)])[topic_id]
+        self.assertEqual(value['ai_state'],'worker_unavailable');self.assertTrue(value['needs_attention'])
+        self.assertEqual(value['guide']['primary_action'],'resolve_blocker');self.assertFalse(value['progressing'])
+        self.assertEqual(turn.status,'queued')
+
+    def test_offline_pending_analysis_does_not_look_like_progress_before_a_turn_exists(self):
+        topic_id=self.topic['id'];conv=CodexConversation(id=topic_id,topic_id=topic_id,config_id='c',paused=False)
+        self.db.add(conv);self.db.commit()
+        state=workbench.activity(self.db,[topic_id])[topic_id]
+        self.assertEqual(state['ai_state'],'worker_unavailable');self.assertFalse(state['progressing'])
+        conv.paused=True;self.db.commit()
+        self.assertEqual(workbench.activity(self.db,[topic_id])[topic_id]['ai_state'],'paused')
+        conv.paused=False
+        self.db.add(CodexTurn(conversation_id=topic_id,config_id='c',generation=1,kind='analysis',status='uncertain',user_text='Analyze saved evidence'))
+        self.db.commit()
+        self.assertEqual(workbench.activity(self.db,[topic_id])[topic_id]['ai_state'],'uncertain')
 
     def test_original_plan_budget_and_round_counts(self):
         step=self.start();topic=self.db.get(ResearchTopic,self.topic['id']);plan=self.db.get(ResearchPlan,step.plan_id)
@@ -103,4 +124,4 @@ class WorkbenchTests(TestCase):
         task.status='blocked';task.error={'message':'hidden evidence in the failure reason'};self.db.commit()
         data=workspace.detail(self.db,self.topic['id'])
         self.assertEqual(data['summary']['block_reason'],'sealed_holdout')
-        self.assertEqual(data['ai_tasks'][0]['error']['message'],'sealed_holdout')
+        self.assertEqual(workspace.panel(self.db,self.topic['id'],'activity')['ai_tasks'][0]['error']['message'],'sealed_holdout')

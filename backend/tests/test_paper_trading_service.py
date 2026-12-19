@@ -13,23 +13,41 @@ from sqlalchemy.orm import Session, sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.models.tables import Base, Signal, Strategy, StrategyRun, Transaction  # noqa: E402
+from src.models.tables import Base, Signal, Strategy, StrategyRun, Transaction, PaperTradingAccount, StrategyPortfolio, StrategyAllocation  # noqa: E402
 from src.services.paper_account_service import _transaction_net_cash_flow  # noqa: E402
 from src.services.paper_trading_service import (  # noqa: E402
     VirtualSubportfolioConfig,
     VirtualSubportfolioState,
     _execute_paper_orders,
     _fresh_snapshot_ask,
-    _prepare_support_resistance_paper_entries,
+    _prepare_paper_entries,
     _round_limit_price_down,
     _rebuild_virtual_subportfolio_state,
-    _submit_paper_order,
+    _submit_paper_order as real_submit,
     _sync_strategy_pending_orders,
-    process_pending_support_resistance_entries,
+    process_pending_paper_orders,
 )
 from src.services.staged_entry_service import build_pattern_setup  # noqa: E402
 from src.services.strategy_engine import SignalEvent  # noqa: E402
-from src.services.strategy_registry import normalize_strategy_params  # noqa: E402
+from src.services.strategy_registry import normalize_strategy_params, build_strategy_catalog  # noqa: E402
+
+
+def _submit_paper_order(**kwargs):
+    from src.services.paper_execution_service import account_lock
+    db, run, event = kwargs['db'], kwargs['run'], kwargs['event']
+    account = db.scalar(select(PaperTradingAccount))
+    portfolio = db.scalar(select(StrategyPortfolio).where(StrategyPortfolio.name == kwargs['portfolio_name']))
+    signal = db.scalar(select(Signal).where(Signal.paper_client_order_id == kwargs['client_order_id']))
+    if signal is None:
+        signal = Signal(run_id=run.id, strategy_id=kwargs['strategy'].id, ts=event.ts, symbol=event.symbol,
+            signal=event.action, features={**event.metadata, 'paper_execution': {
+                'status': 'pending', 'eligible_trade_date': kwargs['trade_date'].isoformat(),
+                'broker_account_id': account.broker_account_id, 'portfolio_id': str(portfolio.id),
+                'portfolio_name': portfolio.name, 'trigger': 'manual'}},
+            paper_account_id=account.id, paper_client_order_id=kwargs['client_order_id'])
+        db.add(signal); db.commit()
+    with account_lock(db, account.broker_account_id):
+        return real_submit(**kwargs)
 
 
 class StubAlpacaClient:
@@ -45,10 +63,24 @@ class StubAlpacaClient:
 
     def submit_order(self, **kwargs):
         self.submissions.append(kwargs)
-        return dict(self.submit_order_response)
+        order = {**self.submit_order_response, 'client_order_id': kwargs['client_order_id'],
+                 'symbol': kwargs['symbol'], 'side': kwargs['side']}
+        return order
 
     def get_order(self, order_id: str, *, nested: bool | None = None):
         return dict(self.get_order_responses[order_id])
+
+    def get_order_by_client_id(self, client_order_id):
+        return next((dict(o) for o in self.get_order_responses.values() if o.get('client_order_id') == client_order_id), None)
+
+    def get_calendar(self, start, end):
+        return [{'date': '2026-04-14', 'close': '16:00'}, {'date': '2026-04-15', 'close': '16:00'}]
+
+    def list_orders(self, **kwargs):
+        return []
+
+    def get_asset(self, symbol):
+        return {'tradable': True, 'fractionable': True}
 
     def get_clock(self):
         return {"next_open": "2026-04-15T13:30:00Z", "is_open": False}
@@ -60,7 +92,7 @@ class StubAlpacaClient:
         }
 
     def get_account(self):
-        return {"cash": "1000", "equity": "1000"}
+        return {"id": "unit-broker", "cash": "1000", "equity": "1000"}
 
     def list_positions(self):
         return []
@@ -88,8 +120,8 @@ def _make_order(
         "filled_qty": str(filled_qty),
         "submitted_at": submitted_at,
     }
-    if updated_at is not None:
-        payload["updated_at"] = updated_at
+    if updated_at is not None or filled_qty > 0:
+        payload["updated_at"] = updated_at or submitted_at
     if filled_at is not None:
         payload["filled_at"] = filled_at
     if filled_avg_price is not None:
@@ -104,6 +136,27 @@ class PaperTradingServiceTests(unittest.TestCase):
         self.session_factory = sessionmaker(bind=engine, future=True)
         self.db: Session = self.session_factory()
         self.strategy, self.run = self._create_strategy_and_run()
+        self.account = PaperTradingAccount(name='unit', broker_account_id='unit-broker', status='active',
+            api_key_env='NO_KEY', secret_key_env='NO_SECRET', base_url='https://paper-api.alpaca.markets')
+        self.db.add(self.account); self.db.flush()
+        self.portfolio = StrategyPortfolio(name='default', paper_account_id=self.account.id, status='active')
+        self.db.add(self.portfolio); self.db.commit()
+        patcher = patch('src.services.paper_trading_service._submit_paper_order', side_effect=_submit_paper_order)
+        patcher.start(); self.addCleanup(patcher.stop)
+
+    def enroll(self, signal):
+        self.db.flush()
+        signal.paper_account_id = self.account.id
+        e = dict(signal.features['paper_execution'])
+        signal.paper_client_order_id = e['client_order_id']
+        e.update(portfolio_id=str(self.portfolio.id), portfolio_name='default', broker_account_id='unit-broker', trigger='manual')
+        signal.features = {**signal.features, 'paper_execution': e}
+        strategy = self.db.get(Strategy, signal.strategy_id)
+        strategy.algorithm_revision = next(x['algorithm_revision'] for x in build_strategy_catalog() if x['strategy_type'] == strategy.strategy_type)
+        self.db.add(StrategyAllocation(strategy_id=strategy.id, portfolio_name='default', status='active', allocation_pct=1, capital_base=1000))
+        run = self.db.get(StrategyRun, signal.run_id)
+        run.config_snapshot = {**strategy.params, 'paper_trading': {'portfolio_name': 'default', 'allocation': {'capital_base': 1000}}}
+        self.db.commit()
 
     def tearDown(self) -> None:
         self.db.close()
@@ -153,6 +206,7 @@ class PaperTradingServiceTests(unittest.TestCase):
             action="BUY",
             reason="valid channel",
             metadata={
+                "strength": {"score": 80, "passes_threshold": True},
                 "support_resistance": {
                     "entry_channel": {
                         "valid": True,
@@ -164,7 +218,7 @@ class PaperTradingServiceTests(unittest.TestCase):
                 }
             },
         )
-        _prepare_support_resistance_paper_entries(
+        _prepare_paper_entries(
             [event],
             strategy=self.strategy,
             portfolio_name="default",
@@ -248,14 +302,15 @@ class PaperTradingServiceTests(unittest.TestCase):
         )
         self.db.add_all([strategy, run, signal])
         self.db.commit()
+        self.enroll(signal)
         client = StubAlpacaClient()
         client.get_clock = lambda: {"is_open": True}
 
         with patch(
-            "src.services.paper_trading_service.build_alpaca_client_for_portfolio",
+            "src.services.paper_execution_service.build_alpaca_client_for_account",
             return_value=client,
         ):
-            processed = process_pending_support_resistance_entries(
+            processed = process_pending_paper_orders(
                 self.db,
                 now=datetime(2026, 4, 15, 13, 30, 5, tzinfo=timezone.utc),
             )
@@ -263,7 +318,7 @@ class PaperTradingServiceTests(unittest.TestCase):
         self.assertEqual(processed, 1)
         self.assertEqual(signal.features["paper_execution"]["status"], "skipped")
         self.assertEqual(
-            signal.features["paper_execution"]["reason_code"],
+            signal.features["paper_execution"]["error"],
             "entry_price_outside_valid_channel",
         )
         self.assertEqual(client.submissions, [])
@@ -271,6 +326,7 @@ class PaperTradingServiceTests(unittest.TestCase):
 
     def test_support_open_order_is_sized_at_its_worst_permitted_limit(self) -> None:
         self.strategy.strategy_type = "support_resistance"
+        self.strategy.algorithm_revision = next(x["algorithm_revision"] for x in build_strategy_catalog() if x["strategy_type"] == "support_resistance")
         self.strategy.params = normalize_strategy_params("support_resistance", {
             "risk": {"position_size_pct": 1.0}, "signal": {"min_strength_score": 0}})
         signal = Signal(run_id=self.run.id, strategy_id=self.strategy.id,
@@ -283,15 +339,16 @@ class PaperTradingServiceTests(unittest.TestCase):
                         "upper_slope_per_session": 0}}})
         self.db.add(signal)
         self.db.commit()
+        self.enroll(signal)
         client = StubAlpacaClient(submit_order_response=_make_order(order_id="risk-order",
             symbol="AAPL", side="buy", qty=0.833333, status="accepted"))
         client.get_clock = lambda: {"is_open": True}
         client.list_orders = lambda **kwargs: []
         allocation = VirtualSubportfolioConfig(portfolio_name="default", allocation_pct=1,
             capital_base=1000, allow_fractional=True, source="unit-test")
-        with patch("src.services.paper_trading_service.build_alpaca_client_for_portfolio", return_value=client), \
+        with patch("src.services.paper_execution_service.build_alpaca_client_for_account", return_value=client), \
             patch("src.services.paper_trading_service._resolve_virtual_subportfolio_config", return_value=allocation):
-            process_pending_support_resistance_entries(self.db,
+            process_pending_paper_orders(self.db,
                 now=datetime(2026, 4, 15, 13, 30, 5, tzinfo=timezone.utc))
         self.assertEqual(len(client.submissions), 1)
         order = client.submissions[0]

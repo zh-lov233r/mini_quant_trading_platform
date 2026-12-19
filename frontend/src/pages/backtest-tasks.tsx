@@ -1,6 +1,8 @@
+import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
+import { Button } from "@/components/workspace/Button";
 import { formatDurationMs } from "@/utils/strategy";
-import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "@/components/workspace/WorkspaceLink";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { backtestTaskDurationMs } from "@/utils/backtestTasks";
 import type { PaginationState } from "@tanstack/react-table";
@@ -32,6 +34,7 @@ type DeleteNotice = { tone: "success" | "error"; message: string };
 
 export default function BacktestTasksPage() {
   const { locale } = useI18n();
+  const workspaceActive = useWorkspaceActive();
   const isZh = locale === "zh-CN";
   const [source, setSource] = useState<BacktestTaskSource | "all">("all");
   const [stage, setStage] = useState<BacktestTaskStage | "active" | "all">("all");
@@ -49,39 +52,75 @@ export default function BacktestTasksPage() {
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
   const [deleteNotice, setDeleteNotice] = useState<DeleteNotice | null>(null);
 
-  const refresh = useCallback(async (showLoading = false) => {
-    if (showLoading) setLoading(true);
-    try {
-      const [tasks, backtestStatus, researchStatus] = await Promise.all([
+  const refresh = useRef<(showLoading?: boolean) => void>(() => {});
+
+  useEffect(() => {
+    if (!workspaceActive) return;
+    let timer: number | undefined;
+    let request: AbortController | null = null;
+    let activeTasks = false;
+    let refreshAgain = false;
+
+    async function load(showLoading = false) {
+      if (document.hidden) return;
+      window.clearTimeout(timer);
+      if (showLoading) setLoading(true);
+      if (request) {
+        refreshAgain = true;
+        return;
+      }
+      const controller = new AbortController();
+      request = controller;
+      const { signal } = controller;
+      const [tasks, backtest, research] = await Promise.allSettled([
         listBacktestTasks({
           source: source === "all" ? undefined : source,
           stage: stage === "all" ? undefined : stage,
           limit: pagination.pageSize,
           offset: pagination.pageIndex * pagination.pageSize,
-        }),
-        getBacktestWorkerStatus().catch(() => null),
-        getResearchWorkerStatus().catch(() => null),
+        }, signal),
+        getBacktestWorkerStatus(signal),
+        getResearchWorkerStatus(signal),
       ]);
-      setPage(tasks);
-      setBacktestWorker(backtestStatus);
-      setResearchWorker(researchStatus);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
+      if (signal.aborted) return;
+      request = null;
+      if (tasks.status === "fulfilled") {
+        setPage(tasks.value);
+        activeTasks = shouldPollBacktestTasks(tasks.value.items);
+        setError(null);
+      } else {
+        setError(tasks.reason instanceof Error ? tasks.reason.message : String(tasks.reason));
+      }
+      setBacktestWorker(backtest.status === "fulfilled" ? backtest.value : null);
+      setResearchWorker(research.status === "fulfilled" ? research.value : null);
       setLoading(false);
+      if (refreshAgain) {
+        refreshAgain = false;
+        void load();
+      } else if (activeTasks) {
+        timer = window.setTimeout(load, 4000);
+      }
     }
-  }, [pagination.pageIndex, pagination.pageSize, source, stage]);
 
-  useEffect(() => {
-    void refresh(true);
-  }, [refresh]);
-
-  useEffect(() => {
-    if (!shouldPollBacktestTasks(page.items)) return;
-    const timer = window.setInterval(() => void refresh(), 4000);
-    return () => window.clearInterval(timer);
-  }, [page.items, refresh]);
+    function stop() {
+      window.clearTimeout(timer);
+      request?.abort();
+      request = null;
+      refreshAgain = false;
+    }
+    function onVisibilityChange() {
+      if (document.hidden) stop();
+      else void load(true);
+    }
+    refresh.current = load;
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    void load(true);
+    return () => {
+      stop();
+      refresh.current = () => {};
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [pagination.pageIndex, pagination.pageSize, source, stage, workspaceActive]);
 
   useEffect(() => {
     if (!deleteNotice) return;
@@ -111,7 +150,7 @@ export default function BacktestTasksPage() {
         await cancelBacktest(task.run_id);
       }
       setPendingCancel(null);
-      await refresh();
+      refresh.current();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -126,7 +165,7 @@ export default function BacktestTasksPage() {
     try {
       await retryBacktest(task.run_id);
       setPendingRetry(null);
-      await refresh();
+      refresh.current();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -152,7 +191,7 @@ export default function BacktestTasksPage() {
         if (nextPageIndex !== pagination.pageIndex) {
           setPagination((current) => ({ ...current, pageIndex: nextPageIndex }));
         } else {
-          void refresh();
+          refresh.current();
         }
       })
       .catch((err) => {
@@ -180,7 +219,7 @@ export default function BacktestTasksPage() {
     <AppShell
       title={isZh ? "回测任务中心" : "Backtest Task Center"}
       subtitle={isZh ? "统一查看普通回测、研究 Trial 与验证回测的调度和执行进度。" : "Monitor scheduling and execution across manual, research-trial, and verification backtests."}
-      actions={<button type="button" className={`${motion.control} ${styles.refreshButton}`} onClick={() => void refresh(true)}>{isZh ? "刷新" : "Refresh"}</button>}
+      actions={<Button variant="secondary" type="button" className={`${motion.control} ${styles.refreshButton}`} onClick={() => refresh.current(true)}>{isZh ? "刷新" : "Refresh"}</Button>}
     >
       <WorkspaceConfirmDialog
         open={pendingCancel !== null}
@@ -305,11 +344,11 @@ function TaskWindow({ task }: { task: BacktestTask }) {
 }
 
 function TaskActions({ task, isZh, deletingRunId, onCancel, onRetry, onDelete }: { task: BacktestTask; isZh: boolean; deletingRunId: string | null; onCancel: (task: BacktestTask) => void; onRetry: (task: BacktestTask) => void; onDelete: (task: BacktestTask) => void }) {
-  return <div className={styles.actions}>{task.run_id ? <Link href={`/backtests/${encodeURIComponent(task.run_id)}`}>{isZh ? "查看" : "View"}</Link> : null}{task.experiment_id ? <Link href={`/research/${encodeURIComponent(task.experiment_id)}`}>{isZh ? "实验" : "Experiment"}</Link> : null}{task.retryable ? <button type="button" className={`${motion.control} ${styles.retryButton}`} onClick={() => onRetry(task)}>{isZh ? "重试" : "Retry"}</button> : null}{task.cancellable ? <button className={motion.control} type="button" onClick={() => onCancel(task)}>{isZh ? "取消" : "Cancel"}</button> : null}{task.deletable ? <button className={motion.control} type="button" disabled={deletingRunId === task.run_id} onClick={() => onDelete(task)}>{deletingRunId === task.run_id ? (isZh ? "删除中…" : "Deleting…") : (isZh ? "删除" : "Delete")}</button> : null}</div>;
+  return <div className={styles.actions}>{task.run_id ? <Link href={`/backtests/${encodeURIComponent(task.run_id)}`}>{isZh ? "查看" : "View"}</Link> : null}{task.experiment_id ? <Link href={`/research/${encodeURIComponent(task.experiment_id)}`}>{isZh ? "实验" : "Experiment"}</Link> : null}{task.retryable ? <Button variant="secondary" type="button" className={`${motion.control} ${styles.retryButton}`} onClick={() => onRetry(task)}>{isZh ? "重试" : "Retry"}</Button> : null}{task.cancellable ? <Button variant="secondary" className={motion.control} type="button" onClick={() => onCancel(task)}>{isZh ? "取消" : "Cancel"}</Button> : null}{task.deletable ? <Button variant="danger" className={motion.control} type="button" disabled={deletingRunId === task.run_id} onClick={() => onDelete(task)}>{deletingRunId === task.run_id ? (isZh ? "删除中…" : "Deleting…") : (isZh ? "删除" : "Delete")}</Button> : null}</div>;
 }
 
 function TaskCard({ task, isZh, locale, deletingRunId, onCancel, onRetry, onDelete }: { task: BacktestTask; isZh: boolean; locale: string; deletingRunId: string | null; onCancel: (task: BacktestTask) => void; onRetry: (task: BacktestTask) => void; onDelete: (task: BacktestTask) => void }) {
-  return <article className={styles.taskCard}><div className={styles.cardTop}><Badge>{sourceLabel(task.source, isZh)}</Badge><Badge tone={isActiveBacktestTask(task.stage) ? "info" : task.stage === "failed" ? "warning" : "neutral"}>{backtestTaskStageLabel(task.stage, isZh)}</Badge></div><TaskIdentity task={task} isZh={isZh} /><TaskProgress task={task} isZh={isZh} /><TaskWindow task={task} /><div className={styles.cardFooter}><span>{formatDateTime(task.updated_at, locale)}</span><TaskActions task={task} isZh={isZh} deletingRunId={deletingRunId} onCancel={onCancel} onRetry={onRetry} onDelete={onDelete} /></div></article>;
+  return <article className={styles.taskCard}><div className={styles.cardTop}><Badge>{sourceLabel(task.source, isZh)}</Badge><Badge tone={isActiveBacktestTask(task.stage) ? "info" : task.stage === "failed" ? "danger" : "neutral"}>{backtestTaskStageLabel(task.stage, isZh)}</Badge></div><TaskIdentity task={task} isZh={isZh} /><TaskProgress task={task} isZh={isZh} /><TaskWindow task={task} /><div className={styles.cardFooter}><span>{formatDateTime(task.updated_at, locale)}</span><TaskActions task={task} isZh={isZh} deletingRunId={deletingRunId} onCancel={onCancel} onRetry={onRetry} onDelete={onDelete} /></div></article>;
 }
 
 function HealthCard({ title, healthy, state, detail }: { title: string; healthy: boolean; state: string; detail: string }) {
@@ -318,7 +357,7 @@ function HealthCard({ title, healthy, state, detail }: { title: string; healthy:
 
 function MobilePager({ pagination, total, setPagination, isZh }: { pagination: PaginationState; total: number; setPagination: (next: PaginationState | ((current: PaginationState) => PaginationState)) => void; isZh: boolean }) {
   const pages = Math.max(1, Math.ceil(total / pagination.pageSize));
-  return <div className={styles.mobilePager}><button className={motion.control} type="button" disabled={pagination.pageIndex === 0} onClick={() => setPagination((current) => ({ ...current, pageIndex: current.pageIndex - 1 }))}>{isZh ? "上一页" : "Previous"}</button><span>{pagination.pageIndex + 1} / {pages}</span><button className={motion.control} type="button" disabled={pagination.pageIndex + 1 >= pages} onClick={() => setPagination((current) => ({ ...current, pageIndex: current.pageIndex + 1 }))}>{isZh ? "下一页" : "Next"}</button></div>;
+  return <div className={styles.mobilePager}><Button variant="secondary" className={motion.control} type="button" disabled={pagination.pageIndex === 0} onClick={() => setPagination((current) => ({ ...current, pageIndex: current.pageIndex - 1 }))}>{isZh ? "上一页" : "Previous"}</Button><span>{pagination.pageIndex + 1} / {pages}</span><Button variant="secondary" className={motion.control} type="button" disabled={pagination.pageIndex + 1 >= pages} onClick={() => setPagination((current) => ({ ...current, pageIndex: current.pageIndex + 1 }))}>{isZh ? "下一页" : "Next"}</Button></div>;
 }
 
 function sourceLabel(source: BacktestTaskSource, isZh: boolean): string {

@@ -11,3 +11,10 @@ export const getProjectSummaries=(id:string,offset=0)=>http<SummaryPage>(`${base
 export const selectProjectSummary=(id:string,summary_id:string,key:string)=>researchBrowser<ProjectSummary>(`${base}/${encodeURIComponent(id)}/summaries/current`,write({summary_id},key));
 export const summarizeProject=(id:string,config_id:string,key:string)=>researchBrowser<{id:string;status:string}>(`${base}/${encodeURIComponent(id)}/summarize`,write({config_id},key));
 export const getProjectEvidence=(id:string,offset=0)=>http<ProjectEvidencePage>(`${base}/${encodeURIComponent(id)}/evidence?limit=20&offset=${offset}`,{method:'GET'});
+
+export function getProjectResearch(id:string,query:{q?:string;view?:'all'|'attention'|'running'|'completed';offset?:number;limit?:number;entryIds?:string[]}={}) {
+ const params=new URLSearchParams({limit:String(query.limit??20)});
+ if(query.entryIds)query.entryIds.forEach(value=>params.append('entry_ids',value));
+ else {params.set('q',query.q||'');params.set('view',query.view||'all');params.set('offset',String(query.offset||0));}
+ return http<import('@/types/research-projects').ResearchNavigationPage>(`${base}/${encodeURIComponent(id)}/research?${params}`,{method:'GET'});
+}

@@ -3,7 +3,7 @@ import copy
 from typing import Any
 from src.models.tables import Strategy, StockBasket, StrategyRun
 from src.services.backtest_job_service import enqueue_backtest_job
-from src.services.strategy_registry import build_strategy_catalog
+from src.services.strategy_registry import require_strategy_algorithm
 from src.services.market_data_maintenance_service import MarketDataMaintenanceError
 US_COMPARISON_SYMBOLS = ("SPY", "QQQ")
 A_SHARE_COMPARISON_SYMBOLS = ("000001.SH", "399001.SZ")
@@ -48,6 +48,10 @@ def submit_manual_backtest(db, payload):
                 "message": "pivot-slope-atr-v2 is retained for audit and cannot start a new backtest",
             },
         )
+    try:
+        require_strategy_algorithm(strategy)
+    except ValueError as exc:
+        raise SubmissionError(status_code=409, detail=str(exc)) from exc
     if payload.end_date < payload.start_date:
         raise SubmissionError(status_code=422, detail="end_date must be on or after start_date")
     if (payload.basket_id is None) == (payload.universe_policy is None):
@@ -123,7 +127,7 @@ def submit_manual_backtest(db, payload):
             payload={
                 "strategy_id": str(strategy.id),
                 "runtime_params_override": frozen_params,
-                "expected_algorithm_revision": next(x["algorithm_revision"] for x in build_strategy_catalog() if x["strategy_type"]==strategy.strategy_type),
+                "expected_algorithm_revision": strategy.algorithm_revision,
                 "start_date": payload.start_date.isoformat(),
                 "end_date": payload.end_date.isoformat(),
                 "initial_cash": payload.initial_cash,

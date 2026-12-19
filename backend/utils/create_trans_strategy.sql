@@ -9,10 +9,16 @@ CREATE TABLE IF NOT EXISTS strategies (
     cur_position JSONB DEFAULT '{}'::jsonb,   -- legacy runtime field; prefer portfolio snapshots for new code
     status VARCHAR(16) NOT NULL DEFAULT 'draft',
     version INTEGER NOT NULL DEFAULT 1,
+    parent_strategy_id UUID REFERENCES strategies(id) ON DELETE RESTRICT,
+    algorithm_revision INTEGER,
+    is_current BOOLEAN NOT NULL DEFAULT TRUE,
     idempotency_key VARCHAR(128) UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Existing installations must run the reviewed research-upgrade before this bootstrap.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_strategy_current ON strategies(strategy_key) WHERE is_current;
 
 ALTER TABLE strategies
     ADD COLUMN IF NOT EXISTS strategy_key VARCHAR(128);
@@ -122,7 +128,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     ts TIMESTAMPTZ NOT NULL,   -- transaction time
     symbol TEXT NOT NULL,      -- symbol
     side TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
-    qty NUMERIC(20,8) NOT NULL CHECK (qty > 0),   -- quantity
+    qty NUMERIC NOT NULL CHECK (qty > 0),   -- preserve continuous fractional backtest quantity
     price NUMERIC(20,8) NOT NULL CHECK (price >= 0),   -- transaction price
     fee NUMERIC(20,8) DEFAULT 0,                   -- service charge
     order_id TEXT,                                 -- broker order ID

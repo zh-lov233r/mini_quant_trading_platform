@@ -1,0 +1,4 @@
+.surface1 { border: 1px solid var(--line); border-radius: var(--radius-panel); padding: 16px; }
+.surface2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.surface3 { display: grid; gap: 4px; align-content: start; }
+.inline1 { width: 100%; min-width: 0; padding: 8px; color: inherit; background: transparent; border-radius: var(--radius-control); }

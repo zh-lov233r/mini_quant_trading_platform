@@ -29,6 +29,7 @@ from src.services.market_data_maintenance_service import assert_market_data_subm
 from src.services.strategy_registry import (
     build_strategy_catalog,
     extract_description,
+    require_strategy_algorithm,
 )
 from src.services.strategy_service import validate_strategy_params
 
@@ -70,7 +71,6 @@ DETECTOR_PROFILES: tuple[tuple[str, dict[str, Any]], ...] = (
             "signal.pivot_right_bars": 3,
             "signal.detection_window": 120,
             "signal.min_line_pivots": 2,
-            "signal.min_line_span_sessions": 10,
             "signal.line_inlier_tolerance_atr": 0.75,
             "signal.max_abs_slope_atr_per_session": 0.25,
             "signal.zone_half_width_atr": 0.5,
@@ -84,7 +84,6 @@ DETECTOR_PROFILES: tuple[tuple[str, dict[str, Any]], ...] = (
             "signal.pivot_right_bars": 2,
             "signal.detection_window": 60,
             "signal.min_line_pivots": 3,
-            "signal.min_line_span_sessions": 8,
             "signal.line_inlier_tolerance_atr": 0.5,
             "signal.max_abs_slope_atr_per_session": 0.25,
             "signal.zone_half_width_atr": 0.25,
@@ -98,7 +97,6 @@ DETECTOR_PROFILES: tuple[tuple[str, dict[str, Any]], ...] = (
             "signal.pivot_right_bars": 5,
             "signal.detection_window": 200,
             "signal.min_line_pivots": 4,
-            "signal.min_line_span_sessions": 15,
             "signal.line_inlier_tolerance_atr": 1.0,
             "signal.max_abs_slope_atr_per_session": 0.2,
             "signal.zone_half_width_atr": 0.75,
@@ -112,7 +110,6 @@ DETECTOR_PROFILES: tuple[tuple[str, dict[str, Any]], ...] = (
             "signal.pivot_right_bars": 3,
             "signal.detection_window": 120,
             "signal.min_line_pivots": 4,
-            "signal.min_line_span_sessions": 15,
             "signal.line_inlier_tolerance_atr": 0.5,
             "signal.max_abs_slope_atr_per_session": 0.15,
             "signal.zone_half_width_atr": 0.25,
@@ -296,6 +293,7 @@ def create_effectiveness_study(
     strategy = db.get(Strategy, spec.strategy_id)
     if strategy is None or strategy.status != "draft" or strategy.strategy_type != "support_resistance":
         raise ValueError("effectiveness study requires a draft support_resistance strategy")
+    require_strategy_algorithm(strategy)
     now = datetime.now(UTC)
     parent = ResearchExperiment(
         study_kind=STUDY_KIND,
@@ -309,6 +307,7 @@ def create_effectiveness_study(
             "strategyId": str(strategy.id),
             "strategyVersion": strategy.version,
             "strategyType": strategy.strategy_type,
+            "algorithmRevision": strategy.algorithm_revision,
             "sealedHoldout": {
                 "startDate": FINAL_WINDOW[2].isoformat(),
                 "endDate": FINAL_WINDOW[3].isoformat(),

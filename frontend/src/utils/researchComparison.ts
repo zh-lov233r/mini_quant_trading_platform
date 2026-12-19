@@ -18,3 +18,12 @@ export function compareTrialGroups(trials: ExperimentTrial[], ids: string[], sam
   });
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
+
+/** Only completed, identically conditioned observations support a baseline delta. */
+export function baselineMetricDelta(trial: ExperimentTrial, baselines: ExperimentTrial[], metric: string): number | null {
+  if (trial.status !== 'completed') return null;
+  const matches = baselines.filter(baseline => baseline.status === 'completed' && trialConditionKey(baseline) === trialConditionKey(trial));
+  if (matches.length !== 1) return null;
+  const value = trial.metrics[metric], baseline = matches[0].metrics[metric];
+  return typeof value === 'number' && Number.isFinite(value) && typeof baseline === 'number' && Number.isFinite(baseline) ? value - baseline : null;
+}

@@ -95,11 +95,15 @@ def activate_portfolio_for_live_trading(
     db: Session,
     portfolio_id: UUID | str,
 ) -> PortfolioActivationResult:
+    from src.research import projects
+    projects.scope_lock(db)
     portfolio = db.get(StrategyPortfolio, _normalize_uuid(portfolio_id))
     if portfolio is None:
         raise ValueError("strategy portfolio not found")
     if portfolio.status == "active":
         raise ValueError("strategy portfolio already active")
+    if portfolio.project_id is not None:
+        projects.require_active(db, portfolio.project_id)
 
     allocations = db.execute(
         select(StrategyAllocation).where(StrategyAllocation.portfolio_name == portfolio.name)

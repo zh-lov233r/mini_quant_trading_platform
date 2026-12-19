@@ -1,6 +1,9 @@
+import { paperExecutionLabel, paperExecutionCountsLabel } from "@/utils/paperExecution";
+import surface from "./[portfolioId].module.css";
+import { Button } from "@/components/workspace/Button";
 import type { CSSProperties, ReactNode } from "react";
-import Link from "next/link";
-import { useRouter } from "next/router";
+import Link from "@/components/workspace/WorkspaceLink";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
@@ -29,13 +32,12 @@ import type {
 } from "@/types/paper-account";
 import { formatDateTime, formatPercent } from "@/utils/strategy";
 
-
 function sectionCard(title: string, subtitle: string, children: ReactNode) {
   return (
-    <section style={sectionCardStyle}>
-      <div style={{ marginBottom: 16 }}>
-        <h2 style={sectionTitleStyle}>{title}</h2>
-        <p style={sectionSubtitleStyle}>{subtitle}</p>
+    <section className={surface.sectionCard}>
+      <div className={surface.surface1}>
+        <h2 className={surface.sectionTitle}>{title}</h2>
+        <p className={surface.sectionSubtitle}>{subtitle}</p>
       </div>
       {children}
     </section>
@@ -44,9 +46,9 @@ function sectionCard(title: string, subtitle: string, children: ReactNode) {
 
 function infoRow(label: string, value: ReactNode) {
   return (
-    <div style={infoRowStyle}>
-      <div style={infoLabelStyle}>{label}</div>
-      <div style={infoValueStyle}>{value}</div>
+    <div className={surface.infoRow}>
+      <div className={surface.infoLabel}>{label}</div>
+      <div className={surface.infoValue}>{value}</div>
     </div>
   );
 }
@@ -192,24 +194,24 @@ export default function PortfolioDetailPage() {
   );
 
   const strategyColumns = useMemo(() => [
-    { id: "strategy", header: txt("策略", "Strategy"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => item.strategy_name, cell: (_: unknown, item: NonNullable<typeof portfolio>["strategies"][number]) => <div style={{ display: "grid", gap: 4 }}><Link href={`/strategies/${item.strategy_id}`} style={strategyLinkStyle}>{item.strategy_name}</Link><span style={smallMutedTextStyle}>{item.strategy_type}</span></div>, sortable: true, filterable: true, width: 220 },
-    { id: "status", header: txt("状态", "Status"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => `${item.strategy_status} ${item.allocation_status}`, cell: (_: unknown, item: NonNullable<typeof portfolio>["strategies"][number]) => <div style={{ display: "flex", gap: 6 }}><Badge tone={item.strategy_status === "active" ? "success" : "warning"}>{item.strategy_status}</Badge><Badge tone={item.allocation_status === "active" ? "success" : "warning"}>{item.allocation_status}</Badge></div>, filterable: true, width: 190 },
+    { id: "strategy", header: txt("策略", "Strategy"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => item.strategy_name, cell: (_: unknown, item: NonNullable<typeof portfolio>["strategies"][number]) => <div className={surface.surface2}><Link href={`/strategies/${item.strategy_id}`} className={surface.strategyLink}>{item.strategy_name}</Link><span className={surface.smallMutedText}>{item.strategy_type}</span></div>, sortable: true, filterable: true, width: 220 },
+    { id: "status", header: txt("状态", "Status"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => `${item.strategy_status} ${item.allocation_status}`, cell: (_: unknown, item: NonNullable<typeof portfolio>["strategies"][number]) => <div className={surface.surface3}><Badge tone={item.strategy_status === "active" ? "info" : "warning"}>{item.strategy_status}</Badge><Badge tone={item.allocation_status === "active" ? "info" : "warning"}>{item.allocation_status}</Badge></div>, filterable: true, width: 190 },
     { id: "auto", header: txt("日调度", "Auto-Run"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => item.auto_run_enabled ? txt("开启", "On") : txt("关闭", "Off"), cell: (value: unknown) => <Badge tone={value === txt("开启", "On") ? "info" : "neutral"}>{String(value)}</Badge>, sortable: true, width: 120 },
     { id: "allocation", header: txt("配比", "Allocation"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => item.allocation_pct, cell: (value: unknown) => formatPercent(Number(value), 2), sortable: true, width: 120 },
     { id: "capital", header: txt("固定本金", "Capital Base"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => item.capital_base, cell: (value: unknown) => formatMoney(Number(value), locale, brokerCurrency), sortable: true, width: 150 },
-    { id: "latest", header: txt("最近运行", "Latest Run"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => item.latest_run_status || "-", sortable: true, width: 130 },
+    { id: "latest", header: txt("最近运行", "Latest Run"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => paperExecutionLabel(item.latest_execution_status, locale), cell: (_: unknown, item: NonNullable<typeof portfolio>["strategies"][number]) => <span>{paperExecutionLabel(item.latest_execution_status, locale)}<br />{paperExecutionCountsLabel(item.latest_execution_counts, locale)}<br />{item.latest_execution_errors?.join("; ")}</span>, sortable: true, width: 130 },
     { id: "requested", header: txt("最近请求", "Requested At"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => item.latest_run_requested_at || "", cell: (value: unknown) => formatDateTime(String(value || ""), locale), sortable: true, width: 190 },
     { id: "equity", header: txt("最近权益", "Latest Equity"), accessor: (item: NonNullable<typeof portfolio>["strategies"][number]) => item.latest_run_equity, cell: (value: unknown) => formatMoney(typeof value === "number" ? value : null, locale, brokerCurrency), sortable: true, width: 150 },
   ], [brokerCurrency, locale, txt]);
 
   const transactionColumns = useMemo(() => [
     { id: "time", header: txt("时间", "Time"), accessor: (item: (typeof portfolioTransactions)[number]) => item.ts, cell: (value: unknown) => formatDateTime(String(value || ""), locale), sortable: true, width: 190 },
-    { id: "strategy", header: txt("策略", "Strategy"), accessor: (item: (typeof portfolioTransactions)[number]) => item.strategy_name || item.strategy_id, cell: (_: unknown, item: (typeof portfolioTransactions)[number]) => <Link href={`/strategies/${item.strategy_id}`} style={strategyLinkStyle}>{item.strategy_name || item.strategy_id}</Link>, filterable: true, width: 200 },
+    { id: "strategy", header: txt("策略", "Strategy"), accessor: (item: (typeof portfolioTransactions)[number]) => item.strategy_name || item.strategy_id, cell: (_: unknown, item: (typeof portfolioTransactions)[number]) => <Link href={`/strategies/${item.strategy_id}`} className={surface.strategyLink}>{item.strategy_name || item.strategy_id}</Link>, filterable: true, width: 200 },
     { id: "symbol", header: txt("标的", "Symbol"), accessor: (item: (typeof portfolioTransactions)[number]) => item.symbol, sortable: true, filterable: true, width: 110 },
     { id: "side", header: txt("方向", "Side"), accessor: (item: (typeof portfolioTransactions)[number]) => item.side, sortable: true, width: 90 },
     { id: "qty", header: txt("数量", "Qty"), accessor: (item: (typeof portfolioTransactions)[number]) => item.qty, cell: (value: unknown) => formatNumber(Number(value), locale, 4), sortable: true, width: 120 },
     { id: "price", header: txt("价格", "Price"), accessor: (item: (typeof portfolioTransactions)[number]) => item.price, cell: (value: unknown) => formatMoney(Number(value), locale, brokerCurrency), sortable: true, width: 130 },
-    { id: "cash", header: txt("净现金流", "Net Cash Flow"), accessor: (item: (typeof portfolioTransactions)[number]) => item.net_cash_flow, cell: (value: unknown) => <span style={{ color: Number(value) >= 0 ? "#34d399" : "#fb7185", fontWeight: 700 }}>{formatMoney(Number(value), locale, brokerCurrency)}</span>, sortable: true, width: 150 },
+    { id: "cash", header: txt("净现金流", "Net Cash Flow"), accessor: (item: (typeof portfolioTransactions)[number]) => item.net_cash_flow, cell: (value: unknown) => <span className={surface.inline1} style={{ color: Number(value) >= 0 ? "var(--success)" : "var(--danger)" }}>{formatMoney(Number(value), locale, brokerCurrency)}</span>, sortable: true, width: 150 },
     { id: "stage", header: txt("阶段", "Stage"), accessor: (item: (typeof portfolioTransactions)[number]) => item.stage_key || "-", filterable: true, width: 150 },
     { id: "target", header: txt("累计目标", "Cumulative Target"), accessor: (item: (typeof portfolioTransactions)[number]) => item.stage_target_pct, cell: (value: unknown) => typeof value === "number" ? formatPercent(value, 0) : "-", sortable: true, width: 145 },
     { id: "added", header: txt("本批增持", "Added Notional"), accessor: (item: (typeof portfolioTransactions)[number]) => item.added_notional, cell: (value: unknown) => formatMoney(typeof value === "number" ? value : null, locale, brokerCurrency), sortable: true, width: 145 },
@@ -230,13 +232,13 @@ export default function PortfolioDetailPage() {
       actions={
         <>
           <PageActionLink href="/paper-trading#portfolios">{txt("返回工作台", "Back To Workspace")}</PageActionLink>
-          <button
+          <Button variant="secondary"
             type="button"
             onClick={() => router.reload()}
-            style={headerButtonStyle}
+            className={surface.headerButton}
           >
             {txt("刷新", "Refresh")}
-          </button>
+          </Button>
           <WorkspaceDialog triggerLabel={txt("Portfolio 详情", "Portfolio Details")} title={txt("Portfolio 上下文", "Portfolio Context")}>
             <ContextStack>
               <ContextGroup title={portfolio?.name || "Portfolio"}>
@@ -260,15 +262,15 @@ export default function PortfolioDetailPage() {
       }
     >
       {loading ? (
-        <div style={sectionCardStyle}>
+        <div className={surface.sectionCard}>
           {txt("正在加载 portfolio 详情...", "Loading portfolio details...")}
         </div>
       ) : null}
 
-      {error ? <div style={errorPanelStyle}>{error}</div> : null}
+      {error ? <div className={surface.errorPanel}>{error}</div> : null}
 
       {!loading && !error && !portfolio ? (
-        <div style={errorPanelStyle}>
+        <div className={surface.errorPanel}>
           {txt(
             "这个 portfolio 目前没有出现在所属账户的工作台数据里。",
             "This portfolio is not currently present in its account workspace payload."
@@ -277,8 +279,8 @@ export default function PortfolioDetailPage() {
       ) : null}
 
       {!loading && !error && portfolio ? (
-        <div style={{ display: "grid", gap: 18 }}>
-          <div style={metricGridStyle}>
+        <div className={surface.surface4}>
+          <div className={surface.metricGrid}>
             <MetricCard
               label={txt("所属账户", "Owning Account")}
               value={workspace?.account.name || "-"}
@@ -350,15 +352,12 @@ export default function PortfolioDetailPage() {
             />
             <MetricCard
               label={txt("最近运行", "Latest Run")}
-              value={portfolio.latest_run_status || "-"}
-              hint={txt(
-                "这个 portfolio 下最近一次策略运行的状态。",
-                "Status of the latest strategy run under this portfolio."
-              )}
+              value={paperExecutionLabel(portfolio.latest_execution_status, locale)}
+              hint={[paperExecutionCountsLabel(portfolio.latest_execution_counts, locale), ...(portfolio.latest_execution_errors || [])].join(" · ")}
             />
           </div>
 
-          <div style={detailGridStyle}>
+          <div className={surface.detailGrid}>
             {sectionCard(
               txt("组合信息", "Portfolio Identity"),
               txt(
@@ -375,12 +374,16 @@ export default function PortfolioDetailPage() {
                   workspace?.account.name || "-"
                 )}
                 {infoRow(
+                  txt("所属项目", "Owning project"),
+                  portfolio.project_id?<Link href={`/research/projects/${portfolio.project_id}?project_tab=paper`}>{portfolio.project_name||portfolio.project_id}</Link>:txt("未分配项目", "Unassigned project")
+                )}
+                {infoRow(
                   txt("账户状态", "Account Status"),
                   workspace?.account.status || "-"
                 )}
                 {infoRow(
                   txt("组合状态", "Portfolio Status"),
-                  <Badge tone={portfolio.status === "active" ? "success" : "warning"}>
+                  <Badge tone={portfolio.status === "active" ? "info" : "warning"}>
                     {portfolio.status}
                   </Badge>
                 )}
@@ -405,7 +408,7 @@ export default function PortfolioDetailPage() {
                 "portfolio 的用途、风险桶或策略主题可以在这里快速确认。",
                 "Quickly review this portfolio's role, risk bucket, or strategy theme."
               ),
-              <p style={bodyTextStyle}>
+              <p className={surface.bodyText}>
                 {portfolio.description || txt("这个 portfolio 还没有说明。", "This portfolio does not have a description yet.")}
               </p>
             )}
@@ -427,7 +430,7 @@ export default function PortfolioDetailPage() {
               "These are the recent local transactions aggregated for this portfolio."
             ),
             <>
-              <div style={tableMetaStyle}>
+              <div className={surface.tableMeta}>
                 {portfolio.transaction_count > portfolioTransactions.length
                   ? txt(
                       `当前显示最近 ${portfolioTransactions.length} 条，历史总数 ${portfolio.transaction_count} 条。`,
@@ -439,7 +442,7 @@ export default function PortfolioDetailPage() {
                     )}
               </div>
               {portfolioTransactions.length === 0 ? (
-                <div style={emptyStateStyle}>
+                <div className={surface.emptyState}>
                   {txt("这个 portfolio 还没有本地交易记录。", "There are no local transactions for this portfolio yet.")}
                 </div>
               ) : (
@@ -452,111 +455,3 @@ export default function PortfolioDetailPage() {
     </AppShell>
   );
 }
-
-const headerButtonStyle: CSSProperties = {
-  padding: "11px 16px",
-  borderRadius: 14,
-  border: "1px solid rgba(148, 163, 184, 0.16)",
-  background: "rgba(15, 23, 42, 0.72)",
-  color: "#dbeafe",
-  fontWeight: 700,
-  cursor: "pointer",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const metricGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-  gap: 16,
-};
-
-const detailGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-  gap: 18,
-  alignItems: "start",
-};
-
-const sectionCardStyle: CSSProperties = {
-  padding: 22,
-  borderRadius: 24,
-  border: "1px solid rgba(71, 85, 105, 0.3)",
-  background: "linear-gradient(180deg, rgba(8,15,24,0.92), rgba(15,23,42,0.88))",
-  color: "#e2e8f0",
-  boxShadow: "0 18px 44px rgba(2, 6, 23, 0.22)",
-};
-
-const errorPanelStyle: CSSProperties = {
-  ...sectionCardStyle,
-  border: "1px solid rgba(248, 113, 113, 0.24)",
-  background: "rgba(127, 29, 29, 0.22)",
-  color: "#fecaca",
-};
-
-const sectionTitleStyle: CSSProperties = {
-  margin: "0 0 8px",
-  fontSize: 24,
-  color: "#f8fafc",
-};
-
-const sectionSubtitleStyle: CSSProperties = {
-  margin: 0,
-  color: "rgba(148, 163, 184, 0.88)",
-  lineHeight: 1.6,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const infoRowStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "120px minmax(0, 1fr)",
-  gap: 12,
-  padding: "10px 0",
-  borderBottom: "1px solid rgba(71, 85, 105, 0.28)",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const infoLabelStyle: CSSProperties = {
-  color: "rgba(148, 163, 184, 0.88)",
-  fontWeight: 600,
-};
-
-const infoValueStyle: CSSProperties = {
-  color: "#e2e8f0",
-  wordBreak: "break-word",
-};
-
-const bodyTextStyle: CSSProperties = {
-  margin: 0,
-  color: "#e2e8f0",
-  lineHeight: 1.7,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const strategyLinkStyle: CSSProperties = {
-  color: "#7dd3fc",
-  textDecoration: "none",
-  fontWeight: 700,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const smallMutedTextStyle: CSSProperties = {
-  color: "rgba(148, 163, 184, 0.82)",
-  fontSize: 12,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const tableMetaStyle: CSSProperties = {
-  marginBottom: 12,
-  color: "rgba(148, 163, 184, 0.88)",
-  fontSize: 13,
-  lineHeight: 1.6,
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};
-
-const emptyStateStyle: CSSProperties = {
-  padding: 18,
-  borderRadius: 18,
-  border: "1px dashed rgba(148, 163, 184, 0.26)",
-  color: "rgba(203, 213, 225, 0.82)",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};

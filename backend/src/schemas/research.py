@@ -5,6 +5,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from src.services.strategy_types import StrategyType
+from src.services.event_risk_execution import EventRiskPolicy
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -182,7 +183,7 @@ class AdaptiveSearchPolicy(BaseModel):
 class AdaptiveCandidateProposal(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
-    overrides: dict[str, Any] = Field(min_length=1, max_length=30)
+    overrides: dict[str, Any] = Field(default_factory=dict, max_length=30)
     rationale: str = Field(default="", max_length=1000)
 
 
@@ -275,8 +276,9 @@ class AdaptiveExperimentSpec(BaseModel):
 
     name: str = Field(min_length=1, max_length=160)
     hypothesis: str = Field(min_length=1, max_length=2000)
-    strategy_id: UUID = Field(alias="strategyId")
-    strategy_type: StrategyType = Field(alias="strategyType")
+    strategy_id: UUID | None = Field(default=None, alias="strategyId")
+    strategy_type: str = Field(alias="strategyType", min_length=1, max_length=64)
+    runtime_artifact_id: UUID | None = Field(default=None, alias="runtimeArtifactId")
     basket_id: UUID | None = Field(default=None, alias="basketId")
     symbols: list[str] = Field(default_factory=list)
     universe_policy: PointInTimeUniversePolicy | None = Field(
@@ -294,6 +296,8 @@ class AdaptiveExperimentSpec(BaseModel):
     )
     initial_cash: float = Field(default=100_000, gt=0, alias="initialCash")
     benchmark_symbol: str | None = Field(default="SPY", alias="benchmarkSymbol")
+    persist_level: Literal["summary", "trades", "full"] = Field(default="summary", alias="persistLevel")
+    event_risk: EventRiskPolicy | None = Field(default=None, alias="eventRisk")
     stop_policy: ExperimentStopPolicy | None = Field(default=None, alias="stopPolicy")
     search_policy: AdaptiveSearchPolicy = Field(alias="searchPolicy")
     initial_candidates: list[AdaptiveCandidateProposal] = Field(
@@ -304,6 +308,12 @@ class AdaptiveExperimentSpec(BaseModel):
 
     @model_validator(mode="after")
     def validate_universe(self) -> "AdaptiveExperimentSpec":
+        if self.event_risk and self.runtime_artifact_id is not None:
+            raise ValueError("Event risk requires a registered native backtest")
+        if self.runtime_artifact_id is not None and self.persist_level != "summary":
+            raise ValueError("Runtime artifact research supports only persistLevel=summary; trades/full backtest details are unavailable")
+        if self.runtime_artifact_id is None and self.strategy_id is None:
+            raise ValueError("A registered strategy or a verified runtime artifact is required")
         if sum((bool(self.basket_id), bool(self.symbols), self.universe_policy is not None)) != 1:
             raise ValueError("provide exactly one of basketId, symbols, or universePolicy")
         if len(self.sample_kinds) != len(set(self.sample_kinds)):
@@ -342,13 +352,6 @@ class ExperimentRoundSubmit(BaseModel):
     candidates: list[AdaptiveCandidateProposal] = Field(min_length=1, max_length=5)
 
 
-class CandidatePromotionRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    research_topic_id: str = Field(min_length=1, max_length=64, alias="researchTopicId")
-    candidate_ids: list[UUID] = Field(default_factory=list, max_length=5, alias="candidateIds")
-
-
 class ExperimentRoundOut(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -370,6 +373,7 @@ class ExperimentCandidateOut(BaseModel):
     experiment_id: UUID = Field(alias="experimentId")
     round_id: UUID = Field(alias="roundId")
     ordinal: int
+    is_baseline: bool = Field(default=False, alias="isBaseline")
     overrides: dict[str, Any]
     params: dict[str, Any]
     params_hash: str = Field(alias="paramsHash")
@@ -377,17 +381,6 @@ class ExperimentCandidateOut(BaseModel):
     aggregate_metrics: dict[str, Any] = Field(alias="aggregateMetrics")
     pareto_rank: int | None = Field(default=None, alias="paretoRank")
     promoted_strategy_id: UUID | None = Field(default=None, alias="promotedStrategyId")
-
-
-class CandidatePromotionOut(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    experiment_id: UUID = Field(alias="experimentId")
-    strategy_ids: list[UUID] = Field(alias="strategyIds")
-
-
-
-
 
 
 class TrialOut(BaseModel):

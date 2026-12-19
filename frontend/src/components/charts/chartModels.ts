@@ -1,4 +1,21 @@
 import type { CandleBarOut } from "@/types/quote";
+import { toTradeDateKey } from "@/utils/tradingDate";
+
+// CSS owns the palette; DOM and canvas consumers share these semantic references.
+export const chartColors = {
+  equity: "var(--chart-equity)",
+  benchmark1: "var(--chart-benchmark-1)",
+  benchmark2: "var(--chart-benchmark-2)",
+  buy: "var(--chart-buy)",
+  sell: "var(--chart-sell)",
+  buySignal: "var(--chart-buy-signal)",
+  sellSignal: "var(--chart-sell-signal)",
+  flat: "var(--chart-flat)",
+  stop: "var(--chart-stop)",
+  target: "var(--chart-target)",
+  neutral: "var(--muted)",
+  accent: "var(--accent)",
+} as const;
 
 export type ChartTime = string;
 
@@ -145,7 +162,7 @@ export function toChartTime(value?: string | null): ChartTime | null {
 export function normalizeEquityPoints(points: EquityPointInput[]): EquityChartPoint[] {
   const byTime = new Map<ChartTime, EquityChartPoint>();
   points.forEach((point) => {
-    const time = toChartTime(point.ts);
+    const time = toTradeDateKey(point.ts);
     if (!time || typeof point.equity !== "number" || !Number.isFinite(point.equity)) return;
     byTime.set(time, {
       time,
@@ -186,12 +203,12 @@ export function normalizeCandleBars(bars: CandleBarOut[]): CandleChartPoint[] {
 
 export function candleTone(open: number, close: number) {
   if (close === open) {
-    return { color: "#fbbf24", wickColor: "#fbbf24", borderColor: "#fbbf24" };
+    return { color: chartColors.flat, wickColor: chartColors.flat, borderColor: chartColors.flat };
   }
   if (close > open) {
-    return { color: "rgba(52, 211, 153, 0.32)", wickColor: "#34d399", borderColor: "#34d399" };
+    return { color: chartColors.buy, wickColor: chartColors.buy, borderColor: chartColors.buy };
   }
-  return { color: "rgba(251, 113, 133, 0.32)", wickColor: "#fb7185", borderColor: "#fb7185" };
+  return { color: chartColors.sell, wickColor: chartColors.sell, borderColor: chartColors.sell };
 }
 
 export function normalizeGapOverlays(
@@ -364,8 +381,7 @@ export function groupCandleOverlayMarkers(markers: ChartOverlayMarker[]): ChartO
 }
 
 export function buildLifecycleLeaderMarkers(markers: ChartOverlayMarker[]): ChartOverlayMarker[] {
-  // Every lifecycle event belongs to the custom gutter layer. There is no
-  // tone allowlist, so future event colors cannot fall back over a candle.
+  // The custom layer anchors every event to its recorded price.
   return groupCandleOverlayMarkers(markers);
 }
 
@@ -408,21 +424,24 @@ export function buildCandleSeriesMarkers(
 
 export function candleMarkerColor(tone: string) {
   const colors: Record<string, string> = {
-    buy: "#22c55e",
-    buy_signal: "#38bdf8",
-    sell: "#ef4444",
-    sell_signal: "#f59e0b",
-    mark: "#38bdf8",
-    neckline: "#94a3b8",
-    breakout: "#f97316",
-    left_bottom: "#eab308",
-    right_bottom: "#14b8a6",
-    pattern_bottom: "#eab308",
-    shoulder: "#a78bfa",
-    pullback: "#14b8a6",
-    reversal: "#f97316",
+    buy: chartColors.buy,
+    buy_signal: chartColors.buySignal,
+    sell: chartColors.sell,
+    sell_signal: chartColors.sellSignal,
+    mark: chartColors.buySignal,
+    risk_stop: chartColors.stop,
+    risk_target: chartColors.target,
+    opening_gap: chartColors.flat,
+    neckline: chartColors.neutral,
+    breakout: chartColors.benchmark2,
+    left_bottom: chartColors.flat,
+    right_bottom: chartColors.equity,
+    pattern_bottom: chartColors.flat,
+    shoulder: chartColors.target,
+    pullback: chartColors.equity,
+    reversal: chartColors.benchmark2,
   };
-  return colors[tone] || "#94a3b8";
+  return colors[tone] || chartColors.neutral;
 }
 
 export function isLowerGutterMarkerTone(tone: string): boolean {
@@ -463,7 +482,7 @@ function groupEquityEvents(
   }>();
   events.forEach((event) => {
     if (event.action !== "BUY" && event.action !== "SELL") return;
-    const time = toChartTime(event.ts);
+    const time = toTradeDateKey(event.ts);
     if (!time || !equityByDate.has(time)) return;
     const stageIndex = !signal && event.action === "BUY" && [1, 2, 3].includes(event.stageIndex ?? 0)
       ? event.stageIndex as number
@@ -495,10 +514,8 @@ function groupEquityEvents(
       price: equityByDate.get(group.time) as number,
       category,
       color: signal
-        ? buy ? "#2563eb" : "#d97706"
-        : group.stageIndex === 1 ? "#0ea5e9"
-          : group.stageIndex === 2 ? "#f59e0b"
-            : buy ? "#16a34a" : "#dc2626",
+        ? buy ? chartColors.buySignal : chartColors.sellSignal
+        : buy ? chartColors.buy : chartColors.sell,
       shape: signal || group.stageIndex === 1 ? "circle" : buy ? "arrowUp" : "arrowDown",
       position: buy ? "atPriceBottom" : "atPriceTop",
       text: stageLabel || "",

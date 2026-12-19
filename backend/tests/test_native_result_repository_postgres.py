@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date
+from decimal import Decimal
 import os
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
@@ -26,6 +27,7 @@ from src.services.native_result_repository import (
     persist_native_result,
 )
 from backend.tests.test_native_result_repository import _result
+from backend.utils.transaction_quantity_schema import apply_upgrade, preflight
 
 
 POSTGRES_URL = os.getenv("QUANT_COPY_TEST_DATABASE_URL", "")
@@ -155,6 +157,32 @@ class NativeResultPostgresIntegrationTests(unittest.TestCase):
                 )
                 self.db.commit()
                 self.assertEqual(self._counts(run.id), counts)
+
+    def test_explicit_quantity_upgrade_preserves_rows_and_copy_tiny_fraction(self) -> None:
+        run = self._run()
+        persist_native_result(self.db, run_id=run.id, strategy_id=self.strategy.id,
+                              result=self._result(), persist_level="full")
+        connection = self.db.connection()
+        connection.execute(text("ALTER TABLE public.transactions ALTER COLUMN qty TYPE NUMERIC(20,8)"))
+        before = preflight(connection, "quant_cpp_copy_test")
+        self.assertTrue(before["needs_upgrade"])
+        with self.assertRaisesRegex(ValueError, "Connected database differs"):
+            apply_upgrade(connection, "another_database")
+        report = apply_upgrade(connection, "quant_cpp_copy_test")
+        self.assertTrue(report["changed"])
+        self.assertEqual(report["before"]["rows"], report["after"]["rows"])
+        self.assertEqual(report["before"]["constraints"], report["after"]["constraints"])
+        quantity = 2.835704595607984e-15
+        result = self._result()
+        result.trades["quantity"] = [quantity]
+        persist_native_result(self.db, run_id=run.id, strategy_id=self.strategy.id,
+                              result=result, persist_level="full")
+        stored = self.db.scalar(select(Transaction.qty).where(Transaction.run_id == run.id))
+        self.assertEqual(stored, Decimal(str(quantity)))
+        self.assertEqual(self._counts(run.id), (1, 1, 2))
+        repeated = apply_upgrade(connection, "quant_cpp_copy_test")
+        self.assertFalse(repeated["changed"])
+        self.assertEqual(repeated["after"]["rows"], repeated["before"]["rows"])
 
     def test_second_copy_batch_cancellation_rolls_back_replacement(self) -> None:
         run = self._run()

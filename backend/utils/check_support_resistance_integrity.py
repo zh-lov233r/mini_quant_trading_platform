@@ -14,6 +14,20 @@ from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKS = {
+    "nonfinite_zone_prices": """
+        SELECT count(*) FROM support_resistance_zone_versions
+        WHERE ARRAY[center_price,lower_price,upper_price,atr_width,slope_per_session,
+                    end_center_price,end_lower_price,end_upper_price]
+              && ARRAY['NaN'::numeric,'Infinity'::numeric,'-Infinity'::numeric]
+    """,
+    "invalid_event_prices": """
+        SELECT count(*) FROM (
+          SELECT lower_price,upper_price FROM support_resistance_run_events
+          UNION ALL SELECT lower_price,upper_price FROM support_resistance_materialization_events
+        ) events WHERE ARRAY[lower_price,upper_price]
+          && ARRAY['NaN'::numeric,'Infinity'::numeric,'-Infinity'::numeric]
+          OR lower_price <= 0 OR upper_price <= 0 OR lower_price > upper_price
+    """,
     "linked_non_completed_materializations": """
         SELECT count(*)
         FROM support_resistance_run_materializations link

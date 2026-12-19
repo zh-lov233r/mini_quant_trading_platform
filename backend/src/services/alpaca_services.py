@@ -110,6 +110,13 @@ class AlpacaClient:
     def get_clock(self) -> dict[str, Any]:
         return self._request("GET", "/v2/clock")
 
+    def get_calendar(self, start: date, end: date) -> list[dict[str, Any]]:
+        response = self._request('GET', '/v2/calendar',
+            params={'start': start.isoformat(), 'end': end.isoformat(), 'date_type': 'TRADING'})
+        if not isinstance(response, list):
+            raise AlpacaClientError('Invalid market calendar response')
+        return response
+
     def get_stock_snapshots(self, symbols: list[str]) -> dict[str, Any]:
         normalized = sorted({symbol.strip().upper() for symbol in symbols if symbol.strip()})
         if not normalized:
@@ -216,6 +223,17 @@ class AlpacaClient:
     def get_order(self, order_id: str, *, nested: bool | None = None) -> dict[str, Any]:
         params = {"nested": str(nested).lower()} if nested is not None else None
         return self._request("GET", f"/v2/orders/{order_id}", params=params)
+
+    def get_order_by_client_id(self, client_order_id: str) -> dict[str, Any] | None:
+        try:
+            return self._request('GET', '/v2/orders:by_client_order_id', params={'client_order_id': client_order_id})
+        except AlpacaAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
+    def get_asset(self, symbol: str) -> dict[str, Any]:
+        return self._request('GET', f'/v2/assets/{symbol}')
 
     def cancel_order(self, order_id: str) -> bool:
         self._request("DELETE", f"/v2/orders/{order_id}")

@@ -25,7 +25,9 @@ CREATE TABLE IF NOT EXISTS signal_scan_plans (
 	id UUID NOT NULL,
 	name VARCHAR(128) NOT NULL,
 	market VARCHAR(2) NOT NULL,
-	basket_id UUID NOT NULL,
+	universe_mode VARCHAR(8) DEFAULT 'basket' NOT NULL,
+	basket_id UUID,
+	version_policy VARCHAR(8) DEFAULT 'fixed' NOT NULL,
 	strategies JSONB NOT NULL,
 	language VARCHAR(5) NOT NULL,
 	recipients JSONB NOT NULL,
@@ -35,7 +37,10 @@ CREATE TABLE IF NOT EXISTS signal_scan_plans (
 	updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
 	PRIMARY KEY (id),
 	CHECK (market IN ('US','CN')),
-	CHECK (retention_sessions > 0)
+	CHECK (retention_sessions > 0),
+	CONSTRAINT ck_signal_plan_universe_mode CHECK (universe_mode IN ('market','basket')),
+	CONSTRAINT ck_signal_plan_version_policy CHECK (version_policy IN ('fixed','current')),
+	CONSTRAINT ck_signal_plan_basket CHECK ((universe_mode = 'basket' AND basket_id IS NOT NULL) OR (universe_mode = 'market' AND basket_id IS NULL))
 );
 
 CREATE TABLE IF NOT EXISTS signal_scan_runs (
@@ -180,4 +185,16 @@ CREATE TABLE IF NOT EXISTS signal_report_render_jobs (
 );
 
 CREATE INDEX IF NOT EXISTS ix_signal_report_render_jobs_status ON signal_report_render_jobs (status);
+
+ALTER TABLE signal_scan_plans ADD COLUMN IF NOT EXISTS universe_mode VARCHAR(8) NOT NULL DEFAULT 'basket';
+
+ALTER TABLE signal_scan_plans ADD COLUMN IF NOT EXISTS version_policy VARCHAR(8) NOT NULL DEFAULT 'fixed';
+
+ALTER TABLE signal_scan_plans ALTER COLUMN basket_id DROP NOT NULL;
+
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='signal_scan_plans'::regclass AND conname='ck_signal_plan_basket') THEN ALTER TABLE signal_scan_plans ADD CONSTRAINT ck_signal_plan_basket CHECK ((universe_mode = 'basket' AND basket_id IS NOT NULL) OR (universe_mode = 'market' AND basket_id IS NULL)); END IF; END $$;
+
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='signal_scan_plans'::regclass AND conname='ck_signal_plan_universe_mode') THEN ALTER TABLE signal_scan_plans ADD CONSTRAINT ck_signal_plan_universe_mode CHECK (universe_mode IN ('market','basket')); END IF; END $$;
+
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='signal_scan_plans'::regclass AND conname='ck_signal_plan_version_policy') THEN ALTER TABLE signal_scan_plans ADD CONSTRAINT ck_signal_plan_version_policy CHECK (version_policy IN ('fixed','current')); END IF; END $$;
 COMMIT;

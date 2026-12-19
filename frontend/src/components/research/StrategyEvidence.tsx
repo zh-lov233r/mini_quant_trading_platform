@@ -1,4 +1,6 @@
-import Link from 'next/link';
+import Badge from "@/components/Badge";
+import { Button } from "@/components/workspace/Button";
+import Link from '@/components/workspace/WorkspaceLink';
 import { useCallback } from 'react';
 import { getStrategyEvidence } from '@/api/strategies';
 import { useResearchQuery } from '@/hooks/useResearchQuery';
@@ -13,11 +15,12 @@ export function useStrategyEvidence(ids: string[]) {
   const fetcher = useCallback(() => getStrategyEvidence(key.split(',')), [key]);
   return useResearchQuery(fetcher, () => true, Boolean(key));
 }
-export function StrategyEvidenceSummary({ evidence }: { evidence?: DashboardStrategyEvidence }) {
+export function StrategyEvidenceSummary({ evidence, compact = false }: { evidence?: DashboardStrategyEvidence; compact?: boolean }) {
   const { locale } = useI18n(); const zh = locale === 'zh-CN';
   if (!evidence) return <p className={styles.muted}>{zh ? '证据暂不可用' : 'Evidence unavailable'}</p>;
   const e = evidence;
   const labels = zh ? { available: '同版本回测可用', missing: '暂无同版本手动回测', configuration_changed: '配置已变化', invalid: '证据不可用' } : { available: 'Same-version backtest available', missing: 'No same-version manual backtest', configuration_changed: 'Configuration changed', invalid: 'Evidence unavailable' };
+  if (compact) return <Badge tone={e.evidence_status === 'available' ? 'neutral' : 'warning'}>{labels[e.evidence_status]}</Badge>;
   const matches = zh ? { none: '无候选来源', matched: '当前版本条件匹配', historical: '历史来源，当前条件已变化', unknown: '来源身份尚不足以核验当前版本' } : { none: 'No candidate source', matched: 'Current-version conditions match', historical: 'Historical source; current conditions changed', unknown: 'Insufficient identity to verify the current version' };
   return <div className={styles.small}>
     <p><strong>{zh ? '研究证据' : 'Research evidence'}</strong> · {labels[e.evidence_status]}</p>
@@ -29,5 +32,5 @@ export function StrategyEvidenceSummary({ evidence }: { evidence?: DashboardStra
 }
 export default function StrategyEvidencePanel({ strategyId }: { strategyId: string }) {
   const { locale } = useI18n(); const query = useStrategyEvidence([strategyId]);
-  return <section className={styles.panel} aria-label={locale === 'zh-CN' ? '策略证据' : 'Strategy evidence'}>{query.error && <p role='alert' className={styles.error}>{query.error}</p>}{query.loading && !query.data ? <p>{locale === 'zh-CN' ? '正在读取证据…' : 'Loading evidence…'}</p> : <StrategyEvidenceSummary evidence={query.data?.items[0]} />}<button className={styles.button} disabled={query.loading} onClick={() => void query.refresh()}>{locale === 'zh-CN' ? '刷新证据' : 'Refresh evidence'}</button></section>;
+  return <section className={styles.panel} aria-label={locale === 'zh-CN' ? '策略证据' : 'Strategy evidence'}>{query.error && <p role='alert' className={styles.error}>{query.error}</p>}{query.loading && !query.data ? <p>{locale === 'zh-CN' ? '正在读取证据…' : 'Loading evidence…'}</p> : <StrategyEvidenceSummary evidence={query.data?.items[0]} />}<Button type="submit" variant="secondary" className={styles.button} disabled={query.loading} onClick={() => void query.refresh()}>{locale === 'zh-CN' ? '刷新证据' : 'Refresh evidence'}</Button></section>;
 }

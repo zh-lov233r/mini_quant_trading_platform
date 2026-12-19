@@ -300,7 +300,6 @@ export interface SupportResistanceStrategyParams {
     pivot_right_bars: number;
     detection_window: number;
     min_line_pivots: number;
-    min_line_span_sessions: number;
     max_zones_per_kind: number;
     pivot_tolerance_atr: number;
     line_inlier_tolerance_atr: number;
@@ -348,6 +347,7 @@ export interface StrategyParamsByType {
 export type StrategyParams = StrategyParamsByType[StrategyType];
 
 export interface StrategyCreate {
+  project_id?: string | null;
   name: string;
   description?: string | null;
   strategy_type: StrategyType;
@@ -372,14 +372,17 @@ export interface StrategyRename {
   name: string;
 }
 
-export interface StrategyConfigUpdate {
+export interface StrategyVersionCreate {
   description?: string | null;
-  status?: StrategyStatus;
   params: Record<string, unknown>;
 }
 
 export interface StrategyOut {
   id: string;
+  parent_strategy_id: string | null;
+  algorithm_revision: number | null;
+  is_current: boolean;
+  execution_unavailable_reason: "algorithm_revision_unknown" | "algorithm_revision_unavailable" | null;
   strategy_key: string;
   display_name?: string | null;
   name: string;
@@ -391,6 +394,75 @@ export interface StrategyOut {
 
   created_at?: string | null;
   updated_at?: string | null;
+}
+
+export type StrategyOriginKind = "research" | "adopted" | "unknown";
+
+export interface StrategyFamily {
+  strategy_key: string;
+  name: string;
+  strategy_types: StrategyType[];
+  current: StrategyOut | null;
+  current_origin: StrategyOriginKind | null;
+  version_count: number;
+  matched_version_count: number;
+  matched_version: {
+    id: string;
+    version: number;
+    strategy_type: StrategyType;
+    status: string;
+    origin: StrategyOriginKind;
+  };
+  latest_version: number;
+  origins: StrategyOriginKind[];
+  updated_at: string | null;
+}
+
+export interface StrategyFamilyPage {
+  items: StrategyFamily[];
+  total: number;
+  total_versions: number;
+  category_counts: Partial<Record<StrategyType, number>>;
+  limit: number;
+  offset: number;
+}
+
+export interface StrategyReferencePage {
+  total: number;
+  unavailable_count: number;
+  items: { id: string; title: string; status: string; href: string }[];
+  limit: number;
+}
+
+export interface StrategyUsage {
+  strategy_id: string;
+  strategy_key: string;
+  version: number;
+  is_current: boolean;
+  current_strategy_id: string | null;
+  projects: StrategyReferencePage;
+  origin: {
+    kind: StrategyOriginKind;
+    visibility: "visible" | "unavailable" | "none";
+    topic_id: string | null;
+    topic_title: string | null;
+    plan_id: string | null;
+    plan_revision: number | null;
+    experiment_id: string | null;
+    candidate_id: string | null;
+    outcome_id: string | null;
+    href: string | null;
+    verification_run_id: string | null;
+    reason: string | null;
+  };
+  following_signal_plans: {
+    total: number;
+    enabled_count: number;
+    paused_count: number;
+    items: { id: string; name: string; enabled: boolean }[];
+    limit: number | null;
+  };
+  fixed_references: Record<"backtests" | "research" | "paper_allocations" | "signal_plans" | "signal_scans", StrategyReferencePage>;
 }
 
 export interface StrategyRuntimeOut {

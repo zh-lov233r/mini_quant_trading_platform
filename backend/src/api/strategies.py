@@ -5,16 +5,24 @@ from datetime import datetime
 from typing import Any, Dict, Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.core.db import get_db
 from src.schemas.dashboard import DashboardStrategyEvidence
+from src.schemas.strategy_families import StrategyOut, StrategyFamilyPage, StrategyUsageOut
+from src.services.strategy_family_service import list_strategy_families, strategy_output, strategy_usage
 from src.services.strategy_evidence_service import strategy_evidence
 from src.models.tables import (
     PortfolioSnapshot,
+    ExperimentCandidate,
+    ResearchTopic,
+    ResearchTaskDraft,
+    ResearchPlan,
+    SignalScanPlan,
+    SignalScanStrategyRun,
     Signal,
     Strategy,
     StrategyAllocation,
@@ -32,16 +40,19 @@ from src.services.strategy_delete_service import (
     inspect_strategy_delete_broker_positions,
     close_strategy_delete_broker_positions,
 )
-from src.services.strategy_registry import build_runtime_payload, build_strategy_catalog, extract_description, normalize_strategy_params
+from src.services.strategy_registry import build_runtime_payload, build_strategy_catalog, extract_description, normalize_strategy_params, strategy_execution_issue, require_strategy_algorithm
 from src.services.strategy_service import (
     StrategyCreateConflictError,
     StrategyNameConflictError,
     create_independent_strategy,
     create_strategy_version,
+    derive_strategy_version,
+    set_current_strategy,
     load_feature_support,
     validate_strategy_params,
 )
 from src.services.strategy_types import StrategyType
+from src.research.service import ResearchError
 
 
 class StrategyCreate(BaseModel):
@@ -50,6 +61,13 @@ class StrategyCreate(BaseModel):
     strategy_type: StrategyType = Field(..., description="策略类型")
     params: Dict[str, Any] = Field(..., description="策略参数 (JSON 对象)")
     status: Literal["draft", "active", "archived"] = "draft"
+    project_id: UUID | None = None
+
+
+def require_project_creation_browser(payload: StrategyCreate, request: Request):
+    if payload.project_id:
+        from src.codex.security import require_browser
+        require_browser(request)
 
 
 class StrategyRename(BaseModel):
@@ -64,13 +82,15 @@ class StrategyCloneCreate(BaseModel):
     params: Dict[str, Any] = Field(..., description="基于来源策略修改后的参数")
 
 
-class StrategyConfigUpdate(BaseModel):
-    description: Optional[str] = Field(default=None, max_length=500, description="策略说明")
-    params: Dict[str, Any] = Field(..., description="策略参数 (JSON 对象)")
-    status: Optional[Literal["draft", "active", "archived"]] = Field(
-        default=None,
-        description="策略状态",
-    )
+class StrategyVersionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    description: str | None = Field(default=None, max_length=500)
+    params: Dict[str, Any]
+
+
+class StrategyStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["draft", "active", "archived"]
 
 
 class StrategyCatalogItem(BaseModel):
@@ -91,20 +111,6 @@ class TrendIndicatorSupportOut(BaseModel):
 
 class StrategyFeatureSupportOut(BaseModel):
     trend: TrendIndicatorSupportOut
-
-
-class StrategyOut(BaseModel):
-    id: UUID
-    strategy_key: str
-    display_name: str
-    name: str
-    description: Optional[str] = None
-    strategy_type: StrategyType
-    params: Dict[str, Any]
-    status: str
-    version: int
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
 
 
 class StrategyRuntimeOut(BaseModel):
@@ -164,24 +170,7 @@ router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
 def _to_strategy_out(obj: Strategy) -> StrategyOut:
-    normalized_params = normalize_strategy_params(
-        obj.strategy_type,
-        obj.params,
-        extract_description(obj.params),
-    )
-    return StrategyOut(
-        id=obj.id,
-        strategy_key=obj.strategy_key,
-        display_name=obj.name,
-        name=obj.name,
-        description=extract_description(normalized_params),
-        strategy_type=obj.strategy_type,
-        params=normalized_params,
-        status=obj.status,
-        version=obj.version,
-        created_at=obj.created_at,
-        updated_at=obj.updated_at,
-    )
+    return strategy_output(obj)
 
 
 def _build_feature_support_payload(db: Session) -> StrategyFeatureSupportOut:
@@ -294,13 +283,24 @@ class StrategyEvidencePage(BaseModel):
     items: list[DashboardStrategyEvidence]
 
 
+@router.get('/families', response_model=StrategyFamilyPage,
+    description='Filters must match one version in a family. Counts include every version of matching families. '
+                'Category counts describe current versions across the whole library.')
+def strategy_families(q: str = Query('', max_length=128), strategy_type: StrategyType | None = None,
+        status: Literal['all', 'draft', 'active', 'archived'] = 'all',
+        origin: Literal['all', 'research', 'adopted', 'unknown'] = 'all',
+        limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
+    return list_strategy_families(db, q=q, strategy_type=strategy_type, status=status, origin=origin, limit=limit, offset=offset)
+
+
 @router.get("/evidence", response_model=StrategyEvidencePage)
 def get_strategy_evidence(strategy_id: list[UUID] = Query(..., min_length=1, max_length=50), db: Session = Depends(get_db)):
     strategies = list(db.scalars(select(Strategy).where(Strategy.id.in_(strategy_id)).order_by(Strategy.id)))
     errors = {}
     for strategy in strategies:
         try:
-            normalize_strategy_params(strategy.strategy_type, strategy.params)
+            if strategy_execution_issue(strategy) is None:
+                normalize_strategy_params(strategy.strategy_type, strategy.params)
         except ValueError as exc:
             errors[strategy.id] = str(exc)
     return StrategyEvidencePage(items=strategy_evidence(db, strategies, errors))
@@ -389,6 +389,7 @@ def validate_strategy_proposal(payload: StrategyProposal, db: Session = Depends(
 def list_strategies(
     db: Session = Depends(get_db),
     status_filter: Optional[str] = Query(default=None, alias="status"),
+    current_only: bool = False,
     strategy_type: Optional[StrategyType] = Query(default=None),
     name: Optional[str] = Query(default=None, description="按策略名模糊搜索"),
     limit: int = Query(default=100, ge=1, le=500),
@@ -396,6 +397,8 @@ def list_strategies(
 ):
     stmt = select(Strategy).order_by(Strategy.created_at.desc(), Strategy.version.desc())
 
+    if current_only:
+        stmt = stmt.where(Strategy.is_current.is_(True))
     if status_filter:
         stmt = stmt.where(Strategy.status == status_filter)
     if strategy_type:
@@ -407,13 +410,18 @@ def list_strategies(
     return [_to_strategy_out(row) for row in rows]
 
 
-@router.post("", response_model=StrategyOut, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=StrategyOut, status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_project_creation_browser)])
 def create_strategy(
     payload: StrategyCreate,
     db: Session = Depends(get_db),
     idem_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
     try:
+        if payload.project_id:
+            from src.research import projects
+            projects.human_only(); projects.scope_lock(db)
+            projects.require_active(db, str(payload.project_id))
         obj = create_strategy_version(
             db,
             name=payload.name,
@@ -422,10 +430,20 @@ def create_strategy(
             description=payload.description,
             status=payload.status,
             idempotency_key=idem_key,
+            commit=False,
         )
+        if payload.project_id:
+            from src.research.project_assets import ensure_link
+            ensure_link(db, str(payload.project_id), obj.id)
+        db.commit()
+    except ResearchError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, detail=exc.payload()) from exc
     except ValueError as exc:
+        db.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except StrategyCreateConflictError as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="create strategy failed",
@@ -479,7 +497,10 @@ def get_strategy_runtime(strategy_id: UUID, db: Session = Depends(get_db)):
     obj = db.get(Strategy, strategy_id)
     if not obj:
         raise HTTPException(status_code=404, detail="strategy not found")
-    return StrategyRuntimeOut(**build_runtime_payload(obj))
+    try:
+        return StrategyRuntimeOut(**build_runtime_payload(obj))
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
 
 
 @router.get("/{strategy_id}", response_model=StrategyOut)
@@ -509,7 +530,7 @@ def rename_strategy(
 
     conflicting = db.execute(
         select(Strategy)
-        .where(Strategy.id != strategy_id)
+        .where(Strategy.strategy_key != obj.strategy_key)
         .where(Strategy.name == next_name)
         .limit(1)
     ).scalars().first()
@@ -522,7 +543,7 @@ def rename_strategy(
             ),
         )
 
-    obj.name = next_name
+    db.execute(Strategy.__table__.update().where(Strategy.strategy_key == obj.strategy_key).values(name=next_name))
 
     try:
         db.commit()
@@ -537,47 +558,96 @@ def rename_strategy(
     return _to_strategy_out(obj)
 
 
-@router.patch("/{strategy_id}/config", response_model=StrategyOut)
-def update_strategy_config(
-    strategy_id: UUID,
-    payload: StrategyConfigUpdate,
-    db: Session = Depends(get_db),
-):
-    obj = db.get(Strategy, strategy_id)
-    if not obj:
-        raise HTTPException(status_code=404, detail="strategy not found")
+@router.get("/{strategy_id}/versions", response_model=list[StrategyOut])
+def strategy_versions(strategy_id: UUID, db: Session = Depends(get_db)):
+    source = db.get(Strategy, strategy_id)
+    if source is None:
+        raise HTTPException(404, detail="strategy not found")
+    return [_to_strategy_out(item) for item in db.scalars(select(Strategy)
+        .where(Strategy.strategy_key == source.strategy_key).order_by(Strategy.version.desc()))]
 
-    next_description = (
-        payload.description.strip()
-        if isinstance(payload.description, str)
-        else extract_description(obj.params)
-    )
-    next_status = payload.status or obj.status
 
+@router.get('/{strategy_id}/usage', response_model=StrategyUsageOut,
+    description='Lists every signal plan following the family. The limit applies independently to the visible '
+                'items in each fixed-reference category. Unavailable references contribute only to counts.',
+    responses={404: {'description': 'Strategy version not found'}})
+def get_strategy_usage(strategy_id: UUID, limit: int = Query(20, ge=1, le=50), db: Session = Depends(get_db)):
     try:
-        normalized_params = validate_strategy_params(
-            db,
-            strategy_type=obj.strategy_type,
-            params=payload.params,
-            description=next_description,
-        )
+        return strategy_usage(db, strategy_id, limit=limit)
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+
+@router.post("/{strategy_id}/versions", response_model=StrategyOut, status_code=201)
+def create_version(strategy_id: UUID, payload: StrategyVersionCreate, db: Session = Depends(get_db),
+                   idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128)):
+    if db.get(Strategy, strategy_id) is None:
+        raise HTTPException(404, detail="strategy not found")
+    try:
+        return _to_strategy_out(derive_strategy_version(db, strategy_id, params=payload.params,
+            description=payload.description, idempotency_key=idempotency_key))
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-
-    obj.params = normalized_params
-    obj.status = next_status
-
-    try:
-        db.commit()
-    except Exception as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"update strategy config failed: {str(exc)}",
-        ) from exc
+        raise HTTPException(422, detail=str(exc)) from exc
+    except StrategyCreateConflictError as exc:
+        db.rollback()
+        raise HTTPException(409, detail=str(exc)) from exc
 
-    db.refresh(obj)
-    return _to_strategy_out(obj)
+
+@router.post("/{strategy_id}/set-current", response_model=StrategyOut)
+def select_current_version(strategy_id: UUID, db: Session = Depends(get_db)):
+    if db.get(Strategy, strategy_id) is None:
+        raise HTTPException(404, detail="strategy not found")
+    return _to_strategy_out(set_current_strategy(db, strategy_id))
+
+
+@router.patch("/{strategy_id}/status", response_model=StrategyOut)
+def update_strategy_status(strategy_id: UUID, payload: StrategyStatusUpdate, db: Session = Depends(get_db)):
+    strategy = db.get(Strategy, strategy_id)
+    if strategy is None:
+        raise HTTPException(404, detail="strategy not found")
+    if payload.status == 'active':
+        try:
+            require_strategy_algorithm(strategy)
+        except ValueError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+    strategy.status = payload.status
+    db.commit()
+    return _to_strategy_out(strategy)
+
+
+def _has_version_references(db, strategy):
+    from src.research.project_asset_models import ProjectStrategyLink
+    if db.scalar(select(ProjectStrategyLink.strategy_id).where(ProjectStrategyLink.strategy_id == strategy.id).limit(1)):
+        return True
+    for model, column in ((Strategy, Strategy.parent_strategy_id), (StrategyRun, StrategyRun.strategy_id),
+            (ResearchTopic, ResearchTopic.baseline_strategy_id),
+            (StrategyAllocation, StrategyAllocation.strategy_id), (Signal, Signal.strategy_id),
+            (Transaction, Transaction.strategy_id), (ExperimentCandidate, ExperimentCandidate.promoted_strategy_id),
+            (SignalScanStrategyRun, SignalScanStrategyRun.strategy_id)):
+        if db.scalar(select(model.id).where(column == strategy.id).limit(1)):
+            return True
+    identity = str(strategy.id)
+    if db.scalar(select(ResearchTopic.id).where(ResearchTopic.source['id'].as_string() == identity).limit(1)):
+        return True
+    from src.research.task_drafts import references_strategy
+    if references_strategy(db, identity):
+        return True
+    for context in db.scalars(select(ResearchTopic.creation_context)):
+        if any(item.get('strategy_snapshot', {}).get('id') == identity for item in context.get('subjects', [])):
+            return True
+    for spec in db.scalars(select(ResearchPlan.spec)):
+        if any(str(item.get('strategy_id')) == identity for item in [*spec.get('members', []), *spec.get('definitions', [])]):
+            return True
+    if db.scalar(select(ResearchPlan.id).where(ResearchPlan.snapshot['strategy']['id'].as_string() == identity).limit(1)):
+        return True
+    for plan in db.scalars(select(SignalScanPlan)):
+        if plan.version_policy == 'current':
+            if strategy.is_current and any(item.get('strategy_key') == strategy.strategy_key for item in plan.strategies):
+                return True
+        elif any(item.get('strategy_id') == identity for item in plan.strategies):
+            return True
+    return False
 
 
 @router.delete("/{strategy_id}", response_model=StrategyDeleteOut)
@@ -592,6 +662,11 @@ def delete_strategy(
     obj = db.get(Strategy, strategy_id)
     if not obj:
         raise HTTPException(status_code=404, detail="strategy not found")
+
+    if _has_version_references(db, obj):
+        raise HTTPException(409, detail="strategy_version_referenced: Archive versions with research, runs, descendants or execution references")
+    if obj.is_current and db.scalar(select(Strategy.id).where(Strategy.strategy_key == obj.strategy_key, Strategy.id != obj.id).limit(1)):
+        raise HTTPException(409, detail="strategy_current_version: Select another current version before deleting")
 
     try:
         broker_positions = inspect_strategy_delete_broker_positions(db, strategy_id)

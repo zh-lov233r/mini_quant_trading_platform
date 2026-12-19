@@ -4,9 +4,10 @@ ROOT_DIR := $(CURDIR)
 BACKEND_DIR := $(ROOT_DIR)/backend
 FRONTEND_DIR := $(ROOT_DIR)/frontend
 PYTHON := $(ROOT_DIR)/.venv/bin/python
-SUPERVISE_CODEX_WORKER = while true; do (cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.codex_worker); exit_code=$$?; echo "Codex worker exited (code $$exit_code); restarting in 2 seconds." >&2; sleep 2; done
+SUPERVISE_CODEX_WORKER = mkdir -p "$(ROOT_DIR)/logs"; while true; do (cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.codex_worker); exit_code=$$?; echo "$$(date -u '+%Y-%m-%dT%H:%M:%SZ') Codex worker exited (code $$exit_code); restarting in 2 seconds." | tee -a "$(ROOT_DIR)/logs/codex-worker.log" >&2; sleep 2; done
 SUPERVISE_SIGNAL_WORKER = while true; do (cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.signal_worker); sleep 2; done
 SUPERVISE_BACKTEST_MANAGER = while true; do (cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.backtest_worker_manager $(BACKTEST_WORKER_MANAGER_ARGS)); exit_code=$$?; echo "Backtest worker manager exited (code $$exit_code); restarting in 2 seconds." >&2; sleep 2; done
+SUPERVISE_ENGINEERING_WORKER = while true; do (cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.engineering_worker); sleep 2; done
 
 .PHONY: help dev dev-backend dev-frontend backtest-worker backtest-worker-manager benchmark-backtests backfill-daily import-a-share check-data explain-feature-query docker-build docker-up docker-down docker-logs
 
@@ -19,7 +20,12 @@ help:
 	@echo "  make research-schema Review new research tables (RESEARCH_SCHEMA_ARGS=--apply after preflight)"
 	@echo "  make research-mcp Start the STDIO MCP adapter"
 	@echo "  make codex-worker Start and supervise local ChatGPT-backed Codex research chat"
+	@echo "  make engineering-worker Run the approved isolated engineering queue"
+	@echo "  make research-upgrade Preflight the dual-path schema (RESEARCH_UPGRADE_ARGS=--apply after preflight)"
+	@echo "  make research-project-reset Preview research cleanup (explicit manifest and backup required to apply)"
+	@echo "  make engineering-image Build the trusted offline engineering runner"
 	@echo "  make codex-schema Review additive chat tables (CODEX_SCHEMA_ARGS=--apply after preflight)"
+	@echo "  make project-center-schema Review project/Paper/knowledge upgrade (PROJECT_CENTER_SCHEMA_ARGS=--apply after backup and authorization)"
 	@echo "  make signal-worker Run the independent Signal Center worker"
 	@echo "  make signal-schema Preflight additive signal tables (SIGNAL_SCHEMA_ARGS=--apply after authorization)"
 	@echo "  make signal-cleanup Preview expired report cleanup (SIGNAL_CLEANUP_ARGS=--apply to delete)"
@@ -39,6 +45,7 @@ dev:
 	@trap 'kill 0' INT TERM EXIT; \
 		$(SUPERVISE_BACKTEST_MANAGER) & \
 		$(SUPERVISE_CODEX_WORKER) & \
+		$(SUPERVISE_ENGINEERING_WORKER) & \
 		(cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m src.workers.research_worker) & \
 		$(SUPERVISE_SIGNAL_WORKER) & \
 		cd "$(BACKEND_DIR)" && PAPER_TRADING_SCHEDULER_ENABLED=false PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false "$(PYTHON)" -m uvicorn src.main:app --reload --port 8000 & \
@@ -106,6 +113,25 @@ codex-worker:
 codex-schema:
 	@PYTHONPATH=backend "$(PYTHON)" backend/utils/codex_schema.py $(CODEX_SCHEMA_ARGS)
 
-.PHONY: project-schema
+.PHONY: project-schema research-project-reset
+research-project-reset:
+	@PYTHONPATH=backend:. "$(PYTHON)" -m backend.utils.research_project_reset $(RESEARCH_PROJECT_RESET_ARGS)
+
 project-schema:
 	@PYTHONPATH=backend "$(PYTHON)" backend/utils/project_schema.py $(PROJECT_SCHEMA_ARGS)
+
+.PHONY: project-center-schema
+project-center-schema:
+	@PYTHONPATH=backend "$(PYTHON)" backend/utils/project_center_schema.py $(PROJECT_CENTER_SCHEMA_ARGS)
+
+.PHONY: engineering-worker research-upgrade engineering-image
+engineering-worker:
+	@$(SUPERVISE_ENGINEERING_WORKER)
+research-upgrade:
+	@PYTHONPATH=backend "$(PYTHON)" backend/utils/research_dual_path_schema.py $(RESEARCH_UPGRADE_ARGS)
+engineering-image:
+	@docker build -f backend/engineering.Dockerfile -t quant-engineering-runner:1 .
+
+.PHONY: research-task-draft-schema
+research-task-draft-schema:
+	@PYTHONPATH=backend:. "$(PYTHON)" backend/utils/research_task_draft_schema.py $(RESEARCH_TASK_DRAFT_SCHEMA_ARGS)

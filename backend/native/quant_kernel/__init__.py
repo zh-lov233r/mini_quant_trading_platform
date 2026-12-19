@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+
+from . import _native
 from ._native import (
     ABI_VERSION,
     BacktestCancelledError,
     BacktestSession,
     BUILD_ID,
+    EVENT_RISK_POLICY_VERSION,
     DayResult,
     KERNEL_VERSION,
     KernelResult,
@@ -18,11 +22,17 @@ from ._native import (
     support_resistance,
 )
 
+# Pin the loaded binary identity for the entire worker lifetime, including after a rebuild.
+with open(_native.__file__, "rb") as _binary:
+    BINARY_SHA256 = hashlib.file_digest(_binary, "sha256").hexdigest()
+
 __all__ = [
+    "BINARY_SHA256",
     "ABI_VERSION",
     "BacktestCancelledError",
     "BacktestSession",
     "BUILD_ID",
+    "EVENT_RISK_POLICY_VERSION",
     "DayResult",
     "KERNEL_VERSION",
     "KernelResult",

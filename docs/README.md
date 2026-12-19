@@ -6,10 +6,16 @@ This index contains the maintained documentation for developers and local operat
 
 ## Start Here
 
+- [Project center and Paper deployments](project-center.md): independent strategy references, deployment drafts, ownership, overview and explicit schema upgrade.
+- [Shared knowledge library](knowledge-library.md): lessons and documents, automatic extraction, human review, budgets and cross-project references.
+
 - [Project README](../README.md): capabilities, setup, commands, and the main UI and API surfaces.
-- [Signal Center: manual scans, daily reports, immutable charts and operations](signal-center.md)
+- [Frontend design language](frontend-design.md): shared tokens, controls, density, chart exceptions and browser acceptance.
+- [Signal Center: US/A-share daily market buy signals, immutable charts and operations](signal-center.md)
 - [System architecture](architecture.md): subsystem boundaries, data flow, execution timing, and safety invariants.
 - [Research experiments](research-experiments.md): research projects, project AI and summaries, research workspace, candidate comparison, evidence lineage, trial lifecycle, reports and recovery.
+- [Strategy development](research-development.md): dual entry points, approved engineering, isolated artifacts and human adoption.
+- [Strategy versions](strategy-versions.md): immutable rules, explicit family history, current selection and algorithm availability.
 - [Backtest performance and worker operations](backtest-performance.md): shared native-kernel boundaries, typed COPY persistence, durable jobs, benchmark gates, and recovery.
 - [Tushare A-share data](tushare-a-share-data.md): Shanghai, Shenzhen, and Beijing identities, daily bars, adjustments, features, backtest basket, and safe import workflow.
 - [Stock basket screening](stock-basket-screening.md): paginated selection, industry/market-cap filters, manual snapshots and approved database rollout.
@@ -19,6 +25,8 @@ This index contains the maintained documentation for developers and local operat
 - [Support/resistance effectiveness study](support-resistance-effectiveness.md): pre-registered dynamic-universe validation, parent/child orchestration, acceptance gates, and bilingual report delivery.
 
 - [MCP setup and contracts](quant-mcp.md)
+- [Corporate-action resolution](corporate-action-resolution.md): immutable vendor observations, reviewed economic events, fingerprints, dry-run and protected recovery.
+- [Official event evidence and research risk controls](event-risk.md): reviewed clinical/regulatory events, historical coverage, frozen as-of evidence and explicit schema rollout.
 - [Schema rollout and retirement](research-operations.md)
 
 ## Sources of Truth

@@ -1,5 +1,7 @@
+import surface from "./DashboardContent.layout.module.css";
+import { Button } from "@/components/workspace/Button";
 import { signalMessages,signalStatus } from "@/i18n/messages/signals";
-import Link from "next/link";
+import Link from "@/components/workspace/WorkspaceLink";
 import { useState } from "react";
 import Badge from "@/components/Badge";
 import MetricCard from "@/components/MetricCard";
@@ -32,6 +34,7 @@ export function DashboardContent({ data }: { data: DashboardOverview }) {
         <div className={styles.details}>{data.system.map(item => <section key={item.key}>
           <h3>{t(`dashboard.keys.${item.key}`)} · {t(`dashboard.health.${item.status}`)}</h3>
           <p>{t(`dashboard.reasons.${item.reason}`)}</p>
+          {item.quality_report&&<details><summary>{locale==='zh-CN'?'质量校验范围与结果':'Quality validation scope and results'}</summary><pre>{JSON.stringify(item.quality_report,null,2)}</pre></details>}
           {item.capacity !== null && <p>{t("dashboard.capacity")}: {item.active} / {item.capacity} · {t("dashboard.queued")}: {item.queued}</p>}
           {item.submit_orders !== null && <p>{t("dashboard.submit")}: {t(item.submit_orders ? "dashboard.yes" : "dashboard.no")}</p>}
           {item.last_run_status && <p>{t("dashboard.lastRun")}: {t(`dashboard.statuses.${item.last_run_status}`)}</p>}
@@ -39,8 +42,7 @@ export function DashboardContent({ data }: { data: DashboardOverview }) {
         </section>)}</div>
       </WorkspaceDialog>
     </section>
-    <KpiStrip className={styles.kpis}>{Object.entries(data.research_kpis).map(([key, value]) => <MetricCard key={key}
-      accent="#5eead4" label={t(`dashboard.kpis.${key}`)} value={dashboardNumber(value, locale)} hint={t(`dashboard.kpiHints.${key}`)} />)}</KpiStrip>
+    <KpiStrip className={styles.kpis}>{Object.entries(data.research_kpis).map(([key, value]) => <MetricCard key={key} label={t(`dashboard.kpis.${key}`)} value={dashboardNumber(value, locale)} hint={t(`dashboard.kpiHints.${key}`)} />)}</KpiStrip>
     <div className={styles.grid}>
       <DensePanel>
         <h2>{t("dashboard.actions")} <span className={styles.count}>{data.alerts.length}</span></h2>
@@ -51,7 +53,7 @@ export function DashboardContent({ data }: { data: DashboardOverview }) {
             <div className={styles.row}><span>{alert.occurred_at ? formatDateTime(alert.occurred_at, locale) : "—"}</span><Link href={alert.href}>{t("dashboard.handle")} →</Link></div>
           </li>)}
         </ul>}
-        {data.alerts.length > 5 && <button className={styles.button} aria-expanded={allAlerts} onClick={() => setAllAlerts(value => !value)}>{t(allAlerts ? "dashboard.less" : "dashboard.all")}</button>}
+        {data.alerts.length > 5 && <Button type="submit" variant="secondary" className={styles.button} aria-expanded={allAlerts} onClick={() => setAllAlerts(value => !value)}>{t(allAlerts ? "dashboard.less" : "dashboard.all")}</Button>}
       </DensePanel>
       <DensePanel>
         <h2>{t("dashboard.progress")}</h2><p className={styles.hint}>{t("dashboard.progressHint")}</p>
@@ -84,7 +86,7 @@ export function DashboardContent({ data }: { data: DashboardOverview }) {
           <Link className={styles.paperTitle} href={`/paper-trading/portfolios/${p.portfolio_id}`}>{p.name} ↗</Link><p className={styles.hint}>{p.account_name}</p>
           <dl><div><dt>{t("dashboard.allocation")}</dt><dd>{p.allocation_count}</dd></div><div><dt>{t("dashboard.allocationTotal")}</dt><dd>{dashboardNumber(p.allocation_total, locale, true)}</dd></div><div><dt>{t("dashboard.eligible")}</dt><dd>{t(p.auto_run_eligible ? "dashboard.yes" : "dashboard.no")}</dd></div></dl>
           <div className={styles.run}><strong>{t("dashboard.recentStrategy")}</strong><span>{p.latest_strategy_name || t("dashboard.neverRun")}</span>
-            {p.latest_run_status && <Badge tone={p.latest_run_status === "failed" ? "warning" : "neutral"}>{t(`dashboard.statuses.${p.latest_run_status}`)}</Badge>}
+            {p.latest_run_status && <Badge tone={p.latest_run_status === "failed" ? "danger" : p.latest_run_status === "partially_failed" ? "warning" : "neutral"}>{t(`dashboard.statuses.${p.latest_run_status}`)}</Badge>}
             {p.submit_orders !== null && <Badge>{t(p.submit_orders ? "dashboard.submittedMode" : "dashboard.dryRun")}</Badge>}
           </div><p className={styles.hint}>{p.latest_run_at ? formatDateTime(p.latest_run_at, locale) : "—"}</p>
         </article>)}</div>
@@ -92,9 +94,9 @@ export function DashboardContent({ data }: { data: DashboardOverview }) {
       <DensePanel><h2>{t("dashboard.activity")}</h2><p className={styles.hint}>{t("dashboard.activityHint")}</p>
         {data.activity.length === 0 ? <div className={styles.empty}><p>{t("dashboard.noActivity")}</p><Link href="/research">{t("dashboard.progress")} →</Link></div> : <ul className={styles.activity}>{data.activity.slice(0, 10).map(item => {
           const category = item.strategy_type && isStrategyType(item.strategy_type) ? getStrategyCategoryPresentation(item.strategy_type, locale) : null;
-          return <li key={item.id} style={category ? { borderLeft: `3px solid ${category.accent}`, background: `rgba(${category.accentRgb}, .1)`, padding: 12 } : undefined}>
-          {category ? <span style={{ color: category.accent, fontSize: 12 }}>{category.label}</span> : null}
-          <div className={styles.row}><Badge tone={item.status === "failed" || item.status === "partially_failed" ? "warning" : "neutral"}>{t(`dashboard.categories.${item.category}`)} · {t(`dashboard.statuses.${item.status}`)}</Badge></div>
+          return <li key={item.id} >
+          {category ? <span className={surface.inline1} style={{ color: category.accent }}>{category.label}</span> : null}
+          <div className={styles.row}><Badge tone={item.status === "failed" ? "danger" : item.status === "partially_failed" ? "warning" : "neutral"}>{t(`dashboard.categories.${item.category}`)} · {t(`dashboard.statuses.${item.status}`)}</Badge></div>
           <Link href={item.href}>{item.name}</Link><time dateTime={item.occurred_at}>{formatDateTime(item.occurred_at, locale)}</time>
         </li>; })}</ul>}
       </DensePanel>

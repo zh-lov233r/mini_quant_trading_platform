@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import surface from "./CandlestickLightweightChart.module.css";
+import { Button } from "@/components/workspace/Button";
+import { chartColorWithAlpha, readChartTheme } from "./chartTheme";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   CandlestickSeries,
   ColorType,
@@ -17,6 +20,7 @@ import type {
 
 import {
   buildLifecycleLeaderMarkers,
+  chartColors,
   normalizeGapOverlays,
   normalizeCandleBars,
   normalizeRegimeOverlays,
@@ -36,8 +40,8 @@ import type { Indicator } from "@/types/signals";
 
 interface Props {
   indicators?: Indicator[];
-  viewKey?: string;
-  resetKey?: string;
+  viewKey: string;
+  resetKey: string;
   bars: CandleBarOut[];
   markers?: ChartOverlayMarker[];
   gaps?: ChartGapOverlay[];
@@ -65,8 +69,8 @@ const EMPTY_INDICATORS: Indicator[] = [];
 export default function CandlestickLightweightChart({
   bars,
   indicators = EMPTY_INDICATORS,
-  viewKey = "default",
-  resetKey = "default",
+  viewKey,
+  resetKey,
   markers = EMPTY_MARKERS,
   gaps = EMPTY_GAPS,
   zones = EMPTY_ZONES,
@@ -81,6 +85,10 @@ export default function CandlestickLightweightChart({
   framed = true,
 }: Props) {
   const isZh = locale === "zh-CN";
+  const interactionHintId = useId();
+  const groupRef = useRef<HTMLDivElement | null>(null);
+  const [interactionActive, setInteractionActive] = useState(false);
+  const pressOrigin = useRef<{ id: number; x: number; y: number } | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const previousViewRef = useRef<string | null>(null);
@@ -129,13 +137,9 @@ export default function CandlestickLightweightChart({
     });
     return output;
   }, [normalizedBars, normalizedRegimes]);
-  // Lifecycle events are rendered only by the gutter primitive. Keeping the
-  // built-in series-marker plugin out of this chart makes it impossible for a
-  // new marker tone to fall back to an inline dot over a candle.
+  // One primitive owns exact-price anchors, label collision handling and hit tests.
   const leaderMarkers = useMemo(() => buildLifecycleLeaderMarkers(markers), [markers]);
-  const hasLeaderMarkers = leaderMarkers.length > 0;
   const initialHeight = useRef(height);
-  const initialLeaders = useRef(hasLeaderMarkers);
   const markerById = useMemo(
     () => new Map(leaderMarkers.map((marker) => [marker.key, marker])),
     [leaderMarkers],
@@ -150,50 +154,52 @@ export default function CandlestickLightweightChart({
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    const theme = readChartTheme(container);
     const chart = createChart(container, {
       autoSize: true,
       height: initialHeight.current,
       layout: {
         attributionLogo: true,
-        background: { type: ColorType.Solid, color: "rgba(3, 7, 18, 0.96)" },
-        textColor: "rgba(226, 232, 240, 0.74)",
-        fontFamily: '"Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif',
+        background: { type: ColorType.Solid, color: theme.panel },
+        textColor: theme.muted,
+        fontFamily: theme.font,
+        fontSize: theme.fontSize,
         panes: {
-          enableResize: showVolume,
-          separatorColor: "rgba(71, 85, 105, 0.28)",
-          separatorHoverColor: "rgba(56, 189, 248, 0.38)",
+          enableResize: false,
+          separatorColor: theme.line,
+          separatorHoverColor: theme.accent,
         },
       },
       grid: {
-        vertLines: { color: "rgba(148, 163, 184, 0.08)" },
-        horzLines: { color: "rgba(148, 163, 184, 0.12)" },
+        vertLines: { color: theme.line },
+        horzLines: { color: theme.line },
       },
       rightPriceScale: {
-        borderColor: "rgba(71, 85, 105, 0.36)",
-        scaleMargins: initialLeaders.current
-          ? { top: 0.24, bottom: 0.22 }
-          : { top: 0.18, bottom: showVolume ? 0.08 : 0.12 },
+        borderColor: theme.line,
+        scaleMargins: { top: 0.08, bottom: 0 },
       },
       timeScale: {
-        borderColor: "rgba(71, 85, 105, 0.36)",
+        borderColor: theme.line,
         rightOffset: 2,
+        shiftVisibleRangeOnNewBar: false,
         barSpacing: 9,
-        minBarSpacing: 2,
+        // Allow long daily ranges to fit even in the narrow floating chart.
+        minBarSpacing: 0.01,
       },
       crosshair: {
-        vertLine: { color: "rgba(56, 189, 248, 0.38)", labelBackgroundColor: "#0369a1" },
-        horzLine: { color: "rgba(56, 189, 248, 0.28)", labelBackgroundColor: "#0369a1" },
+        vertLine: { color: theme.muted, labelBackgroundColor: theme.raised },
+        horzLine: { color: theme.muted, labelBackgroundColor: theme.raised },
       },
-      handleScroll: true,
-      handleScale: true,
+      handleScroll: false,
+      handleScale: false,
     });
     const candle = chart.addSeries(CandlestickSeries, {
-      upColor: "rgba(52, 211, 153, 0.32)",
-      downColor: "rgba(251, 113, 133, 0.32)",
-      borderUpColor: "#34d399",
-      borderDownColor: "#fb7185",
-      wickUpColor: "#34d399",
-      wickDownColor: "#fb7185",
+      upColor: chartColorWithAlpha(theme.resolveColor(chartColors.buy), 0.32),
+      downColor: chartColorWithAlpha(theme.resolveColor(chartColors.sell), 0.32),
+      borderUpColor: theme.resolveColor(chartColors.buy),
+      borderDownColor: theme.resolveColor(chartColors.sell),
+      wickUpColor: theme.resolveColor(chartColors.buy),
+      wickDownColor: theme.resolveColor(chartColors.sell),
       priceLineVisible: false,
     }, 0);
     let volume: VolumeApi | null = null;
@@ -245,7 +251,7 @@ export default function CandlestickLightweightChart({
       if (regime && marker) {
         const regimeRow = document.createElement("div");
         regimeRow.style.marginTop = "4px";
-        regimeRow.style.color = "rgba(203, 213, 225, 0.9)";
+        regimeRow.style.color = "var(--muted)";
         regimeRow.textContent = regime.description;
         tooltip.appendChild(regimeRow);
       }
@@ -283,80 +289,115 @@ export default function CandlestickLightweightChart({
   }, [showVolume]);
 
   useEffect(() => {
-    chartRef.current?.applyOptions({rightPriceScale:{scaleMargins:hasLeaderMarkers?{top:0.24,bottom:0.22}:{top:0.18,bottom:showVolume?0.08:0.12}}});
-  }, [height,hasLeaderMarkers,showVolume]);
+    chartRef.current?.applyOptions({
+      handleScroll: interactionActive,
+      handleScale: interactionActive,
+      layout: { panes: { enableResize: interactionActive && showVolume } },
+    });
+    const group = groupRef.current;
+    if (!interactionActive || !group) return;
+
+    const deactivate = () => setInteractionActive(false);
+    // The canvas blurs the focused element when a drag starts. Only transfer
+    // control when a pointer or focus actually moves outside this chart.
+    const deactivateOutside = (event: Event) => {
+      if (!event.composedPath().includes(group)) deactivate();
+    };
+    document.addEventListener("pointerdown", deactivateOutside, true);
+    document.addEventListener("focusin", deactivateOutside, true);
+    window.addEventListener("blur", deactivate);
+    return () => {
+      document.removeEventListener("pointerdown", deactivateOutside, true);
+      document.removeEventListener("focusin", deactivateOutside, true);
+      window.removeEventListener("blur", deactivate);
+    };
+  }, [interactionActive, showVolume]);
+
+
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        pinnedZoneRef.current = null;
-        setActiveZoneKey(null);
-        setPinnedMarker(null);
-        setPinnedRegime(null);
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (interactionActive) {
+        // Leave zoom mode before the floating window handles its close shortcut.
+        event.stopPropagation();
+        setInteractionActive(false);
       }
+      pinnedZoneRef.current = null;
+      setActiveZoneKey(null);
+      setPinnedMarker(null);
+      setPinnedRegime(null);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [interactionActive]);
 
   useEffect(() => {
     const chart = chartRef.current;
     const candle = candleRef.current;
-    if (!chart || !candle) return;
+    const container = containerRef.current;
+    if (!chart || !candle || !container) return;
+    const theme = readChartTheme(container);
     chart.applyOptions({
       localization: {
         locale,
         priceFormatter: (value: number) => formatPrice(value, locale),
       },
     });
-    const visible = chart.timeScale().getVisibleRange();
+    const timeScale = chart.timeScale();
+    const visible = timeScale.getVisibleRange();
     candle.setData(normalizedBars.map((bar) => ({
       time: bar.time,
       open: bar.open,
       high: bar.high,
       low: bar.low,
       close: bar.close,
-      color: bar.color,
-      borderColor: bar.borderColor,
-      wickColor: bar.wickColor,
+      color: bar.close === bar.open ? theme.resolveColor(bar.color)
+        : chartColorWithAlpha(theme.resolveColor(bar.color), 0.32),
+      borderColor: theme.resolveColor(bar.borderColor),
+      wickColor: theme.resolveColor(bar.wickColor),
     })));
     volumeRef.current?.setData(normalizedBars.filter(bar => bar.volume !== null).map((bar) => ({
       time: bar.time,
       value: bar.volume,
-      color: bar.close === bar.open
-        ? "rgba(251, 191, 36, 0.82)"
-        : bar.close > bar.open ? "rgba(52, 211, 153, 0.78)" : "rgba(251, 113, 133, 0.78)",
+      color: chartColorWithAlpha(theme.resolveColor(bar.color), bar.close === bar.open ? 0.82 : 0.78),
     } as HistogramData<Time>)));
     const target = `${viewKey}:${resetKey}`;
-    if (previousViewRef.current !== target || !visible) chart.timeScale().fitContent();
-    else chart.timeScale().setVisibleRange(visible);
+    if (previousViewRef.current !== target || !visible) {
+      chart.panes().forEach(pane => pane.priceScale("right").setAutoScale(true));
+      timeScale.fitContent();
+    }
     previousViewRef.current = target;
-  }, [locale, normalizedBars, viewKey, resetKey, height, hasLeaderMarkers, showVolume]);
+  }, [locale, normalizedBars, viewKey, resetKey, showVolume]);
 
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart) return;
+    const container = containerRef.current;
+    if (!chart || !container) return;
+    const theme = readChartTheme(container);
     const units = Array.from(new Set(indicators.filter(i => i.pane !== "price").map(i => i.unit)));
     const series = indicators.map(indicator => {
       const pane = indicator.pane === "price" ? 0 : (showVolume ? 2 : 1) + units.indexOf(indicator.unit);
-      const line = chart.addSeries(LineSeries, { title: indicator.key, color: "#fbbf24", lineWidth: 1, priceLineVisible: false }, pane);
-      indicator.thresholds?.forEach(price => line.createPriceLine({price,color:"#94a3b8",lineWidth:1,lineStyle:2,axisLabelVisible:true,title:""}));
+      const line = chart.addSeries(LineSeries, { title: indicator.key, color: theme.resolveColor(chartColors.flat), lineWidth: 1, priceLineVisible: false }, pane);
+      indicator.thresholds?.forEach(price => line.createPriceLine({price,color:theme.muted,lineWidth:1,lineStyle:2,axisLabelVisible:true,title:""}));
       line.setData(indicator.values.filter(v => v.value !== null).map(v => ({ time: v.time, value: v.value! })));
       if (pane > 0) chart.panes()[pane]?.setHeight(100);
       return line;
     });
     return () => { if (chartRef.current === chart) [...series].reverse().forEach(line => chart.removeSeries(line)); };
-  }, [indicators, showVolume, height, hasLeaderMarkers]);
+  }, [indicators, showVolume, height]);
 
   useEffect(() => {
     const candle = candleRef.current;
-    if (!candle) return;
+    const container = containerRef.current;
+    if (!candle || !container) return;
     if (primitiveRef.current) candle.detachPrimitive(primitiveRef.current);
     const primitive = new LifecycleOverlayPrimitive(
       normalizedGaps,
       normalizedZones,
       normalizedRegimes,
       normalizedBars,
+      readChartTheme(container),
       leaderMarkers,
     );
     primitiveRef.current = primitive;
@@ -382,26 +423,58 @@ export default function CandlestickLightweightChart({
 
   return (
     <div
+      ref={groupRef}
       role="group"
       tabIndex={0}
       aria-label={ariaLabel || (isZh ? "交互式蜡烛图" : "Interactive candlestick chart")}
-      style={{
-        position: "relative",
-        width: "100%",
-        minHeight: height,
-        overflow: "hidden",
-        borderRadius: framed ? 18 : 0,
-        border: framed ? "1px solid rgba(71, 85, 105, 0.24)" : "none",
-        background: "rgba(3, 7, 18, 0.96)",
+      aria-describedby={interactionHintId}
+      data-chart-interaction={interactionActive ? "active" : "inactive"}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          setInteractionActive(true);
+        }
       }}
+      className={surface.inline1} style={{ minHeight: height, borderRadius: framed ? "var(--radius-panel)" : 0, border: framed ? "1px solid var(--line)" : "none" }}
     >
-      <div ref={containerRef} style={{ width: "100%", height }} />
-      <div ref={tooltipRef} style={tooltipStyle} />
+      <span id={interactionHintId} hidden>
+        {interactionActive
+          ? (isZh ? "已选中。按 Esc 退出缩放。" : "Selected. Press Escape to leave zoom mode.")
+          : (isZh ? "点击图表，或按 Enter 或空格启用缩放。" : "Click the chart or press Enter or Space to enable zoom.")}
+      </span>
+      <div
+        ref={containerRef}
+        className={surface.inline2}
+        style={{ height }}
+        onPointerDown={(event) => {
+          // The library can combine two clicks on this canvas even when the user
+          // clicked another chart in between. Select on a completed press here.
+          pressOrigin.current = !interactionActive && event.isPrimary && event.button === 0
+            ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
+        }}
+        onPointerMove={(event) => {
+          const start = pressOrigin.current;
+          if (start && Math.abs(event.clientX - start.x) + Math.abs(event.clientY - start.y) >= 5) {
+            pressOrigin.current = null;
+          }
+        }}
+        onPointerCancel={() => { pressOrigin.current = null; }}
+        onPointerLeave={() => { pressOrigin.current = null; }}
+        onPointerUp={(event) => {
+          const start = pressOrigin.current;
+          pressOrigin.current = null;
+          if (start?.id === event.pointerId) {
+            groupRef.current?.focus({ preventScroll: true });
+            setInteractionActive(true);
+          }
+        }}
+      />
+      <div ref={tooltipRef} className={surface.tooltip} />
       {zoneByKey.size > 0 ? (
-        <div style={{ padding: "10px 12px", fontSize: 12 }}>
+        <div className={surface.surface1}>
           <label>
             {isZh ? "区域明细（点击固定，Esc 清除）：" : "Zone details (click to pin, Esc to clear): "}
-            <SelectControl style={{ maxWidth: "100%" }} density="compact"
+            <SelectControl className={surface.surface2} density="compact"
               placeholder={isZh ? "选择区域" : "Select zone"}
               aria-label={isZh ? "区域明细（点击固定，Esc 清除）" : "Zone details (click to pin, Esc to clear)"}
               value={activeZoneKey || ""} onValueChange={(value) => {
@@ -413,29 +486,29 @@ export default function CandlestickLightweightChart({
               ...[...zoneByKey].map(([key, zone]) => ({ value: key, label: zone.description })),
             ]} />
           </label>
-          {activeZone ? <div aria-live="polite" style={{ marginTop: 8, overflowWrap: "anywhere" }}>
+          {activeZone ? <div aria-live="polite" className={surface.surface3}>
             {(activeZone.details || [activeZone.description]).map((detail, index) => <div key={index}>{detail}</div>)}
           </div> : null}
         </div>
       ) : null}
       {normalizedRegimeResult.error ? (
-        <div role="alert" style={regimeErrorStyle}>
+        <div role="alert" className={surface.regimeError}>
           {isZh ? "市场状态区间数据不完整，已停止绘制状态背景：" : "Regime interval data is invalid; background rendering was stopped: "}
           {normalizedRegimeResult.error}
         </div>
       ) : null}
       {pinnedMarker ? (
-        <div role="dialog" aria-label={pinnedMarker.label} style={detailCardStyle}>
-          <button
+        <div role="dialog" aria-label={pinnedMarker.label} className={surface.detailCard}>
+          <Button variant="secondary"
             type="button"
             onClick={() => setPinnedMarker(null)}
             aria-label={isZh ? "关闭详情" : "Close details"}
-            style={detailCloseStyle}
+            className={surface.detailClose}
           >
             ×
-          </button>
-          <div style={{ fontWeight: 800, paddingRight: 26 }}>{pinnedMarker.label}</div>
-          <div style={{ color: "rgba(148, 163, 184, 0.9)", margin: "3px 0 7px" }}>
+          </Button>
+          <div className={surface.surface4}>{pinnedMarker.label}</div>
+          <div className={surface.surface5}>
             {pinnedMarker.date}{pinnedMarker.price == null ? "" : ` · ${formatPrice(pinnedMarker.price, locale)}`}
           </div>
           {(pinnedMarker.details || [pinnedMarker.description]).map((detail, index) => (
@@ -445,17 +518,17 @@ export default function CandlestickLightweightChart({
           ))}
         </div>
       ) : pinnedRegime ? (
-        <div role="dialog" aria-label={pinnedRegime.label} style={detailCardStyle}>
-          <button
+        <div role="dialog" aria-label={pinnedRegime.label} className={surface.detailCard}>
+          <Button variant="secondary"
             type="button"
             onClick={() => setPinnedRegime(null)}
             aria-label={isZh ? "关闭详情" : "Close details"}
-            style={detailCloseStyle}
+            className={surface.detailClose}
           >
             ×
-          </button>
-          <div style={{ fontWeight: 800, paddingRight: 26 }}>{pinnedRegime.label}</div>
-          <div style={{ color: "rgba(148, 163, 184, 0.9)", margin: "3px 0 7px" }}>
+          </Button>
+          <div className={surface.surface4}>{pinnedRegime.label}</div>
+          <div className={surface.surface5}>
             {pinnedRegime.startDate} - {pinnedRegime.endDate} · {pinnedRegime.sessionCount} {isZh ? "个交易日" : "sessions"}
           </div>
           <div>{pinnedRegime.description}</div>
@@ -471,68 +544,3 @@ function formatPrice(value: number, locale: string) {
     maximumFractionDigits: 2,
   });
 }
-
-const tooltipStyle = {
-  display: "none",
-  position: "absolute",
-  zIndex: 5,
-  width: 320,
-  maxHeight: 180,
-  overflowY: "auto",
-  pointerEvents: "none",
-  padding: "10px 12px",
-  borderRadius: 12,
-  border: "1px solid rgba(56, 189, 248, 0.24)",
-  background: "rgba(15, 23, 42, 0.96)",
-  color: "#f8fafc",
-  boxShadow: "0 18px 40px rgba(0, 0, 0, 0.28)",
-  fontSize: 12,
-  lineHeight: 1.5,
-} as const;
-
-const detailCardStyle = {
-  position: "absolute",
-  right: 12,
-  bottom: 12,
-  zIndex: 6,
-  width: 340,
-  maxWidth: "calc(100% - 24px)",
-  maxHeight: 210,
-  overflowY: "auto",
-  padding: "12px 14px",
-  borderRadius: 12,
-  border: "1px solid rgba(56, 189, 248, 0.34)",
-  background: "rgba(15, 23, 42, 0.98)",
-  color: "#f8fafc",
-  boxShadow: "0 18px 44px rgba(0, 0, 0, 0.42)",
-  fontSize: 12,
-  lineHeight: 1.5,
-} as const;
-
-const detailCloseStyle = {
-  position: "absolute",
-  top: 6,
-  right: 8,
-  width: 26,
-  height: 26,
-  border: 0,
-  borderRadius: 8,
-  background: "transparent",
-  color: "#cbd5e1",
-  cursor: "pointer",
-  fontSize: 19,
-} as const;
-
-const regimeErrorStyle = {
-  position: "absolute",
-  top: 10,
-  left: 10,
-  right: 70,
-  zIndex: 7,
-  padding: "8px 10px",
-  borderRadius: 10,
-  border: "1px solid rgba(248, 113, 113, 0.42)",
-  background: "rgba(69, 10, 10, 0.94)",
-  color: "#fecaca",
-  fontSize: 12,
-} as const;

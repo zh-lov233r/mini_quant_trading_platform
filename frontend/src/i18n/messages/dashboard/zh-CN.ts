@@ -9,7 +9,7 @@ export const dashboardZhCN = {
   keys: { market_data: "数据维护", backtest: "回测执行", research: "研究执行", scheduler: "Paper 调度", broker: "券商连接" },
   health: { healthy: "正常", degraded: "受限", failed: "异常", unknown: "未知", disabled: "已关闭" },
   reasons: {
-    maintenance_ready: "维护门禁已放行；未检查最新交易日行情完整性。", maintenance_draining: "维护正在等待任务排空，新任务受阻。",
+    maintenance_forward_only: "仅放行已校验的前复权研究；全库前后复权未通过，普通回测、Paper 与 Signal 执行仍受阻。", maintenance_ready: "维护门禁已放行；未检查最新交易日行情完整性。", maintenance_draining: "维护正在等待任务排空，新任务受阻。",
     maintenance_updating: "行情维护进行中，新任务受阻。", maintenance_failed: "行情维护失败，执行门禁仍阻塞。", maintenance_unknown: "缺少维护状态记录，未初始化或推断健康状态。",
     worker_available: "检测到有效 manager 心跳，可接收回测任务。", worker_unavailable: "未检测到有效 manager 心跳，回测不会自动执行。",
     research_disabled: "研究 worker 已关闭。", research_idle: "研究 worker 空闲。", research_running: "研究 worker 正在运行。", research_stopping: "研究 worker 正在停止。", research_failed: "研究 worker 不可用。",
@@ -22,7 +22,7 @@ export const dashboardZhCN = {
   severity: { critical: "严重", warning: "警告", info: "提示" },
   alerts: {
     signal_schema_missing: "信号中心数据库表尚未部署", signals_waiting: "信号任务等待完整行情", signals_failed: "信号扫描失败或覆盖不完整", signal_reports_failed: "信号报告生成失败", signal_email_failed: "信号邮件发送失败或结果不确定",
-    overallocated: "组合 active allocation 合计超过 100%", maintenance_blocked: "数据维护正在阻塞执行", backtest_blocked: "回测任务等待中，但 manager 不可用", research_blocked: "研究任务等待中，但 worker 无法调度",
+    maintenance_forward_only: "仅前复权研究可用，全库校验仍未通过", overallocated: "组合 active allocation 合计超过 100%", maintenance_blocked: "数据维护正在阻塞执行", backtest_blocked: "回测任务等待中，但 manager 不可用", research_blocked: "研究任务等待中，但 worker 无法调度",
     backtests_failed: "最近 24 小时有回测失败", research_failed: "最近 24 小时有研究失败或部分失败", strategy_configuration: "Active 策略不可执行", allocation_configuration: "Active allocation 引用了 inactive 或不可执行策略",
     scheduler_failed: "具备自动运行资格的组合最近调度策略运行失败", no_allocations: "Active 组合没有有效 allocation", never_run: "已配置的 active 组合尚无策略运行记录",
   },

@@ -2,14 +2,14 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .workspaceGrid {
   min-width: 0;
   display: grid;
   grid-template-columns: minmax(0, var(--workspace-main-ratio, 1.35fr)) minmax(300px, var(--workspace-side-ratio, 0.65fr));
-  gap: 14px;
+  gap: 12px;
   align-items: start;
 }
 
@@ -20,11 +20,11 @@
 
 .densePanel {
   min-width: 0;
-  padding: 14px;
-  border: 1px solid rgba(71, 85, 105, 0.3);
-  border-radius: 15px;
-  background: rgba(8, 15, 24, 0.86);
-  box-shadow: 0 12px 30px rgba(2, 6, 23, 0.22);
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  box-shadow: none;
 }
 
 .sticky {
@@ -38,6 +38,6 @@
 }
 
 @media (max-width: 767px) {
-  .kpiStrip { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .densePanel { padding: 14px; }
+  .kpiStrip { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .densePanel { padding: 12px; }
 }

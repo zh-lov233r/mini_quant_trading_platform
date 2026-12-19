@@ -24,13 +24,13 @@ class PaperTradingRunRequest(BaseModel):
     trade_date: date
     portfolio_name: str = Field(default="default", min_length=1, max_length=64)
     basket_id: UUID | None = None
-    submit_orders: bool = True
+    submit_orders: bool = False
 
 
 class MultiStrategyPaperTradingRunRequest(BaseModel):
     trade_date: date
     portfolio_name: str = Field(default="default", min_length=1, max_length=64)
-    submit_orders: bool = True
+    submit_orders: bool = False
     continue_on_error: bool = False
 
 
@@ -48,6 +48,9 @@ class PaperTradingRunOut(BaseModel):
     skipped_order_count: int
     failed_order_count: int
     pending_order_count: int
+    execution_status: str
+    execution_counts: dict[str, int]
+    execution_errors: list[str]
     final_cash: float
     final_equity: float
 
@@ -83,6 +86,9 @@ def _to_run_out(result: PaperTradingResult) -> PaperTradingRunOut:
         skipped_order_count=result.skipped_order_count,
         failed_order_count=result.failed_order_count,
         pending_order_count=result.pending_order_count,
+        execution_status=result.execution_status,
+        execution_counts=result.execution_counts,
+        execution_errors=result.execution_errors,
         final_cash=result.final_cash,
         final_equity=result.final_equity,
     )

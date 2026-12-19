@@ -22,7 +22,7 @@ const labels: Record<string, [string, string]> = {
   trialId: ['运行记录', 'Trial'], backtestRunId: ['回测', 'Backtest'], costScenario: ['成本场景', 'Cost scenario'], scenario: ['成本场景', 'Cost scenario'],
   rationale: ['候选说明', 'Rationale'], acceptanceGates: ['预注册条件检查', 'Pre-registered gates'], annualFolds: ['年度样本外结果', 'Annual out-of-sample folds'],
   eventStudy: ['事件研究', 'Event study'], regimeAudit: ['市场状态覆盖', 'Regime coverage'], equityDrawdown: ['权益与回撤', 'Equity and drawdown'],
-  total_return: ['总收益率', 'Total return'], max_drawdown: ['最大回撤', 'Maximum drawdown'], excess_return: ['超额收益率', 'Excess return'], trade_count: ['交易样本数', 'Trade sample size'],
+  total_return: ['总收益率', 'Total return'], max_drawdown: ['最大回撤', 'Maximum drawdown'], excess_return: ['超额收益率', 'Excess return'], trade_count: ['成交笔数', 'Fill count'],
   completed: ['已完成', 'Completed'], total: ['总数', 'Total'], failed: ['失败', 'Failed'], reason: ['原因', 'Reason'], earlyStopped: ['提前停止', 'Stopped early'],
   inSample: ['样本内窗口', 'In-sample window'], outOfSample: ['样本外窗口', 'Out-of-sample window'], costScenarios: ['成本场景', 'Cost scenarios'],
   baseParams: ['冻结基线参数', 'Frozen baseline parameters'], strategyVersion: ['策略版本', 'Strategy version'], algorithmRevision: ['算法版本', 'Algorithm revision'],

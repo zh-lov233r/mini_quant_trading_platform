@@ -1,6 +1,8 @@
 import http from "@/api/client";
+import {researchBrowser} from "./research-browser";
 import type {
   DeleteResultOut,
+  PaperReconcileOut,
   PaperTradingAccountCreate,
   PaperTradingAccountOut,
   PaperTradingAccountOverviewOut,
@@ -70,7 +72,8 @@ export function deletePaperAccount(
 
 export function listStrategyPortfolios(
   paperAccountId?: string,
-  status?: string
+  status?: string,
+  options: {projectId?:string;unassigned?:boolean} = {}
 ): Promise<StrategyPortfolioOut[]> {
   const params = new URLSearchParams();
   if (paperAccountId) {
@@ -79,6 +82,8 @@ export function listStrategyPortfolios(
   if (status) {
     params.set("status", status);
   }
+  if(options.projectId)params.set('project_id',options.projectId);
+  if(options.unassigned)params.set('unassigned','true');
   const query = params.toString();
   return http<StrategyPortfolioOut[]>(
     `/api/strategy-portfolios${query ? `?${query}` : ""}`,
@@ -88,13 +93,20 @@ export function listStrategyPortfolios(
   );
 }
 
+export function setPortfolioProject(portfolioId:string,previousProjectId:string|null,projectId:string|null,idempotencyKey?:string):Promise<StrategyPortfolioOut>{
+ return researchBrowser<StrategyPortfolioOut>(`/api/strategy-portfolios/${encodeURIComponent(portfolioId)}/project`,{method:'PATCH',headers:idempotencyKey?{'Idempotency-Key':idempotencyKey}:{},body:JSON.stringify({previous_project_id:previousProjectId,project_id:projectId})});
+}
+
 export function createStrategyPortfolio(
-  payload: StrategyPortfolioCreate
+  payload: StrategyPortfolioCreate,
+  idempotencyKey?: string
 ): Promise<StrategyPortfolioOut> {
-  return http<StrategyPortfolioOut>("/api/strategy-portfolios", {
+  const request:RequestInit={
     method: "POST",
+    headers:{'Content-Type':'application/json',...(idempotencyKey?{'Idempotency-Key':idempotencyKey}:{})},
     body: JSON.stringify(payload),
-  });
+  };
+  return payload.project_id?researchBrowser<StrategyPortfolioOut>('/api/strategy-portfolios',request):http<StrategyPortfolioOut>('/api/strategy-portfolios',request);
 }
 
 export function deleteStrategyPortfolio(
@@ -102,5 +114,11 @@ export function deleteStrategyPortfolio(
 ): Promise<DeleteResultOut> {
   return http<DeleteResultOut>(`/api/strategy-portfolios/${portfolioId}`, {
     method: "DELETE",
+  });
+}
+
+export function reconcilePaperAccount(accountId: string, apply = false): Promise<PaperReconcileOut> {
+  return http<PaperReconcileOut>(`/api/paper-accounts/${accountId}/reconcile`, {
+    method: "POST", body: JSON.stringify({ apply }),
   });
 }

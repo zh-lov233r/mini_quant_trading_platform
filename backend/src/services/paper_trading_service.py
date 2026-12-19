@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import hashlib
 import logging
 import os
@@ -19,6 +20,7 @@ from src.models.tables import (
     Signal,
     Strategy,
     StrategyAllocation,
+    StrategyPortfolio,
     StrategyRun,
     SupportResistanceRunEvent,
     SupportResistanceRunMaterialization,
@@ -165,6 +167,9 @@ class PaperTradingResult:
     final_cash: float
     final_equity: float
     pending_order_count: int = 0
+    execution_status: str = "closed"
+    execution_counts: dict[str, int] = field(default_factory=dict)
+    execution_errors: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -177,9 +182,75 @@ class MultiStrategyPaperTradingResult:
     results: list[PaperTradingResult]
 
 
-def run_paper_trading(
+def run_paper_trading(db: Session, strategy_id: UUID | str, trade_date: date, **kwargs) -> PaperTradingResult:
+    from src.services.paper_execution_service import account_lock, reconcile_account, bind_broker_identity
+    strategy = db.get(Strategy, strategy_id)
+    if strategy is None:
+        raise ValueError("strategy not found")
+    runtime = build_runtime_payload(strategy)
+    if not kwargs.get("submit_orders", True):
+        portfolio = require_strategy_portfolio_by_name(db, normalize_portfolio_name(kwargs.get("portfolio_name")))
+        account = db.get(PaperTradingAccount, portfolio.paper_account_id)
+        with account_lock(db, account.broker_account_id or f'local:{account.id}'):
+            db.refresh(portfolio)
+            if kwargs.get("trigger") == "scheduler":
+                prior = db.scalar(select(StrategyRun).where(StrategyRun.mode == "paper", StrategyRun.strategy_id == strategy_id,
+                    StrategyRun.window_start == trade_date, StrategyRun.status == "completed",
+                    StrategyRun.config_snapshot["paper_trading"]["portfolio_name"].as_string() == normalize_portfolio_name(kwargs.get("portfolio_name")),
+                    StrategyRun.config_snapshot["paper_trading"]["submit_orders"].as_boolean() == False).limit(1))
+                if prior:
+                    return _result_from_run(prior)
+            return _run_paper_trading(db, strategy, runtime, trade_date, **kwargs)
+    portfolio_name = normalize_portfolio_name(kwargs.get("portfolio_name"))
+    portfolio = require_strategy_portfolio_by_name(db, portfolio_name)
+    if portfolio.project_id is not None:
+        from src.research.projects import require_active
+        require_active(db, portfolio.project_id)
+    account = db.get(PaperTradingAccount, portfolio.paper_account_id)
+    allocation = get_strategy_allocation(db, strategy_id, portfolio_name=portfolio_name, status="active")
+    if account.status != "active" or portfolio.status != "active" or strategy.status != "active" or allocation is None:
+        raise ValueError("Paper execution requires active account, portfolio, strategy and allocation")
+    if kwargs.get("trigger") == "scheduler" and not allocation.auto_run_enabled:
+        raise ValueError("Paper automatic execution is disabled")
+    client = kwargs.get("alpaca_client") or build_alpaca_client_for_portfolio(db, portfolio_name)
+    kwargs["alpaca_client"] = client
+    identity = str(client.get_account()["id"])
+    with account_lock(db, identity):
+        bind_broker_identity(db, account, client.get_account())
+        report = reconcile_account(db, account.id, apply=True, client=client)
+        if report["isolation_status"] == "blocked":
+            raise ValueError("paper account isolation blocked: " + "; ".join(report["warnings"]))
+        existing = db.scalars(select(StrategyRun).where(StrategyRun.strategy_id == strategy_id,
+            StrategyRun.mode == "paper", StrategyRun.window_start == trade_date,
+            StrategyRun.config_snapshot["paper_trading"]["submit_orders"].as_boolean() == True,
+            StrategyRun.config_snapshot["paper_trading"]["portfolio_name"].as_string() == portfolio_name
+        ).order_by(StrategyRun.requested_at.desc())).all()
+        for run in existing:
+            if run.status == "completed" or db.scalar(select(Signal.id).where(Signal.run_id == run.id, Signal.paper_account_id.is_not(None)).limit(1)):
+                return _result_from_run(run)
+        from src.services.paper_portfolio_activation_service import latest_ready_paper_trading_trade_date
+        if latest_ready_paper_trading_trade_date(db, max_trade_date=trade_date) != trade_date:
+            raise ValueError("Daily features are not fully ready for the signal date")
+        return _run_paper_trading(db, strategy, runtime, trade_date, **kwargs)
+
+
+def _result_from_run(run):
+    m = run.summary_metrics or {}
+    return PaperTradingResult(run_id=str(run.id), strategy_id=str(run.strategy_id), status=run.status,
+        trade_date=run.window_start, portfolio_name=run.config_snapshot["paper_trading"]["portfolio_name"],
+        allocation_pct=float(m.get("allocation_pct", 0)), capital_base=float(m.get("capital_base", 0)),
+        signal_count=int(m.get("signal_count", 0)), order_count=int(m.get("order_count", 0)),
+        submitted_order_count=int(m.get("submitted_order_count", 0)), skipped_order_count=int(m.get("skipped_order_count", 0)),
+        failed_order_count=int(m.get("failed_order_count", 0)), pending_order_count=int(m.get("pending_order_count", 0)),
+        final_cash=float(m.get("virtual_cash_after", 0)), final_equity=float(m.get("virtual_equity_after", 0)),
+        execution_status=m.get("execution_status", "attention" if m.get("failed_order_count") else "closed"),
+        execution_counts=m.get("execution_counts", {}), execution_errors=m.get("execution_errors", []))
+
+
+def _run_paper_trading(
     db: Session,
-    strategy_id: UUID | str,
+    strategy: Strategy,
+    runtime: dict[str, Any],
     trade_date: date,
     *,
     alpaca_client: AlpacaClient | None = None,
@@ -189,12 +260,12 @@ def run_paper_trading(
     portfolio_name: str | None = None,
     trigger: str = PAPER_TRADING_TRIGGER_MANUAL,
 ) -> PaperTradingResult:
-    strategy = db.get(Strategy, strategy_id)
-    if strategy is None:
-        raise ValueError("strategy not found")
-
     normalized_portfolio = normalize_portfolio_name(portfolio_name)
-    runtime = build_runtime_payload(strategy)
+    portfolio = require_strategy_portfolio_by_name(db, normalized_portfolio)
+    if portfolio.project_id is not None:
+        from src.research.projects import require_active
+        require_active(db, portfolio.project_id)
+    frozen_ownership = {'portfolio_id': str(portfolio.id), 'project_id': portfolio.project_id}
     runtime = _resolve_runtime_universe(
         db,
         runtime,
@@ -218,6 +289,7 @@ def run_paper_trading(
         config_snapshot={
             **runtime["params"],
             "paper_trading": {
+                **frozen_ownership,
                 "submit_orders": submit_orders,
                 "portfolio_name": normalized_portfolio,
                 "trigger": trigger,
@@ -241,6 +313,7 @@ def run_paper_trading(
         run.config_snapshot = {
             **runtime["params"],
             "paper_trading": {
+                **frozen_ownership,
                 "submit_orders": submit_orders,
                 "portfolio_name": allocation_cfg.portfolio_name,
                 "trigger": trigger,
@@ -254,14 +327,6 @@ def run_paper_trading(
             },
         }
         db.flush()
-
-        if submit_orders:
-            _sync_strategy_pending_orders(
-                db,
-                strategy_id=strategy.id,
-                portfolio_name=allocation_cfg.portfolio_name,
-                client=client,
-            )
 
         broker_positions_before = client.list_positions()
         open_orders = client.list_orders(status="open") if submit_orders else []
@@ -382,7 +447,7 @@ def run_paper_trading(
             )
         else:
             signals = evaluate_native_signals(runtime, snapshots)
-        _prepare_support_resistance_paper_entries(
+        _prepare_paper_entries(
             signals,
             strategy=strategy,
             portfolio_name=allocation_cfg.portfolio_name,
@@ -407,6 +472,13 @@ def run_paper_trading(
             snapshots=snapshots,
             submit_orders=submit_orders,
         )
+
+        if submit_orders:
+            from src.services.paper_execution_service import update_execution
+            skipped = {outcome.client_order_id: outcome.reason for outcome in order_outcomes if outcome.status == "skipped"}
+            for signal in db.scalars(select(Signal).where(Signal.run_id == run.id)):
+                if signal.paper_client_order_id in skipped:
+                    update_execution(signal, status="skipped", error=skipped[signal.paper_client_order_id])
 
         account_after = client.get_account() if submit_orders else account_before
         broker_positions_after = client.list_positions() if submit_orders else broker_positions_before
@@ -469,6 +541,8 @@ def run_paper_trading(
             "skipped_order_count": skipped_count,
             "failed_order_count": failed_count,
             "pending_order_count": pending_count,
+            "execution_status": "waiting_open" if pending_count else "attention" if failed_count else "closed",
+            "execution_counts": {"pending": pending_count, "failed": failed_count, "skipped": skipped_count},
             "submit_orders": submit_orders,
             "trigger": trigger,
             "universe_size": len(symbols),
@@ -549,6 +623,9 @@ def run_paper_trading(
             failed_order_count=failed_count,
             final_cash=sleeve_after.cash,
             final_equity=sleeve_after.equity,
+            pending_order_count=pending_count,
+            execution_status="waiting_open" if pending_count else "attention" if failed_count else "closed",
+            execution_counts=run.summary_metrics["execution_counts"],
         )
     except Exception as exc:
         db.rollback()
@@ -640,354 +717,15 @@ def run_multi_strategy_paper_trading(
         portfolio_name=normalized_portfolio,
         trade_date=trade_date,
         total_runs=len(allocated),
-        completed_runs=len(results),
-        failed_runs=failed_runs,
+        completed_runs=sum(r.failed_order_count == 0 and r.execution_status != "attention" for r in results),
+        failed_runs=failed_runs + sum(r.failed_order_count > 0 or r.execution_status == "attention" for r in results),
         results=results,
     )
 
 
-def process_pending_support_resistance_entries(
-    db: Session,
-    *,
-    now: datetime | None = None,
-) -> int:
-    """Validate and reconcile durable support/resistance BUY intents at the open."""
-    now_ny = (now or datetime.now(timezone.utc)).astimezone(NEW_YORK)
-    cutoff = _paper_entry_cutoff()
-    signals = db.execute(
-        select(Signal)
-        .join(Strategy, Strategy.id == Signal.strategy_id)
-        .join(StrategyRun, StrategyRun.id == Signal.run_id)
-        .where(Strategy.strategy_type == "support_resistance")
-        .where(StrategyRun.mode == "paper")
-        .where(Signal.signal == "BUY")
-        .order_by(Signal.ts.asc(), Signal.id.asc())
-    ).scalars().all()
-    actionable = [
-        signal
-        for signal in signals
-        if isinstance((signal.features or {}).get("paper_execution"), dict)
-        and str((signal.features or {})["paper_execution"].get("status"))
-        in {"pending", "evaluating", "submitted"}
-    ]
-    if not actionable:
-        return 0
-
-    clients: dict[str, AlpacaClient] = {}
-    touched_runs: set[UUID] = set()
-    run_contexts: dict[UUID, tuple[AlpacaClient, str, Strategy]] = {}
-    processed = 0
-    for signal in actionable:
-        execution = dict((signal.features or {})["paper_execution"])
-        try:
-            eligible_date = date.fromisoformat(str(execution["eligible_trade_date"]))
-        except (KeyError, ValueError):
-            _update_signal_paper_execution(signal, status="failed", reason_code="invalid_eligible_trade_date")
-            touched_runs.add(signal.run_id)
-            processed += 1
-            continue
-        if eligible_date > now_ny.date():
-            continue
-
-        run = db.get(StrategyRun, signal.run_id)
-        strategy = db.get(Strategy, signal.strategy_id)
-        if run is None or strategy is None:
-            continue
-        paper_cfg = (run.config_snapshot or {}).get("paper_trading") or {}
-        portfolio_name = normalize_portfolio_name(paper_cfg.get("portfolio_name"))
-        client = clients.get(portfolio_name)
-        if client is None:
-            client = build_alpaca_client_for_portfolio(db, portfolio_name)
-            clients[portfolio_name] = client
-        run_contexts[run.id] = (client, portfolio_name, strategy)
-        status = str(execution.get("status"))
-        projected_channel = project_entry_channel(execution.get("entry_channel"), sessions=1)
-        cutoff_reached = eligible_date < now_ny.date() or now_ny.time() >= cutoff
-        if status != "submitted" and cutoff_reached:
-            _update_signal_paper_execution(
-                signal,
-                status="expired",
-                reason_code="fresh_open_quote_unavailable_before_cutoff",
-                projected_channel=projected_channel,
-            )
-            _append_support_resistance_execution_event(
-                db,
-                signal,
-                event_date=eligible_date,
-                event_type="entry_channel_rejection",
-                reason_code="fresh_open_quote_unavailable_before_cutoff",
-                projected_channel=projected_channel,
-            )
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-        if status == "submitted" and cutoff_reached:
-            _reconcile_submitted_channel_entry(
-                db,
-                signal=signal,
-                strategy=strategy,
-                run=run,
-                client=client,
-                portfolio_name=portfolio_name,
-                projected_channel=projected_channel,
-                quote_inside_channel=False,
-                cutoff_reached=True,
-            )
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-        clock = client.get_clock()
-        if not bool(clock.get("is_open")):
-            continue
-
-        snapshots = client.get_stock_snapshots([signal.symbol])
-        ask_price, quote_ts = _fresh_snapshot_ask(
-            snapshots.get(signal.symbol.upper()),
-            expected_date=eligible_date,
-            now=now_ny,
-        )
-        inside_channel = False
-        channel_reason = "missing_fresh_open_quote"
-        if ask_price is not None:
-            inside_channel, channel_reason = entry_price_is_inside_channel(
-                projected_channel,
-                ask_price,
-            )
-
-        if status == "submitted":
-            _reconcile_submitted_channel_entry(
-                db,
-                signal=signal,
-                strategy=strategy,
-                run=run,
-                client=client,
-                portfolio_name=portfolio_name,
-                projected_channel=projected_channel,
-                quote_inside_channel=inside_channel,
-                cutoff_reached=False,
-            )
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-
-        if ask_price is None:
-            _append_signal_execution_attempt(signal, now_ny, channel_reason)
-            continue
-        if not inside_channel:
-            _update_signal_paper_execution(
-                signal,
-                status="skipped",
-                reason_code=channel_reason,
-                quote_price=ask_price,
-                quote_ts=quote_ts,
-                projected_channel=projected_channel,
-            )
-            _append_support_resistance_execution_event(
-                db,
-                signal,
-                event_date=eligible_date,
-                event_type="entry_channel_rejection",
-                reason_code=channel_reason,
-                projected_channel=projected_channel,
-                execution_price=ask_price,
-            )
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-
-        open_sells = client.list_orders(status="open", side="sell")
-        if any(str(order.get("client_order_id") or "").startswith("paper-") for order in open_sells):
-            _append_signal_execution_attempt(signal, now_ny, "waiting_for_system_sell_orders")
-            continue
-
-        account = client.get_account()
-        allocation_cfg = _resolve_virtual_subportfolio_config(
-            db,
-            strategy.id,
-            portfolio_name,
-            account,
-        )
-        existing_order = next(
-            (
-                order
-                for order in client.list_orders(
-                    status="all",
-                    limit=500,
-                    symbols=[signal.symbol],
-                    side="buy",
-                )
-                if str(order.get("client_order_id") or "") == str(execution["client_order_id"])
-            ),
-            None,
-        )
-        if existing_order is not None:
-            requested_qty = _to_float(existing_order.get("qty"))
-            existing_transaction = next(
-                (
-                    item
-                    for item in db.execute(
-                        select(Transaction)
-                        .where(Transaction.strategy_id == strategy.id)
-                        .where(Transaction.run_id == run.id)
-                    ).scalars().all()
-                    if str((item.meta or {}).get("client_order_id") or "")
-                    == str(execution["client_order_id"])
-                ),
-                None,
-            )
-            transaction = _upsert_paper_broker_order_transaction(
-                db,
-                strategy_id=strategy.id,
-                run_id=run.id,
-                symbol=signal.symbol,
-                side="BUY",
-                trade_date=eligible_date,
-                reason=str(signal.reason or "support/resistance valid-channel entry"),
-                signal_ts=signal.ts,
-                entry_signal_features=dict(signal.features or {}),
-                order=existing_order,
-                requested_qty=requested_qty,
-                reference_price=ask_price,
-                client_order_id=str(execution["client_order_id"]),
-                portfolio_name=portfolio_name,
-                allocation_pct=allocation_cfg.allocation_pct,
-                existing_txn=existing_transaction,
-            )
-            broker_status = str((transaction.meta or {}).get("broker_status") or "").lower()
-            _update_signal_paper_execution(
-                signal,
-                status="submitted",
-                reason_code="existing_client_order_reconciled",
-                order_id=transaction.order_id,
-                broker_status=broker_status,
-                terminal=broker_status in PAPER_BROKER_TERMINAL_STATUSES,
-                projected_channel=projected_channel,
-            )
-            if _transaction_represents_virtual_fill(transaction):
-                _record_channel_fill_violation_if_needed(
-                    db,
-                    signal=signal,
-                    execution_price=float(transaction.price),
-                    projected_channel=projected_channel,
-                    transaction=transaction,
-                )
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-
-        runtime = build_runtime_payload(strategy)
-        sleeve = _rebuild_virtual_subportfolio_state(
-            db,
-            strategy.id,
-            allocation_cfg,
-            {signal.symbol.upper(): ask_price},
-        )
-        current_position = sleeve.positions_by_symbol.get(signal.symbol.upper())
-        if current_position is not None and current_position.qty > 0:
-            reason = (
-                "channel_fill_violation_blocks_add"
-                if _position_has_channel_fill_violation(current_position)
-                else "virtual_long_position_already_exists"
-            )
-            _update_signal_paper_execution(signal, status="skipped", reason_code=reason)
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-        risk_cfg = runtime["params"]["risk"]
-        if sleeve.long_position_count >= int(risk_cfg["max_positions"]):
-            _update_signal_paper_execution(signal, status="skipped", reason_code="max_positions_reached")
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-        event = SignalEvent(
-            strategy_id=str(strategy.id),
-            ts=signal.ts,
-            symbol=signal.symbol,
-            action="BUY",
-            reason=str(signal.reason or "support/resistance valid-channel entry"),
-            score=float(signal.score) if signal.score is not None else None,
-            metadata=dict(signal.features or {}),
-            instrument_id=signal.instrument_id,
-        )
-        if not passes_strength_threshold(event):
-            _update_signal_paper_execution(signal, status="skipped", reason_code="strength_below_threshold")
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-        sizing = native_support_resistance.size_entry(event.metadata["support_resistance"],
-            ask_price, sleeve.equity, min(sleeve.cash, _account_cash(account)), risk_cfg)
-        if sizing["quantity"] <= 0:
-            _update_signal_paper_execution(signal, status="skipped", reason_code=sizing["reason_code"])
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-        limit_price = _round_limit_price_down(min(float(projected_channel["upper"]), sizing["maximum_entry_price"]))
-        if limit_price < ask_price:
-            _update_signal_paper_execution(signal, status="skipped", reason_code="risk_limit_below_ask")
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-        sizing = native_support_resistance.size_entry(event.metadata["support_resistance"],
-            limit_price, sleeve.equity, min(sleeve.cash, _account_cash(account)), risk_cfg)
-        target_value = sizing["quantity"] * limit_price
-        qty = _estimate_paper_buy_qty(
-            target_value,
-            limit_price,
-            allow_fractional=allocation_cfg.allow_fractional,
-        )
-        if qty <= 0:
-            _update_signal_paper_execution(signal, status="skipped", reason_code="insufficient_cash")
-            touched_runs.add(run.id)
-            processed += 1
-            continue
-        outcome = _submit_paper_order(
-            db=db,
-            strategy=strategy,
-            run=run,
-            trade_date=eligible_date,
-            client=client,
-            event=event,
-            submit_orders=True,
-            qty=qty,
-            reference_price=ask_price,
-            client_order_id=str(execution["client_order_id"]),
-            portfolio_name=portfolio_name,
-            allocation_pct=allocation_cfg.allocation_pct,
-            order_type="limit",
-            limit_price=limit_price,
-        )
-        _update_signal_paper_execution(
-            signal,
-            status="submitted" if outcome.status == "submitted" else "failed",
-            reason_code=(
-                "strict_channel_limit_order_submitted"
-                if outcome.status == "submitted"
-                else "limit_order_submission_failed"
-            ),
-            quote_price=ask_price,
-            quote_ts=quote_ts,
-            projected_channel=projected_channel,
-            limit_price=limit_price,
-            order_id=outcome.order_id,
-            broker_status=outcome.broker_status,
-            terminal=str(outcome.broker_status or "").lower() in PAPER_BROKER_TERMINAL_STATUSES,
-        )
-        if outcome.execution_price is not None:
-            violation = _record_channel_fill_violation_if_needed(
-                db,
-                signal=signal,
-                execution_price=outcome.execution_price,
-                projected_channel=projected_channel,
-            )
-            if violation and outcome.order_id and str(outcome.broker_status or "").lower() not in PAPER_BROKER_TERMINAL_STATUSES:
-                client.cancel_order(outcome.order_id)
-        touched_runs.add(run.id)
-        processed += 1
-
-    for run_id in touched_runs:
-        _refresh_pending_run_summary(db, run_id, context=run_contexts.get(run_id))
-    db.commit()
-    return processed
+def process_pending_paper_orders(db: Session, *, now: datetime | None = None) -> int:
+    from src.services.paper_execution_service import process_pending_orders
+    return process_pending_orders(db, now=now)
 
 
 def _paper_entry_cutoff() -> time:
@@ -1048,86 +786,6 @@ def _update_signal_paper_execution(signal: Signal, **updates: Any) -> None:
     execution["updated_at"] = datetime.now(timezone.utc).isoformat()
     features["paper_execution"] = execution
     signal.features = features
-
-
-def _append_signal_execution_attempt(signal: Signal, now_ny: datetime, reason_code: str) -> None:
-    execution = dict((signal.features or {}).get("paper_execution") or {})
-    attempts = list(execution.get("attempts") or [])
-    attempts.append({"ts": now_ny.isoformat(), "reason_code": reason_code})
-    _update_signal_paper_execution(signal, status="evaluating", attempts=attempts[-50:])
-
-
-def _position_has_channel_fill_violation(position: VirtualPosition) -> bool:
-    execution = (position.entry_signal_features or {}).get("paper_execution") or {}
-    return bool(execution.get("channel_fill_violation"))
-
-
-def _reconcile_submitted_channel_entry(
-    db: Session,
-    *,
-    signal: Signal,
-    strategy: Strategy,
-    run: StrategyRun,
-    client: AlpacaClient,
-    portfolio_name: str,
-    projected_channel: dict[str, Any],
-    quote_inside_channel: bool,
-    cutoff_reached: bool,
-) -> None:
-    execution = dict((signal.features or {}).get("paper_execution") or {})
-    order_id = str(execution.get("order_id") or "")
-    if not order_id:
-        _update_signal_paper_execution(signal, status="failed", reason_code="submitted_order_missing_id")
-        return
-    _sync_strategy_pending_orders(
-        db,
-        strategy_id=strategy.id,
-        portfolio_name=portfolio_name,
-        client=client,
-    )
-    transaction = next(
-        (
-            item
-            for item in db.execute(
-                select(Transaction)
-                .where(Transaction.strategy_id == strategy.id)
-                .where(Transaction.run_id == run.id)
-                .order_by(Transaction.ts.desc())
-            ).scalars().all()
-            if str(item.order_id or "") == order_id
-        ),
-        None,
-    )
-    if transaction is None:
-        _update_signal_paper_execution(signal, status="failed", reason_code="submitted_order_not_in_ledger")
-        return
-    broker_status = str((transaction.meta or {}).get("broker_status") or "").lower()
-    violation = False
-    if _transaction_represents_virtual_fill(transaction):
-        violation = _record_channel_fill_violation_if_needed(
-            db,
-            signal=signal,
-            execution_price=float(transaction.price),
-            projected_channel=projected_channel,
-            transaction=transaction,
-        )
-    if broker_status in PAPER_BROKER_TERMINAL_STATUSES:
-        _update_signal_paper_execution(signal, broker_status=broker_status, terminal=True)
-        return
-    if violation or cutoff_reached or not quote_inside_channel:
-        client.cancel_order(order_id)
-        _update_signal_paper_execution(
-            signal,
-            broker_status="cancel_requested",
-            terminal=True,
-            reason_code=(
-                "channel_fill_violation"
-                if violation
-                else "entry_cutoff_reached"
-                if cutoff_reached
-                else "quote_left_valid_channel"
-            ),
-        )
 
 
 def _record_channel_fill_violation_if_needed(
@@ -1240,99 +898,6 @@ def _append_support_resistance_execution_event(
     )
 
 
-def _refresh_pending_run_summary(
-    db: Session,
-    run_id: UUID,
-    *,
-    context: tuple[AlpacaClient, str, Strategy] | None = None,
-) -> None:
-    run = db.get(StrategyRun, run_id)
-    if run is None:
-        return
-    signals = db.execute(select(Signal).where(Signal.run_id == run_id)).scalars().all()
-    executions = [
-        (signal.features or {}).get("paper_execution")
-        for signal in signals
-        if isinstance((signal.features or {}).get("paper_execution"), dict)
-    ]
-    pending_count = sum(
-        1
-        for execution in executions
-        if execution.get("status") in {"pending", "evaluating", "submitted"}
-        and not execution.get("terminal")
-    )
-    summary = dict(run.summary_metrics or {})
-    base_counts = dict(summary.get("pre_open_order_counts") or {})
-    if not base_counts:
-        base_counts = {
-            "submitted": int(summary.get("submitted_order_count") or 0),
-            "skipped": int(summary.get("skipped_order_count") or 0),
-            "failed": int(summary.get("failed_order_count") or 0),
-        }
-    summary["pre_open_order_counts"] = base_counts
-    summary["submitted_order_count"] = base_counts["submitted"] + sum(
-        1 for execution in executions if execution.get("status") == "submitted"
-    )
-    summary["skipped_order_count"] = base_counts["skipped"] + sum(
-        1 for execution in executions if execution.get("status") in {"skipped", "expired"}
-    )
-    summary["failed_order_count"] = base_counts["failed"] + sum(
-        1 for execution in executions if execution.get("status") == "failed"
-    )
-    summary["pending_order_count"] = pending_count
-    summary["paper_entry_executions"] = executions
-    if pending_count == 0 and context is not None:
-        client, portfolio_name, strategy = context
-        try:
-            account = client.get_account()
-            allocation_cfg = _resolve_virtual_subportfolio_config(
-                db,
-                strategy.id,
-                portfolio_name,
-                account,
-            )
-            broker_positions = client.list_positions()
-            price_lookup = {
-                str(position.get("symbol") or "").upper(): _to_float(position.get("current_price"))
-                for position in broker_positions
-                if position.get("symbol") and _to_float(position.get("current_price")) > 0
-            }
-            sleeve = _rebuild_virtual_subportfolio_state(
-                db,
-                strategy.id,
-                allocation_cfg,
-                price_lookup,
-            )
-            run.final_equity = sleeve.equity
-            summary.update(
-                {
-                    "virtual_cash_after": sleeve.cash,
-                    "virtual_equity_after": sleeve.equity,
-                    "virtual_gross_exposure_after": sleeve.gross_exposure,
-                    "virtual_long_position_count_after": sleeve.long_position_count,
-                }
-            )
-            db.add(
-                PortfolioSnapshot(
-                    run_id=run.id,
-                    ts=datetime.now(timezone.utc),
-                    cash=sleeve.cash,
-                    equity=sleeve.equity,
-                    gross_exposure=sleeve.gross_exposure,
-                    net_exposure=sleeve.net_exposure,
-                    drawdown=None,
-                    positions=_serialize_virtual_positions(sleeve.positions_by_symbol, {}),
-                    metrics={
-                        "portfolio_name": portfolio_name,
-                        "paper_open_entry_reconciled": True,
-                    },
-                )
-            )
-        except AlpacaClientError as exc:
-            log.warning("Could not refresh reconciled paper snapshot for run %s: %s", run_id, exc)
-    run.summary_metrics = summary
-
-
 def _resolve_runtime_universe(
     db: Session,
     runtime: dict[str, Any],
@@ -1405,79 +970,49 @@ def _to_virtual_config(
     )
 
 
-def _persist_signals(
-    db: Session,
-    strategy: Strategy,
-    run: StrategyRun,
-    signals: list[SignalEvent],
-) -> None:
+def _persist_signals(db, strategy, run, signals):
+    cfg = run.config_snapshot["paper_trading"]
+    portfolio = require_strategy_portfolio_by_name(db, cfg["portfolio_name"])
+    account = db.get(PaperTradingAccount, portfolio.paper_account_id)
     for event in signals:
-        db.add(
-            Signal(
-                run_id=run.id,
-                strategy_id=strategy.id,
-                ts=event.ts,
-                symbol=event.symbol,
-                signal=event.action,
-                score=event.score,
-                reason=event.reason,
-                features=event.metadata,
-            )
-        )
+        e = event.metadata.get("paper_execution")
+        live = bool(e and cfg["submit_orders"])
+        if live:
+            e.update(portfolio_id=str(portfolio.id), portfolio_name=portfolio.name,
+                broker_account_id=account.broker_account_id, trigger=cfg["trigger"])
+        db.add(Signal(run_id=run.id, strategy_id=strategy.id, ts=event.ts, symbol=event.symbol,
+            instrument_id=event.instrument_id, signal=event.action, score=event.score, reason=event.reason,
+            features=event.metadata, paper_account_id=account.id if live else None,
+            paper_client_order_id=e["client_order_id"] if live else None))
+    db.flush()
 
 
-def _prepare_support_resistance_paper_entries(
-    signals: list[SignalEvent],
-    *,
-    strategy: Strategy,
-    portfolio_name: str,
-    trade_date: date,
-    client: AlpacaClient,
-    submit_orders: bool,
-) -> None:
-    eligible_trade_date = (
-        _next_broker_open_date(client, trade_date)
-        if submit_orders
-        else _next_weekday(trade_date)
-    )
+def _prepare_paper_entries(signals, *, strategy, portfolio_name, trade_date, client, submit_orders):
+    calendar = client.get_calendar(trade_date, trade_date + timedelta(days=14))
+    sessions = sorted(str(row["date"]) for row in calendar)
+    if trade_date.isoformat() not in sessions:
+        raise ValueError("Signal date is not a broker trading session")
+    session = next((row for row in calendar if str(row["date"]) == trade_date.isoformat()), None)
+    now_ny = datetime.now(NEW_YORK)
+    if trade_date > now_ny.date() or (trade_date == now_ny.date() and now_ny.time() < time.fromisoformat(str(session["close"]))):
+        raise ValueError("Signal session has not closed")
+    next_date = next((day for day in sessions if day > trade_date.isoformat()), None)
+    if next_date is None:
+        raise ValueError("Broker calendar has no next trading session")
+    selected_buys = {id(event) for event in ordered_entry_buy_signals(select_highest_stage_signals(signals))}
     for event in signals:
-        support_resistance = event.metadata.get("support_resistance")
-        if event.action != "BUY" or not isinstance(support_resistance, dict):
+        if event.action not in {"BUY", "SELL"}:
             continue
+        sr = event.metadata.get("support_resistance")
         event.metadata = dict(event.metadata)
-        event.metadata["support_resistance"] = {**support_resistance, "instrument_id": event.instrument_id}
+        if sr:
+            event.metadata["support_resistance"] = {**sr, "instrument_id": event.instrument_id}
         event.metadata["paper_execution"] = {
-            "status": "pending" if submit_orders else "dry_run",
-            "eligible_trade_date": eligible_trade_date.isoformat(),
-            "signal_trade_date": trade_date.isoformat(),
-            "client_order_id": _client_order_id(
-                strategy.id,
-                portfolio_name,
-                trade_date,
-                event,
-            ),
-            "entry_channel": support_resistance.get("entry_channel"),
-            "attempts": [],
+            "status": "skipped" if event.action == "BUY" and id(event) not in selected_buys else "pending" if submit_orders else "dry_run",
+            "eligible_trade_date": next_date, "signal_trade_date": trade_date.isoformat(),
+            "client_order_id": _client_order_id(strategy.id, portfolio_name, trade_date, event),
+            "entry_channel": sr.get("entry_channel") if sr and event.action == "BUY" else None,
         }
-
-
-def _next_broker_open_date(client: AlpacaClient, trade_date: date) -> date:
-    clock = client.get_clock()
-    raw_next_open = clock.get("next_open")
-    if raw_next_open:
-        try:
-            parsed = datetime.fromisoformat(str(raw_next_open).replace("Z", "+00:00"))
-            return parsed.date()
-        except ValueError as exc:
-            raise ValueError("Alpaca clock returned an invalid next_open timestamp") from exc
-    raise ValueError("Alpaca clock did not return next_open for strict entry scheduling")
-
-
-def _next_weekday(trade_date: date) -> date:
-    candidate = trade_date + timedelta(days=1)
-    while candidate.weekday() >= 5:
-        candidate += timedelta(days=1)
-    return candidate
 
 
 def _rebuild_virtual_subportfolio_state(
@@ -1602,14 +1137,14 @@ def _execute_paper_orders(
             continue
 
         paper_execution = event.metadata.get("paper_execution")
-        if event.action == "BUY" and isinstance(paper_execution, dict):
+        if isinstance(paper_execution, dict):
             outcomes.append(
                 PaperTradingOrderOutcome(
                     symbol=symbol,
                     action=event.action,
                     status="pending" if submit_orders else "skipped",
                     reason=(
-                        "awaiting strict next-session channel validation"
+                        "awaiting next-session opening execution"
                         if submit_orders
                         else "dry run only"
                     ),
@@ -1774,6 +1309,8 @@ def _execute_paper_orders(
             client_order_id=client_order_id,
             portfolio_name=allocation_cfg.portfolio_name,
             allocation_pct=allocation_cfg.allocation_pct,
+            order_type="limit",
+            limit_price=_round_limit_price_down(reference_price),
         )
         outcomes.append(outcome)
         if outcome.status == "submitted":
@@ -1816,6 +1353,7 @@ def _log_paper_trading_run_summary(
     failed_order_count: int,
     final_cash: float,
     final_equity: float,
+    pending_order_count: int = 0,
 ) -> None:
     log.info(
         "Paper trading run completed strategy_id=%s strategy_name=%s run_id=%s portfolio=%s trade_date=%s trigger=%s submit_orders=%s signals=%s orders=%s submitted=%s skipped=%s failed=%s final_cash=%.4f final_equity=%.4f",
@@ -1905,17 +1443,17 @@ def _submit_paper_order(
         )
 
     try:
-        order = client.submit_order(
-            symbol=event.symbol,
-            qty=qty,
-            side=event.action.lower(),
-            order_type=order_type,
-            time_in_force="day",
-            client_order_id=client_order_id,
-            limit_price=limit_price,
-            extended_hours=False,
-        )
-    except AlpacaAPIError as exc:
+        from src.services.paper_execution_service import submit_intent
+        signal = db.scalar(select(Signal).where(Signal.run_id == run.id,
+            Signal.paper_client_order_id == client_order_id))
+        if signal is None:
+            raise ValueError("Paper order has no persisted execution intent")
+        order = submit_intent(db, signal=signal, client=client,
+            request=dict(symbol=event.symbol, qty=qty, side=event.action.lower(),
+                order_type=order_type, time_in_force="day", client_order_id=client_order_id,
+                limit_price=limit_price, extended_hours=False),
+            reference_price=reference_price, allocation_pct=allocation_pct)
+    except AlpacaClientError as exc:
         log.warning(
             "Paper trading order submission failed strategy_id=%s strategy_name=%s run_id=%s portfolio=%s trade_date=%s symbol=%s side=%s client_order_id=%s qty=%s reference_price=%s error=%s",
             str(strategy.id),
@@ -1942,26 +1480,9 @@ def _submit_paper_order(
 
     order_id = str(order.get("id")) if order.get("id") else None
     broker_status = str(order.get("status")) if order.get("status") else None
-    transaction = _upsert_paper_broker_order_transaction(
-        db,
-        strategy_id=strategy.id,
-        run_id=run.id,
-        symbol=event.symbol.upper(),
-        side=event.action,
-        trade_date=trade_date,
-        reason=event.reason,
-        signal_ts=event.ts,
-        entry_signal_features=(
-            event.metadata if event.action == "BUY" and isinstance(event.metadata, dict) else None
-        ),
-        order=order,
-        requested_qty=qty,
-        reference_price=reference_price,
-        client_order_id=client_order_id,
-        portfolio_name=portfolio_name,
-        allocation_pct=allocation_pct,
-    )
-    db.commit()
+    transaction = db.scalar(select(Transaction).where(Transaction.paper_account_id == signal.paper_account_id,
+        Transaction.order_id == order_id))
+    qty = float(transaction.meta['requested_qty'])
     _log_paper_trading_transaction_event(
         event_name="submitted",
         strategy_id=str(strategy.id),
@@ -2108,16 +1629,33 @@ def _upsert_paper_broker_order_transaction(
     else:
         order_id = None
     broker_status = str(order.get("status") or "").strip().lower() or None
-    filled_qty = _to_float(order.get("filled_qty"))
-    if filled_qty <= 0 and broker_status == "filled":
-        filled_qty = _to_float(order.get("qty")) or requested_qty
-    filled_avg_price = _to_float(order.get("filled_avg_price"))
+    filled_qty = float(order.get("filled_qty") or 0)
+    filled_avg_price = float(order.get("filled_avg_price") or 0)
+    if not math.isfinite(filled_qty) or filled_qty < 0 or not math.isfinite(filled_avg_price) or (filled_qty > 0 and filled_avg_price <= 0):
+        raise ValueError("Invalid broker cumulative fill quantity or price")
+    if broker_status == "filled" and filled_qty <= 0:
+        raise ValueError("Filled broker order is missing actual fill evidence")
+    if str(order.get("symbol", symbol)).upper() != symbol.upper() or str(order.get("side", side)).upper() != side.upper():
+        raise ValueError("Broker order identity does not match local intent")
+    incoming_at = _parse_iso_datetime(order.get("updated_at") or order.get("filled_at") or order.get("submitted_at"))
+    if existing_txn is not None:
+        previous = existing_txn.meta or {}
+        previous_at = _parse_iso_datetime(previous.get("broker_updated_at"))
+        if (filled_qty < _to_float(previous.get("filled_qty"))
+                or (previous_at and incoming_at and incoming_at < previous_at)
+                or (previous.get("broker_status") in PAPER_BROKER_TERMINAL_STATUSES and broker_status not in PAPER_BROKER_TERMINAL_STATUSES)):
+            return existing_txn
+        if (broker_status == previous.get("broker_status") and filled_qty == _to_float(previous.get("filled_qty"))
+                and filled_avg_price == _to_float(previous.get("filled_avg_price"))):
+            return existing_txn
     fill_applied = filled_qty > 0
-    executed_price = (
-        filled_avg_price
-        or _to_float(order.get("limit_price"))
-        or reference_price
-    ) if fill_applied else 0.0
+    fill_at = _parse_iso_datetime(order.get("filled_at") or order.get("updated_at"))
+    if existing_txn is not None and fill_applied and filled_qty == _to_float((existing_txn.meta or {}).get("filled_qty")):
+        # A later cancellation/administrative update is not a new execution.
+        fill_at = _parse_iso_datetime(existing_txn.ts)
+    if fill_applied and fill_at is None:
+        raise ValueError("Broker fill is missing its execution timestamp")
+    executed_price = filled_avg_price if fill_applied else 0.0
 
     order_meta = dict(existing_txn.meta or {}) if existing_txn is not None else {}
     if not client_order_id:
@@ -2150,7 +1688,8 @@ def _upsert_paper_broker_order_transaction(
         "reason": reason,
         "signal_ts": signal_ts.isoformat() if signal_ts is not None else order_meta.get("signal_ts"),
         "entry_signal_features": entry_signal_features,
-        "execution_trade_date": trade_date.isoformat(),
+        "execution_trade_date": (fill_at.astimezone(NEW_YORK).date() if fill_applied else trade_date).isoformat(),
+        "broker_updated_at": incoming_at.isoformat() if incoming_at else None,
         "client_order_id": client_order_id,
         "broker_status": broker_status,
         "reference_price": reference_price,
@@ -2165,7 +1704,7 @@ def _upsert_paper_broker_order_transaction(
         "submitted_order": order,
     }
 
-    transaction_ts = _broker_order_timestamp(order)
+    transaction_ts = fill_at if fill_applied else _broker_order_timestamp(order)
     if existing_txn is None:
         existing_txn = Transaction(
             strategy_id=strategy_id,
@@ -2492,7 +2031,7 @@ def _estimate_paper_buy_qty(
         return 0.0
     raw_qty = target_value / reference_price
     if allow_fractional:
-        return round(raw_qty, 6)
+        return math.floor(raw_qty * 1_000_000) / 1_000_000
     return float(int(raw_qty))
 
 
@@ -2512,25 +2051,13 @@ def _client_order_id(
     trade_date: date,
     event: SignalEvent,
 ) -> str:
-    symbol = event.symbol.upper()
-    action = event.action.lower()
-    portfolio_token = normalize_portfolio_name(portfolio_name).replace(" ", "-").lower()[:20]
-    setup = pattern_setup_from_metadata(event.metadata)
-    if setup is not None:
-        identity = "|".join(
-            (
-                normalize_portfolio_name(portfolio_name),
-                str(strategy_id),
-                trade_date.isoformat(),
-                symbol,
-                action,
-                str(setup["setup_id"]),
-                str(setup["stage_index"]),
-            )
-        )
-        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
-        return f"paper-{trade_date:%Y%m%d}-{symbol[:8]}-{action[0]}-{digest}-s{int(setup['stage_index'])}"
-    return f"paper-{portfolio_token}-{str(strategy_id)[:8]}-{trade_date:%Y%m%d}-{symbol}-{action}"
+    supplied = event.metadata.get("paper_client_order_id")
+    if supplied:
+        return str(supplied)
+    setup = pattern_setup_from_metadata(event.metadata) or {}
+    identity = "|".join((str(strategy_id), normalize_portfolio_name(portfolio_name), trade_date.isoformat(),
+        event.symbol.upper(), event.action, str(setup.get("setup_id", "")), str(setup.get("stage_index", ""))))
+    return "paper-" + hashlib.sha256(identity.encode()).hexdigest()[:40]
 
 
 def _normalize_symbol_universe(symbols: list[str]) -> list[str]:

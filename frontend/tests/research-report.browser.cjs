@@ -2,7 +2,7 @@
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
-const base=process.env.QUANT_UI_TEST_URL||'http://localhost:3100';
+const base=process.env.QUANT_UI_TEST_URL||'http://localhost:3000';
 const {execFileSync}=require('node:child_process');
 const fixture=JSON.parse(execFileSync('.venv/bin/python',['-c',`
 import json
@@ -36,10 +36,10 @@ const experiment={id,researchTopicId:'00000000-0000-4000-8000-000000000001',pare
    if(u.pathname.endsWith('/report/sections')){
     if(fail){fail=false;status=503;body={detail:'Fixture section unavailable'};}
     else {const key=JSON.stringify([u.searchParams.get('source'),u.searchParams.getAll('path'),Number(u.searchParams.get('offset'))]);body=fixture.sections[key];assert(body,`Unexpected section ${key}`);}
-    await new Promise(resolve=>setTimeout(resolve,100));
-   }else if(u.pathname.endsWith('/workspace'))body={id,name:experiment.spec.name,status:'completed',topic_id:experiment.researchTopicId,topic_title:'报告阅读验收',project_id:null,project_name:null,plan_id:null,plan_revision:null,is_current_plan:false,summary:{phase:'completed',ai_state:'idle',needs_attention:false,progressing:false,round_progress:null,budget:{limit:10000,allocated:10000,completed:10000,failed:0,cancelled:0,remaining:0,holdout_reserved:0,deadline:null,expired:false,approved:true}},round_progress:null,analysis:null,next_steps:[],events:[],error_code:null,error_message:null,updated_at:now};
+   }else if(u.pathname.endsWith('/workspace'))body={id,name:experiment.spec.name,status:'completed',topic_id:experiment.researchTopicId,topic_title:'报告阅读验收',project_id:'00000000-0000-4000-8000-000000000300',project_name:'报告验收项目',plan_id:null,plan_revision:null,is_current_plan:false,summary:{phase:'completed',ai_state:'idle',needs_attention:false,progressing:false,round_progress:null,budget:{limit:10000,allocated:10000,completed:10000,failed:0,cancelled:0,remaining:0,holdout_reserved:0,deadline:null,expired:false,approved:true}},round_progress:null,analysis:null,next_steps:[],events:[],error_code:null,error_message:null,updated_at:now};
    else if(u.pathname.endsWith('/chat/events'))return route.fulfill({status:200,headers:{...headers,'content-type':'text/event-stream'},body:': fixture\n\n'});
    else if(u.pathname.endsWith('/chat'))body={config:null,current_turn:null};
+   else if(u.pathname===`/api/research/context/topic/${experiment.researchTopicId}`)body={scope_kind:'topic',scope_id:experiment.researchTopicId,revision:0,items:[],documents:[]};
    else if(u.pathname===`/api/research/experiments/${id}`)body={...experiment,updatedAt:new Date(Date.parse(now)+1000*metadataRefresh).toISOString()};
    else if(/\/(trials|rounds|candidates|children)$/.test(u.pathname))body=[];
    else if(u.pathname.endsWith('/report'))throw Error('Browser fetched the full raw report');
@@ -66,7 +66,7 @@ const experiment={id,researchTopicId:'00000000-0000-4000-8000-000000000001',pare
   }
   await report.getByRole('button',{name:'下一页',exact:true}).click();await report.getByText('21–40 / 10,000 项',{exact:true}).waitFor();
   assert.equal(await report.locator('tbody > tr').count(),20);
-  metadataRefresh++;await page.getByRole('button',{name:'刷新',exact:true}).first().click();await report.getByText('21–40 / 10,000 项',{exact:true}).waitFor();
+  metadataRefresh++;const refreshed=page.waitForResponse(response=>response.url().endsWith('/workspace')&&response.status()===200);await page.getByRole('button',{name:'刷新',exact:true}).first().click();await refreshed;await report.getByText('21–40 / 10,000 项',{exact:true}).waitFor();
   await report.getByRole('button',{name:'上一页',exact:true}).click();await report.getByText('1–20 / 10,000 项',{exact:true}).waitFor();
   await page.getByRole('button',{name:'收起报告',exact:true}).click();assert.equal(await page.getByRole('region',{name:'研究报告',exact:true}).count(),0);
   fail=true;await open.click();await page.getByRole('alert').filter({hasText:'Fixture section unavailable'}).waitFor();

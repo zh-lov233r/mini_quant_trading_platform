@@ -218,7 +218,6 @@ export const STRATEGY_GUIDANCE: Record<StrategyType, StrategyGuidanceDefinition>
       { key: "pivotRightBars", path: "signal.pivot_right_bars", kind: "number", integer: true, min: 1, step: 1 },
       { key: "detectionWindow", path: "signal.detection_window", kind: "number", integer: true, min: 3, step: 1 },
       { key: "minLinePivots", path: "signal.min_line_pivots", kind: "number", integer: true, min: 2, step: 1, advanced: true },
-      { key: "minLineSpanSessions", path: "signal.min_line_span_sessions", kind: "number", integer: true, min: 1, step: 1, advanced: true },
       { key: "lineInlierToleranceAtr", path: "signal.line_inlier_tolerance_atr", kind: "number", min: 0.01, step: 0.05, advanced: true },
       { key: "maxAbsSlopeAtrPerSession", path: "signal.max_abs_slope_atr_per_session", kind: "number", min: 0.01, step: 0.05, advanced: true },
       { key: "zoneHalfWidthAtr", path: "signal.zone_half_width_atr", kind: "number", min: 0.01, step: 0.05, advanced: true },

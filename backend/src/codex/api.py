@@ -17,8 +17,10 @@ from src.codex.security import open_session, require_browser
 
 
 def require_schema(db: Session = Depends(get_db)):
-    if not inspect(db.bind).has_table("codex_conversations") or "project_id" not in {c["name"] for c in inspect(db.bind).get_columns("codex_conversations")}:
-        raise HTTPException(503, detail={"error_code": "codex_schema_missing", "message": "Install the reviewed Codex chat schema first"})
+    if not inspect(db.bind).has_table("codex_conversations") or not {'project_id', 'knowledge_id'}.issubset({c["name"] for c in inspect(db.bind).get_columns("codex_conversations")}):
+        raise HTTPException(503, detail={"error_code": "codex_schema_missing", "message": "Review and explicitly apply project-center-schema before using Codex chat"})
+    if not inspect(db.bind).has_table('research_contexts'):
+        raise HTTPException(503, detail={'error_code':'research_context_schema_missing', 'message':'Run the reviewed research-context-schema upgrade first'})
 
 
 router = APIRouter(prefix="/api/research", tags=["research-codex"])
@@ -34,7 +36,7 @@ def session(request: Request, response: Response):
 def status(db: Session = Depends(get_db)):
     state = service.runtime(db)
     fields = ('id','model','displayName','isDefault','defaultReasoningEffort','supportedReasoningEfforts')
-    state['models'] = [{key: model[key] for key in fields} for model in state.get('models', [])]
+    state['models'] = [{**{key: model[key] for key in fields}, 'inputModalities': model.get('inputModalities')} for model in state.get('models', [])]
     return state
 
 
@@ -66,9 +68,10 @@ def configuration(topic_id: UUID, payload: ConfigurationInput, db: Session = Dep
 
 
 @protected.post('/topics/{topic_id}/chat/messages', response_model=Accepted, status_code=202)
-def message(topic_id: UUID, payload: MessageInput, db: Session = Depends(get_db), idempotency_key: str = Header(..., min_length=1, max_length=128)):
+def message(topic_id: UUID, payload: MessageInput, request: Request, db: Session = Depends(get_db), idempotency_key: str = Header(..., min_length=1, max_length=128)):
     service.owner(db, str(topic_id))
-    return call(db, service.enqueue_message, str(topic_id), payload, idempotency_key)
+    from src.codex.security import browser_owner
+    return call(db, service.enqueue_message, str(topic_id), payload, idempotency_key, browser_owner(request))
 
 
 @protected.get('/topics/{topic_id}/chat/messages', response_model=TurnPage)
@@ -88,9 +91,14 @@ def approve(topic_id: UUID, plan_id: UUID, payload: ApprovalInput, db: Session =
 
 
 @protected.get('/topics/{topic_id}/chat/events', response_class=StreamingResponse, responses={200: {'content': {'text/event-stream': {'schema': {'type': 'string'}}}}})
-def events(topic_id: UUID, request: Request, after: int = Query(0, ge=0), last_event_id: str | None = Header(None)):
+def events(topic_id: UUID, request: Request, after: int = Query(0, ge=0), last_event_id: str | None = Header(None), task_draft_id: UUID | None = None):
     try: cursor = max(after, int(last_event_id or 0))
     except ValueError as exc: raise HTTPException(422, detail="Invalid event cursor") from exc
+    draft_id = str(task_draft_id) if task_draft_id else None
+    if draft_id:
+        from src.research import task_drafts
+        with SessionLocal() as db:
+            call(db, task_drafts.get, str(topic_id), draft_id)
     async def stream():
         nonlocal cursor
         for _ in range(20):
@@ -100,10 +108,14 @@ def events(topic_id: UUID, request: Request, after: int = Query(0, ge=0), last_e
                 from src.research.projects import turn_visibility
                 visibility = {}
                 for item in rows:
-                    if item.turn_id and item.turn_id not in visibility:
-                        visibility[item.turn_id] = turn_visibility(db, db.get(CodexTurn, item.turn_id))
-                    payload = {} if visibility.get(item.turn_id) else item.payload
                     cursor = item.id
+                    turn = db.get(CodexTurn, item.turn_id) if item.turn_id else None
+                    if draft_id and ((turn and turn.context_manifest.get('task_draft_id') != draft_id)
+                            or (not turn and item.payload.get('draft_id') not in (None, draft_id))):
+                        continue
+                    if item.turn_id and item.turn_id not in visibility:
+                        visibility[item.turn_id] = turn_visibility(db, turn)
+                    payload = {} if visibility.get(item.turn_id) else item.payload
                     yield f'id: {item.id}\ndata: {json.dumps({"kind":item.kind,"turn_id":item.turn_id,"payload":payload},ensure_ascii=False)}\n\n'
             if not rows: yield ': heartbeat\n\n'
             await asyncio.sleep(1)

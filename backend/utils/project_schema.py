@@ -5,6 +5,7 @@ from sqlalchemy.schema import CreateTable, CreateIndex
 from sqlalchemy.dialects import postgresql
 from src.core.db import engine
 from src.models.tables import ResearchProject, ResearchProjectSummary
+from src.knowledge.models import KnowledgeWorkspace
 
 TABLES = ('research_topics', 'codex_conversations', 'codex_configurations', 'codex_turns', 'codex_events')
 
@@ -16,12 +17,13 @@ def new_table(model):
 
 
 def ddl():
-    return new_table(ResearchProject) + '''
+    return new_table(ResearchProject) + '\n' + new_table(KnowledgeWorkspace) + '''
 ALTER TABLE research_topics ADD COLUMN IF NOT EXISTS project_id varchar(64) REFERENCES research_projects(id);
 ALTER TABLE research_topics ADD COLUMN IF NOT EXISTS creation_context jsonb NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS ix_research_topics_project_id ON research_topics(project_id);
 ALTER TABLE codex_conversations ADD COLUMN IF NOT EXISTS topic_id varchar(64) REFERENCES research_topics(id);
 ALTER TABLE codex_conversations ADD COLUMN IF NOT EXISTS project_id varchar(64) REFERENCES research_projects(id);
+ALTER TABLE codex_conversations ADD COLUMN IF NOT EXISTS knowledge_id varchar(64) REFERENCES knowledge_workspaces(id);
 ALTER TABLE codex_conversations ADD COLUMN IF NOT EXISTS context_fingerprint varchar(64);
 DO $$ DECLARE item record; BEGIN
     FOR item IN SELECT conname FROM pg_constraint WHERE conrelid='codex_conversations'::regclass AND contype='f' AND confrelid='research_topics'::regclass
@@ -29,13 +31,15 @@ DO $$ DECLARE item record; BEGIN
         EXECUTE format('ALTER TABLE codex_conversations DROP CONSTRAINT %I',item.conname);
     END LOOP;
 END $$;
-UPDATE codex_conversations SET topic_id=id WHERE topic_id IS NULL AND project_id IS NULL;
+UPDATE codex_conversations SET topic_id=id WHERE topic_id IS NULL AND project_id IS NULL AND knowledge_id IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_codex_conversation_topic ON codex_conversations(topic_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_codex_conversation_project ON codex_conversations(project_id);
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='codex_conversations'::regclass AND conname='ck_codex_conversation_owner') THEN
         ALTER TABLE codex_conversations ADD CONSTRAINT ck_codex_conversation_owner CHECK (
-            (topic_id IS NOT NULL AND project_id IS NULL AND id=topic_id) OR (project_id IS NOT NULL AND topic_id IS NULL AND id=project_id));
+            (topic_id IS NOT NULL AND project_id IS NULL AND knowledge_id IS NULL AND id=topic_id) OR
+            (project_id IS NOT NULL AND topic_id IS NULL AND knowledge_id IS NULL AND id=project_id) OR
+            (knowledge_id IS NOT NULL AND topic_id IS NULL AND project_id IS NULL AND id=knowledge_id));
     END IF;
 END $$;
 DO $$ DECLARE target_table text; item record; BEGIN
@@ -67,8 +71,11 @@ def preflight(connection):
     target = dict(connection.execute(text('SELECT current_database() AS database,current_schema() AS schema,inet_server_port() AS port')).mappings().one())
     counts = {name: connection.scalar(text(f'SELECT count(*) FROM {name}')) for name in TABLES}
     active = connection.scalar(text("SELECT count(*) FROM codex_turns WHERE status IN ('queued','dispatching','running','uncertain')"))
+    columns = {c['name'] for c in inspector.get_columns('codex_conversations')}
+    owner_query = 'SELECT count(*) FROM codex_conversations WHERE topic_id IS NULL AND project_id IS NULL'
+    if 'knowledge_id' in columns: owner_query += ' AND knowledge_id IS NULL'
     return {'target': target, 'counts': counts, 'active_codex_calls': active,
-        'conversation_owner_rows_to_fill': connection.scalar(text('SELECT count(*) FROM codex_conversations WHERE topic_id IS NULL AND project_id IS NULL')) if 'project_id' in {c['name'] for c in inspector.get_columns('codex_conversations')} else counts['codex_conversations'],
+        'conversation_owner_rows_to_fill': connection.scalar(text(owner_query)) if 'project_id' in columns else counts['codex_conversations'],
         'new_tables': ['research_projects', 'research_project_summaries'], 'deletes': 0}
 
 

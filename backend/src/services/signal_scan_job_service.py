@@ -6,8 +6,8 @@ import os
 from threading import Event,Thread
 from sqlalchemy import select,update
 from src.models.tables import SignalScanRun,SignalReport,SignalReportDelivery,SignalScanPlan,SignalDataReady,SignalReportRenderJob
-from src.schemas.signals import ScanCreate
-from src.services.signal_scan_service import enqueue_scan,execute_scan
+from src.schemas.signals import PlanCreate
+from src.services.signal_scan_service import enqueue_scan,execute_scan,ScanInputUnavailable
 from src.services.market_data_maintenance_service import MarketDataMaintenanceError
 from src.services.signal_report_service import enqueue_report,publish_report,render_report,utc
 from src.services.signal_report_delivery import enqueue_deliveries,send_delivery
@@ -25,7 +25,10 @@ def schedule_ready(db):
         if db.scalar(select(SignalScanRun.id).where(SignalScanRun.plan_id==plan.id,SignalScanRun.session_date==ready.session_date)):continue
         try:
             with db.begin_nested():
-                enqueue_scan(db,ScanCreate(basket_id=plan.basket_id,strategy_ids=[s["strategy_id"] for s in plan.strategies],
+                enqueue_scan(db,PlanCreate(basket_id=plan.basket_id,universe_mode=plan.universe_mode,
+                    version_policy=plan.version_policy,
+                    strategy_ids=[s["strategy_id"] for s in plan.strategies] if plan.version_policy=="fixed" else [],
+                    strategy_keys=[s["strategy_key"] for s in plan.strategies] if plan.version_policy=="current" else [],
                     market=plan.market,session_date=ready.session_date,name=plan.name),f"schedule:{plan.id}:{ready.session_date}",plan=plan)
                 count+=1
         except (ValueError,MarketDataMaintenanceError) as exc:
@@ -117,7 +120,7 @@ def run_once(factory):
                 db.rollback();row=db.get(model,identity)
                 if row.claimed_by==owner:
                     row.error=str(exc)[:2000]
-                    row.status="unknown" if model is SignalReportDelivery and row.status=="sending" else "queued" if row.attempts<3 else "failed"
+                    row.status="failed" if isinstance(exc,ScanInputUnavailable) else "unknown" if model is SignalReportDelivery and row.status=="sending" else "queued" if row.attempts<3 else "failed"
                     row.lease_expires_at=None
                     row.finished_at=datetime.now(UTC) if row.status in ("failed","unknown") else None
                     db.commit()

@@ -27,6 +27,9 @@ export interface PaperTradingRunOut {
   skipped_order_count: number;
   failed_order_count: number;
   pending_order_count: number;
+  execution_status: string;
+  execution_counts: Record<string, number>;
+  execution_errors: string[];
   final_cash: number;
   final_equity: number;
 }

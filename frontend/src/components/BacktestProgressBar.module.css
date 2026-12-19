@@ -1,0 +1,10 @@
+.surface1 { display: flex; justify-content: space-between; gap: 12px; font-size: var(--font-body); }
+.surface2 { color: var(--accent); font-weight: 700; }
+.surface3 { font-variant-numeric: tabular-nums; font-weight: 700; }
+.surface4 { height: 9px; overflow: hidden; border-radius: var(--radius-control); background: var(--panel); }
+.surface5 { color: var(--muted); font-size: var(--font-body); }
+.inline1 { display: grid; gap: 8px; color: var(--ink); }
+.inline2 { height: 100%; border-radius: var(--radius-control); }
+.inline2[data-indeterminate] { animation: pending 1.6s ease-in-out infinite alternate; }
+@keyframes pending { from { transform: translateX(0); } to { transform: translateX(185%); } }
+@media (prefers-reduced-motion: reduce) { .inline2[data-indeterminate] { animation: none; } }

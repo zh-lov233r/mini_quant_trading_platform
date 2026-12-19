@@ -5,7 +5,7 @@ export const strategyCreateEnUS = {
     back: "Back To Strategies",
   },
   clone: {
-    pageTitle: "Create From Existing Strategy",
+    pageTitle: "Copy As Independent Strategy",
     pageSubtitle: "Copy an existing configuration into an independent draft without changing the source or its history.",
     title: "Creating an independent strategy",
     sourceSummary: "Source: {name} · v{version} · {type}",
@@ -223,8 +223,7 @@ export const strategyCreateEnUS = {
     pivotLeftBars: { label: "Pivot Left Bars", hint: "Historical bars inspected on the left side of a Pivot." },
     pivotRightBars: { label: "Pivot Right Confirmation", hint: "Completed bars that must arrive before a Pivot can be confirmed." },
     detectionWindow: { label: "Zone Detection Window", hint: "New zones use only confirmed Pivots inside both this window and the current stock phase." },
-    minLinePivots: { label: "Minimum Line Pivots", hint: "At least two confirmed Pivots are required to fit a sloped zone." },
-    minLineSpanSessions: { label: "Minimum Line Span", hint: "Requires fitted Pivot pairs to span this many trading sessions." },
+    minLinePivots: { label: "Minimum Line Pivots", hint: "The default of two lets any two confirmed highs or two confirmed lows on distinct sessions form a candidate line." },
     lineInlierToleranceAtr: { label: "Inlier Tolerance (ATR)", hint: "Filters candidate members during confirmation; confirmed regions are never refitted." },
     maxAbsSlopeAtrPerSession: { label: "Maximum Slope", hint: "Rejects lines that move too many ATR units per trading session." },
     zoneHalfWidthAtr: { label: "Zone Half Width (ATR)", hint: "Controls the price width of support and resistance zones." },

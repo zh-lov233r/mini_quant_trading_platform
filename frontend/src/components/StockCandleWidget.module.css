@@ -1,0 +1,30 @@
+.surface1 { padding: 16px 16px 30px; }
+.surface2 { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.surface3 { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.surface4 { font-size: var(--font-section); font-weight: 800; color: var(--ink); margin-bottom: 4px; font-family: var(--font-ui); }
+.surface5 { font-size: var(--font-body); line-height: 1.55; color: var(--ink); font-family: var(--font-ui); }
+.surface6 { width: 34px; height: 34px; cursor: pointer; line-height: 1; }
+.surface7 { margin-bottom: 16px; }
+.surface8 { display: grid; gap: 12px; margin-bottom: 12px; }
+.surface9 { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.surface10 { margin-bottom: 12px; padding: 12px 12px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); color: var(--danger); font-size: var(--font-body); line-height: 1.55; }
+.surface11 { margin-bottom: 12px; padding: 8px 12px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: var(--font-meta); line-height: 1.5; }
+.surface12 { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 16px; }
+.surface13 { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; color: var(--ink); font-size: var(--font-meta); font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; }
+.surface14 { margin-top: 12px; padding: 12px 12px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: var(--font-body); line-height: 1.6; }
+.surface15 { margin-bottom: 4px; font-weight: 700; color: var(--ink); }
+.surface17 { padding: 16px 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); }
+.surface18 { font-weight: 800; color: var(--ink); margin-bottom: 4px; }
+.surface19 { color: var(--ink); font-size: var(--font-body); line-height: 1.6; }
+.surface20 { display: grid; gap: 8px; font-size: var(--font-meta); font-weight: 700; color: var(--ink); letter-spacing: 0.02em; text-transform: uppercase; }
+.surface21 { padding: 12px 12px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); }
+.surface22 { margin-bottom: 4px; color: var(--ink); font-size: var(--font-meta); font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; }
+.dragGripStatic { display: inline-block; width: 26px; height: 4px; border-radius: var(--radius-control); background: var(--panel); }
+.inputStatic { width: 100%; min-width: 0; padding: 12px 12px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); color: var(--ink); outline: none; }
+.inline1 { position: fixed; bottom: var(--workspace-floating-bottom, 24px); left: var(--workspace-floating-right, 24px); z-index: calc(var(--layer-floating) + 1); display: inline-flex; min-height: 44px; align-items: center; gap: 8px; padding: 12px 16px; border-radius: var(--radius-control); color: var(--ink); box-shadow: none; backdrop-filter: none; cursor: pointer; font-size: var(--font-body); font-weight: 700; letter-spacing: 0.01em; font-family: var(--font-ui); }
+.inline2 { position: fixed; z-index: var(--layer-floating); overflow-y: auto; overflow-x: hidden; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--raised); box-shadow: var(--surface-shadow); backdrop-filter: none; color: var(--ink); }
+.inline3 { flex: 1; min-width: 0; user-select: none; touch-action: none; }
+.inline4 { width: 100%; padding: 12px 12px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); color: var(--ink); font-size: var(--font-body); font-weight: 800; }
+.inline5 { position: absolute; z-index: 3; right: 10px; bottom: 10px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; border-radius: var(--radius-panel); border: 1px solid var(--line); cursor: nwse-resize; touch-action: none; }
+.inline6 { font-size: var(--font-section); font-weight: 800; }
+@media(max-width:767px) { .inline5 { width:44px; height:44px; } }

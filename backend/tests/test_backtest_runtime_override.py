@@ -9,9 +9,39 @@ from src.services.backtest_engine import run_backtest
 
 
 class BacktestRuntimeOverrideTests(unittest.TestCase):
+    def test_frozen_support_persistence_uses_consumed_window_and_snapshot_identity(self) -> None:
+        db = MagicMock()
+        strategy = SimpleNamespace(id='strategy', version=1, strategy_type='support_resistance')
+        run = SimpleNamespace(id='run', strategy_version=1)
+        db.get.side_effect = [strategy, run, run]
+        runtime = {'strategy_type': 'support_resistance', 'params': {
+            'universe': {'symbols': ['LIVE']}, 'execution': {}, 'risk': {}}}
+        resolved = SimpleNamespace(membership_semantics='current_active_snapshot', manifest=lambda: {'instrument_count': 99})
+        manifest = {'date_range': ['2022-11-27', '2025-12-31'], 'instrument_ids': [1],
+            'universe': {'instrumentIds': [1]}, 'universe_membership_semantics': 'resolved_instrument_set'}
+        supplied = {'artifact_dataset_path': 'frozen', 'manifest': manifest, 'content_sha256': 'snapshot-a'}
+        pipeline = MagicMock(start=date(2022, 11, 27), end=date(2024, 12, 31), loaded_symbols={'FROZEN'})
+        with patch('src.services.backtest_engine.build_runtime_payload', return_value=runtime), \
+                patch('src.services.backtest_engine.resolve_backtest_universe', return_value=resolved), \
+                patch('src.services.backtest_engine.build_strategy_catalog', return_value=[{'strategy_type': 'support_resistance', 'algorithm_revision': 1}]), \
+                patch('src.services.backtest_engine.acquire_market_data_read_lock'), \
+                patch('src.services.backtest_engine._load_prepared_dataset', return_value=(pipeline, manifest, {}, None)), \
+                patch('src.services.backtest_engine.quant_kernel.create_backtest_session'), \
+                patch('src.services.backtest_engine.persist_native_result'), \
+                patch('src.services.backtest_engine._native_support_state'), \
+                patch('src.services.backtest_engine.persist_support_resistance_run', side_effect=RuntimeError('captured persistence')) as persist, \
+                self.assertRaisesRegex(RuntimeError, 'captured persistence'):
+            run_backtest(db, 'strategy', date(2024, 1, 1), date(2024, 12, 31),
+                universe_symbols=['LIVE'], existing_run_id='run', prepared_dataset=supplied)
+        self.assertEqual(persist.call_args.kwargs['symbols'], ['FROZEN'])
+        self.assertEqual(persist.call_args.kwargs['coverage_start'], date(2022, 11, 27))
+        self.assertEqual(persist.call_args.kwargs['coverage_end'], date(2024, 12, 31))
+        self.assertEqual(persist.call_args.kwargs['research_input_fingerprint'], 'snapshot-a')
+        self.assertEqual(run.config_snapshot['universe_resolution']['instrument_count'], 1)
+
     def test_public_entrypoint_normalizes_runtime_override(self) -> None:
         db = MagicMock()
-        db.get.return_value = SimpleNamespace(id="strategy", strategy_key="trend", name="Trend", version=1, status="draft", strategy_type="trend", params={"invalid_later_configuration": True})
+        db.get.return_value = SimpleNamespace(id="strategy", strategy_key="trend", name="Trend", version=1, status="draft", strategy_type="trend", algorithm_revision=1, params={"invalid_later_configuration": True})
         override = {"risk": {"position_size_pct": 0.07}}
         with (
             patch(
@@ -86,7 +116,7 @@ class BacktestRuntimeOverrideTests(unittest.TestCase):
             )
 
         self.assertEqual(events, ["lock", "dataset"])
-        lock.assert_called_once_with(db, allow_draining=True)
+        lock.assert_called_once_with(db, allow_draining=True, required_scope='full')
 
 
 if __name__ == "__main__":

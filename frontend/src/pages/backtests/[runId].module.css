@@ -1,0 +1,100 @@
+.surface1 { margin-bottom: 12px; }
+.surface2 { margin: 0 0 8px; font-size: var(--font-section); }
+.surface3 { margin: 0 0 4px; font-size: var(--font-section); }
+.surface4 { margin: 0 0 12px; color: var(--muted); font-size: var(--font-body); }
+.surface5 { overflow-x: auto; }
+.surface6 { width: 100%; border-collapse: collapse; font-size: var(--font-body); }
+.surface7 { padding: 8px 8px; text-align: left; color: var(--muted); border-bottom: 1px solid var(--line); }
+.surface8 { padding: 8px 8px; border-bottom: 1px solid var(--line); }
+.surface9 { padding: 8px 8px; border-bottom: 1px solid var(--line); font-weight: 700; }
+.surface10 { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.surface11 { margin-bottom: 8px; color: var(--muted); font-size: var(--font-body); }
+.surface12 { width: 100%; border-collapse: collapse; min-width: 860px; font-family: var(--font-ui); }
+.surface13 { background: var(--panel); color: var(--muted); text-align: left; }
+.surface14 { padding: 12px 12px; font-size: var(--font-meta); font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; }
+.surface15 { border-bottom: 1px solid var(--line); }
+.surface16 { margin-bottom: 16px; }
+.surface17 { display: flex; justify-content: flex-start; margin-bottom: 16px; }
+.surface18 { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; font-family: var(--font-ui); }
+.surface19 { color: var(--muted); font-size: var(--font-body); }
+.surface20 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.surface21 { margin-bottom: 12px; display: grid; gap: 8px; font-family: var(--font-ui); }
+.surface22 { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: var(--font-body); }
+.surface23 { width: 100%; accent-color: var(--accent); }
+.surface24 { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; font-family: var(--font-ui); }
+.surface25 { position: relative; padding: 16px; border-radius: var(--radius-panel); background: var(--panel); border: 1px solid var(--line); }
+.surface26 { width: 100%; height: 380px; display: block; }
+.surface27 { cursor: pointer; }
+.surface28 { font-weight: 700; margin-bottom: 4px; }
+.surface29 { display: grid; gap: 4px; }
+.surface30 { margin-top: 12px; display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: var(--font-body); font-family: var(--font-ui); }
+.surface31 { margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; font-family: var(--font-ui); }
+.surface32 { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+.surface33 { padding-top: 16px; width: 100%; max-width: calc(100cqw - 24px); white-space: normal; }
+.surface34 { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 12px; }
+.surface35 { color: var(--ink); font-size: var(--font-section); font-weight: 800; margin-bottom: 4px; }
+.surface36 { color: var(--muted); font-size: var(--font-body); line-height: 1.6; }
+.surface37 { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.surface38 { display: grid; gap: 8px; }
+.surface39 { color: var(--ink); font-size: var(--font-body); font-weight: 700; }
+.surface40 { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font-size: var(--font-body); font-weight: 600; }
+.surface41 { color: var(--muted); }
+.surface42 { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; font-size: var(--font-body); max-width: min(100%, calc(100vw - 96px)); }
+.surface43 { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.surface44 { color: var(--muted); flex: 1 1 260px; min-width: 0; line-height: 1.5; }
+.surface45 { position: relative; min-height: 460px; }
+.surface46 { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; color: var(--ink); font-size: var(--font-body); font-family: var(--font-ui); }
+.surface47 { margin-top: 8px; color: var(--danger); font-size: var(--font-meta); }
+.surface48 { width: 100%; border-collapse: collapse; min-width: 1440px; font-family: var(--font-ui); }
+.surface49 { display: grid; gap: 4px; }
+.surface50 { color: var(--muted); font-size: var(--font-meta); }
+.surface51 { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+.surface52 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.surface53 { color: var(--danger); }
+.surface54 { color: var(--ink); font-size: var(--font-section); }
+.sectionSubtitleStatic { margin: 0; color: var(--muted); line-height: 1.6; font-family: var(--font-ui); }
+.emptyStateStatic { padding: 16px 0; color: var(--muted); font-family: var(--font-ui); }
+.tableToggleButtonStatic { padding: 8px 12px; font-weight: 700; cursor: pointer; }
+.cellStatic { padding: 12px 12px; color: var(--ink); font-size: var(--font-body); line-height: 1.5; }
+.sectionCardStatic { padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); color: var(--ink); box-shadow: none; }
+.legendItemStatic { display: inline-flex; align-items: center; gap: 8px; }
+.static1 { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-control); border: 2px solid var(--line); background: var(--panel); }
+.legendTriangleUpStatic { width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 10px solid var(--line); }
+.legendTriangleDownStatic { width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 10px solid var(--line); }
+.labelStatic { margin-bottom: 4px; color: var(--muted); font-size: var(--font-meta); font-weight: 700; font-family: var(--font-ui); }
+.miniMetricValueStatic { color: var(--ink); font-weight: 700; line-height: 1.6; font-family: var(--font-ui); }
+.lifecycleLookbackInputStatic { width: 72px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); color: var(--ink); padding: 8px 8px; font-size: var(--font-body); font-weight: 700; font-family: var(--font-ui); }
+.lifecycleChartPlaceholderStatic { padding: 16px 0; color: var(--muted); font-family: var(--font-ui); min-height: 460px; display: flex; align-items: center; justify-content: center; text-align: center; }
+.static2 { padding: 16px 0; color: var(--danger); font-family: var(--font-ui); min-height: 460px; display: flex; align-items: center; justify-content: center; text-align: center; }
+.lifecycleChartReloadingStatic { position: absolute; top: 12px; right: 12px; z-index: 3; padding: 8px 8px; border-radius: var(--radius-control); border: 1px solid var(--line); background: var(--panel); color: var(--accent); font-size: var(--font-meta); font-weight: 700; pointer-events: none; box-shadow: none; }
+.static3 { position: sticky; top: 0; z-index: 2; background: var(--panel); backdrop-filter: none; border-bottom: 1px solid var(--line); box-shadow: none; padding: 12px 12px; font-size: var(--font-meta); font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; white-space: nowrap; }
+.lifecyclePrimaryCellStatic { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
+.lifecycleStatusCellStatic { padding: 12px 12px; color: var(--ink); font-size: var(--font-body); line-height: 1.5; width: 96px; white-space: nowrap; }
+.lifecycleStatusBadgeStatic { min-width: 64px; justify-content: center; white-space: nowrap; }
+.lifecycleExpandedCellStatic { padding: 0 12px 16px; background: var(--panel); }
+.static4 { padding: 16px 0; color: var(--warning); font-family: var(--font-ui); margin-bottom: 16px; }
+.static5 { padding: 16px 0; color: var(--muted); font-family: var(--font-ui); margin-bottom: 16px; }
+.static6 { padding: 16px 0; color: var(--danger); font-family: var(--font-ui); }
+.positionLabelStatic { display: block; margin-bottom: 4px; color: var(--muted); font-size: var(--font-meta); font-weight: 700; }
+.lifecycleSortButtonBase { display: inline-flex; align-items: center; justify-content: flex-start; gap: 4px; width: 100%; padding: 0; border: none; background: transparent; cursor: pointer; font: inherit; letter-spacing: inherit; }
+.inline1 { padding: 8px 8px; border-bottom: 1px solid var(--line); }
+.inline2 { padding: 12px 12px; font-size: var(--font-body); line-height: 1.5; font-weight: 700; }
+.inline3 { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-control); }
+.inline4 { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-control); }
+.inline5 { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-control); }
+.inline6 { cursor: pointer; outline: none; }
+.inline7 { padding: 12px 12px; font-size: var(--font-body); line-height: 1.5; font-weight: 700; }
+.inline8 { padding: 16px 0; font-family: var(--font-ui); margin-bottom: 16px; }
+.inline9 { margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: var(--font-meta); }
+.markerToggleButtonBase { border: none; border-radius: var(--radius-control); padding: 8px 12px; font-weight: 700; cursor: pointer; font-family: var(--font-ui); }
+.markerToggleChipBase { border-radius: var(--radius-control); padding: 8px 12px; font-weight: 700; cursor: pointer; font-family: var(--font-ui); }
+.lifecyclePnlFilterChipBase { border-radius: var(--radius-control); padding: 8px 12px; font-weight: 700; cursor: pointer; font-family: var(--font-ui); }
+.lifecycleLookbackChipBase { border-radius: var(--radius-control); padding: 8px 12px; font-weight: 700; cursor: pointer; font-family: var(--font-ui); }
+.reviewTabButtonBase { flex: 0 0 auto; padding: 8px 12px; border-radius: var(--radius-control); font-size: var(--font-body); font-weight: 700; white-space: nowrap; cursor: pointer; outline-offset: 2px; }
+.legendLineBase { display: inline-block; width: 18px; height: 0; border-radius: var(--radius-control); }
+.lifecycleChevronBase { display: inline-flex; align-items: center; justify-content: center; width: 16px; font-size: var(--font-meta); }
+.lifecycleSortIndicatorBase { font-size: var(--font-meta); line-height: 1; }
+
+.markerToggleChipBase::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--series-color); }
+
+.lifecycleTableScroll { container-type: inline-size; }

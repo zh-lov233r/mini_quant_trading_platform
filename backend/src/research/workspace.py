@@ -8,26 +8,26 @@ from src.models.tables import (AITask, ExperimentRound, ExperimentTrial,
 from src.research import service as s
 
 
-def summaries(db, topics):
+def summaries(db, topics, *, include_candidates=False):
     if not topics:
         return {}
     ids = [t.id for t in topics]
-    plans = {p.id: p for p in db.scalars(select(ResearchPlan).where(ResearchPlan.id.in_([t.current_plan_id for t in topics if t.current_plan_id])))}
+    plans = {p.id: p for p in db.scalars(select(ResearchPlan).where(ResearchPlan.topic_id.in_(ids)))}
     steps = list(db.scalars(select(ResearchStep).where(ResearchStep.plan_id.in_(plans))))
     task_rank = select(AITask.id, func.row_number().over(partition_by=AITask.topic_id,
         order_by=(AITask.created_at.desc(), AITask.id.desc())).label('rank')).where(AITask.topic_id.in_(ids)).subquery()
     tasks = {t.topic_id: t for t in db.scalars(select(AITask).join(task_rank, AITask.id == task_rank.c.id).where(task_rank.c.rank == 1))}
-    counts = {}
-    for plan_id, status, count in db.execute(select(ResearchStep.plan_id, ExperimentTrial.status, func.count())
-        .join(ExperimentTrial, ExperimentTrial.experiment_id == ResearchStep.experiment_id)
-        .where(ResearchStep.plan_id.in_(plans)).group_by(ResearchStep.plan_id, ExperimentTrial.status)):
-        counts.setdefault(plan_id, {})[status] = count
+    from src.research.budgets import counts_by_plan, projection, cumulative_budgets
+    counts, verifications = counts_by_plan(db, list(plans), steps=steps)
+    cumulative = cumulative_budgets(db, ids, owners={p.id:p.topic_id for p in plans.values()}, counts=counts)
     source_ids = [UUID(t.source['id']) for t in topics if t.source]
     strategies = {str(x.id): x for x in db.scalars(select(Strategy).where(Strategy.id.in_(source_ids)))}
     runs = {str(x.id): x for x in db.scalars(select(StrategyRun).where(StrategyRun.id.in_(source_ids)))}
     from src.research.workbench import activity, round_progress
     activities = activity(db, ids)
     progress = round_progress(db, [x.experiment_id for x in steps if x.experiment_id])
+    from src.research import guide
+    guide_facts = guide.facts(db, topics, plans)
     output = {}
     for topic in topics:
         plan = plans.get(topic.current_plan_id)
@@ -54,40 +54,37 @@ def summaries(db, topics):
             # Old references retain their recorded identity; missing names are not invented.
             source['name'] = source.get('name') or source['id']
         status_counts = counts.get(plan.id, {}) if plan else {}
-        total = plan.spec['search_policy']['maxTrials'] if plan else 0
-        allocated = sum(status_counts.values())
         holdout = next((x for x in own_steps if x.step_type == 'holdout'), None)
-        reserve = plan.snapshot['holdout_reserved'] if plan and not (holdout and holdout.experiment_id) else 0
-        duration = (plan.spec.get('stop_policy') or {}).get('maxDurationSeconds') if plan else None
-        approved = plan.approved_at if plan else None
-        if approved and approved.tzinfo is None:
-            approved = approved.replace(tzinfo=UTC)
-        deadline = approved + timedelta(seconds=duration) if approved and duration else None
         block_reason = (pending_task.error or {}).get('message') if pending_task and pending_task.status == 'blocked' else step.error_detail if step and step.status == 'blocked' else None
         if pending_task and pending_task.status == 'blocked':
             from src.research.workbench import analysis_page
             block_reason = analysis_page(db, topic.id, pending_task.id)['unavailable_reason'] or block_reason
+        guidance = guide.project(status=topic.status, phase=phase, approved=bool(plan and plan.approved_at),
+            ai_state=activities[topic.id]['ai_state'], **guide_facts[topic.id])
+        if not include_candidates:
+            guidance['candidates'] = []
+        if not block_reason and guidance['engineering'] and guidance['primary_target'] == 'engineering' and guidance['notice'] in {'failed','uncertain'}:
+            block_reason = guidance['engineering']['error_message']
         output[topic.id] = {
-            'phase': phase, 'next_action': {'planning':'copy_planning','approval':'review_plan','experiment':'view_experiment','analysis':'copy_analysis','completed':'view_evidence','cancelled':'view_evidence','blocked':'resolve_blocker','engineering':'review_engineering','revision':'request_revision'}[phase], 'source': source, 'plan_revision': plan.revision if plan else None,
+            'guide': guidance, 'phase': phase, 'next_action': guidance['primary_action'], 'source': source, 'plan_revision': plan.revision if plan else None,
             'step_id': step.id if step else None, 'experiment_id': str(shown_step.experiment_id) if shown_step and shown_step.experiment_id else None,
             'current_round': (progress.get(str(shown_step.experiment_id), {}).get('ordinal', 0) if shown_step else 0),
             'round_progress': progress.get(str(shown_step.experiment_id)) if shown_step else None,
             **activities[topic.id],
             'task': {'id':pending_task.id, 'version':pending_task.version, 'type':pending_task.task_type} if pending_task else None,
             'block_reason': block_reason[:500] if block_reason else None,
-            'budget': {'limit':total,'allocated':allocated,'completed':status_counts.get('completed',0),
-                'failed':status_counts.get('failed',0),'cancelled':status_counts.get('cancelled',0),
-                'holdout_reserved':reserve,'remaining':max(0,total-allocated-reserve),
-                'deadline':deadline.isoformat() if deadline else None,
-                'expired':bool(deadline and datetime.now(UTC) >= deadline), 'approved':bool(approved)},
+            'cumulative_budget': cumulative[topic.id],
+            'budget': projection(plan, status_counts, verifications.get(plan.id, 0) if plan else 0,
+                bool(holdout and (holdout.experiment_id or (holdout.input_manifest or {}).get('attempts')))),
         }
     return output
 
 
-def list_workspace_topics(db, limit=50, offset=0, status=None, view='all', q=None, source_type=None, source_id=None, project_id=None, unassigned=False):
+def list_workspace_topics(db, limit=50, offset=0, status=None, view='all', q=None, source_type=None, source_id=None, project_id=None):
+    if not project_id and not (source_type and source_id):
+        raise s.ResearchError('research_scope_required', 'Choose a project or a complete research source', 422)
     stmt = select(ResearchTopic)
     if project_id: stmt = stmt.where(ResearchTopic.project_id == project_id)
-    if unassigned: stmt = stmt.where(ResearchTopic.project_id.is_(None))
     if status:
         stmt = stmt.where(ResearchTopic.status == status)
     if view in ('attention', 'running'):
@@ -100,7 +97,10 @@ def list_workspace_topics(db, limit=50, offset=0, status=None, view='all', q=Non
         escaped = q.strip().replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
         stmt = stmt.where(or_(ResearchTopic.title.ilike(f'%{escaped}%',escape='\\'),ResearchTopic.question.ilike(f'%{escaped}%',escape='\\')))
     if source_type:
-        stmt = stmt.where(ResearchTopic.source['type'].as_string() == source_type, ResearchTopic.source['id'].as_string() == str(source_id))
+        bound_topics = [identity for identity, context in db.execute(stmt.with_only_columns(ResearchTopic.id, ResearchTopic.creation_context))
+            if any(subject.get('kind') == source_type and subject.get('id') == str(source_id) for subject in context.get('subjects', []))]
+        stmt = stmt.where(or_((ResearchTopic.source['type'].as_string() == source_type) &
+            (ResearchTopic.source['id'].as_string() == str(source_id)), ResearchTopic.id.in_(bound_topics)))
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     if view == 'completed':
         from src.models.tables import ResearchConclusion
@@ -127,70 +127,103 @@ def plan_preview(plan):
     return data
 
 
-def plan_history(db, topic_id, limit=10, offset=0):
+def plan_history(db, topic_id, limit=10, offset=0, plan_id=None):
     topic = s.get(db, ResearchTopic, topic_id)
     stmt = select(ResearchPlan).where(ResearchPlan.topic_id == topic_id)
-    current = s.get(db, ResearchPlan, topic.current_plan_id) if topic.current_plan_id else None
+    if plan_id is not None:
+        stmt = stmt.where(ResearchPlan.id == plan_id)
+    current = s.get(db, ResearchPlan, topic.current_plan_id) if not plan_id and topic.current_plan_id else None
     previous = db.scalar(stmt.where(ResearchPlan.approved_at.is_not(None),ResearchPlan.revision < current.revision).order_by(ResearchPlan.revision.desc()).limit(1)) if current else None
     return s.bounded({'items':[plan_preview(p) for p in db.scalars(stmt.order_by(ResearchPlan.revision.desc()).limit(limit).offset(offset))],
         'total':db.scalar(select(func.count()).select_from(stmt.subquery())), 'limit':limit,'offset':offset,
         'previous_approved':plan_preview(previous) if previous else None})
 
 
-def activity_events(db, topic):
-    events = []
-    for plan in db.scalars(select(ResearchPlan).where(ResearchPlan.topic_id == topic.id).order_by(ResearchPlan.revision.desc()).limit(20)):
-        events.append({'id':f'plan:{plan.id}', 'kind':'plan_saved', 'at':plan.created_at, 'revision':plan.revision})
-        if plan.approved_at:
-            events.append({'id':f'approval:{plan.id}', 'kind':'plan_approved', 'at':plan.approved_at, 'revision':plan.revision})
-    for round in db.scalars(select(ExperimentRound).join(ResearchExperiment,ResearchExperiment.id == ExperimentRound.experiment_id)
-            .where(ResearchExperiment.research_topic_id == topic.id,ExperimentRound.finished_at.is_not(None))
-            .order_by(ExperimentRound.finished_at.desc()).limit(20)):
-        events.append({'id':str(round.id), 'kind':'round_finished', 'at':round.finished_at, 'round':round.ordinal, 'status':round.status})
-    for task in db.scalars(select(AITask).where(AITask.topic_id == topic.id).order_by(AITask.created_at.desc()).limit(20)):
-        events.append({'id':f'task:{task.id}', 'kind':'planning' if task.task_type == 'plan' else 'waiting_analysis', 'at':task.created_at})
-        if task.completed_at:
-            events.append({'id':f'result:{task.id}', 'kind':'ai_result', 'at':task.completed_at, 'status':task.status})
-    if topic.closed_at:
-        events.append({'id':f'closed:{topic.id}', 'kind':topic.status, 'at':topic.closed_at})
-    return sorted(events,key=lambda event:event['at'].replace(tzinfo=UTC) if event['at'].tzinfo is None else event['at'],reverse=True)[:40]
+def activity_events(db, topic, offset=0, limit=10):
+    from sqlalchemy import union_all, literal, cast, String, Integer
+    p, r, t = ResearchPlan, ExperimentRound, AITask
+    def event(identity, kind, at, revision=None, ordinal=None, status=None):
+        return [identity.label('id'), literal(kind).label('kind'), at.label('at'),
+            (revision if revision is not None else cast(literal(None), Integer)).label('revision'),
+            (ordinal if ordinal is not None else cast(literal(None), Integer)).label('round'),
+            (status if status is not None else cast(literal(None), String)).label('status')]
+    events = union_all(
+        select(*event(literal('plan:') + p.id, 'plan_saved', p.created_at, p.revision)).where(p.topic_id == topic.id),
+        select(*event(literal('approval:') + p.id, 'plan_approved', p.approved_at, p.revision)).where(p.topic_id == topic.id, p.approved_at.is_not(None)),
+        select(*event(cast(r.id, String), 'round_finished', r.finished_at, ordinal=r.ordinal, status=r.status)).join(ResearchExperiment, ResearchExperiment.id == r.experiment_id).where(ResearchExperiment.research_topic_id == topic.id, r.finished_at.is_not(None)),
+        select(*event(literal('task:') + t.id, 'planning', t.created_at)).where(t.topic_id == topic.id, t.task_type == 'plan'),
+        select(*event(literal('task:') + t.id, 'waiting_analysis', t.created_at)).where(t.topic_id == topic.id, t.task_type != 'plan'),
+        select(*event(literal('result:') + t.id, 'ai_result', t.completed_at, status=t.status)).where(t.topic_id == topic.id, t.completed_at.is_not(None)),
+        select(*event(literal('closed:') + ResearchTopic.id, topic.status, ResearchTopic.closed_at)).where(ResearchTopic.id == topic.id, ResearchTopic.closed_at.is_not(None)),
+    ).subquery()
+    return {'items': [dict(row) for row in db.execute(select(events).order_by(events.c.at.desc(), events.c.id).offset(offset).limit(limit)).mappings()],
+        'total': db.scalar(select(func.count()).select_from(events))}
 
 
 def detail(db, topic_id):
-    data = s.topic_detail(db, topic_id)
+    """Browser bootstrap: never serialize frozen contexts or historical panel bodies."""
     topic = s.get(db, ResearchTopic, topic_id)
-    data['summary'] = summaries(db, [topic])[topic_id]
-    from src.research.workbench import latest_analysis, analysis_page, read_experiment
-    data['latest_analysis'] = latest_analysis(db, topic_id)
-    data['conclusion_unavailable_reason'] = None
-    conclusion_refs = data['conclusion']['evidence_refs'] if data['conclusion'] else []
-    if data['conclusion']:
+    origin = topic.creation_context
+    summary = summaries(db, [topic], include_candidates=True)[topic_id]
+    plan = db.get(ResearchPlan, topic.current_plan_id) if topic.current_plan_id else None
+    step = db.get(ResearchStep, summary['step_id']) if summary['step_id'] else None
+    return s.bounded({
+        'topic': {key: getattr(topic, key) for key in ('id', 'title', 'question', 'hypothesis', 'status',
+            'project_id', 'research_kind', 'baseline_strategy_id', 'current_plan_id', 'source', 'created_at', 'updated_at', 'closed_at')},
+        'source': summary['source'], 'summary': summary, 'cumulative_budget': summary['cumulative_budget'],
+        'intake': {'project_id': origin['project_conversation_id'], 'draft_id': origin['task_draft_id']} if origin.get('task_draft_id') else None,
+        'plan': {key: getattr(plan, key) for key in ('id', 'revision', 'approved_at')} if plan else None,
+        'steps': [step_preview(db, step)] if step else [],
+    })
+
+
+def step_preview(db, step):
+    result = {key: getattr(step, key) for key in ('id', 'plan_id', 'sequence', 'step_type', 'executor_type',
+        'status', 'experiment_id', 'error_code', 'error_detail', 'started_at', 'completed_at')}
+    result.update(selection=None, selection_unavailable_reason=None)
+    selected = (step.output_manifest or {}).get('selection')
+    if selected:
         try:
-            s.validate_evidence(db, topic_id, data['conclusion']['evidence_refs'])
-            from src.services.research_read_service import ensure_experiments_visible
-            for uri in data['conclusion']['evidence_refs']:
-                if uri.startswith('quant://experiment/'):
-                    ensure_experiments_visible(db, [read_experiment(db, UUID(uri.split('/')[3]))])
+            s.experiment_summary(db, step.experiment_id)
+            result['selection'] = selected
         except s.ResearchError as exc:
-            data['conclusion'] = None
-            data['conclusion_unavailable_reason'] = exc.code
-    for index, task in enumerate(data['ai_tasks']):
-        if task.get('result') or task.get('error'):
-            limit = 12000 if index == 0 and topic.status == 'waiting_user' and (task.get('result') or {}).get('outcome') == 'engineering' else 1000
-            checked = analysis_page(db, topic_id, task['id'], limit=limit)
-            if task.get('result'):
-                task['result']['analysis'] = checked['text']
-                task['result']['unavailable_reason'] = checked['unavailable_reason']
-            if task.get('error') and checked['unavailable_reason']:
-                task['error'] = {'error_code': checked['unavailable_reason'], 'message': checked['unavailable_reason']}
-    data['source'] = data['summary']['source']
-    data['events'] = activity_events(db, topic)
-    if topic.current_plan_id:
-        data['plan'] = plan_preview(s.get(db, ResearchPlan, topic.current_plan_id))
-    refs = list(dict.fromkeys([x['uri'] for x in data['evidence']] + conclusion_refs))
+            if exc.code not in {'sealed_holdout', 'not_found', 'invalid_research_evidence'}:
+                raise
+            result['selection_unavailable_reason'] = exc.code
+    return result
+
+
+def visible_conclusion(db, topic_id):
+    from src.models.tables import ResearchConclusion
+    from src.research.workbench import read_experiment
+    from src.services.research_read_service import ensure_experiments_visible
+    item = db.scalar(select(ResearchConclusion).where(ResearchConclusion.topic_id == topic_id))
+    if not item: return None, None
+    try:
+        s.validate_evidence(db, topic_id, item.evidence_refs)
+        for uri in item.evidence_refs:
+            if uri.startswith('quant://experiment/'):
+                ensure_experiments_visible(db, [read_experiment(db, UUID(uri.split('/')[3]))])
+    except s.ResearchError as exc:
+        return None, exc.code
+    return item, None
+
+
+def evidence_cards(db, refs):
     evidence = []
     for uri in refs:
         kind, identity = uri.split('/')[2:4]
+        if kind == 'study':
+            try:
+                study = s.study_summary(db, identity, include_result=False)
+                evidence.append({'uri': uri, 'kind': kind, 'id': identity, 'available': True,
+                    'name': study['kind'], 'status': study['status'], 'start_date': None, 'end_date': None,
+                    'sample_size': None, 'metrics': {}})
+            except s.ResearchError as exc:
+                if exc.code not in {'sealed_holdout', 'not_found', 'invalid_evidence'}: raise
+                evidence.append({'uri': uri, 'kind': kind, 'id': identity, 'available': False,
+                    'name': identity, 'status': exc.code, 'start_date': None, 'end_date': None, 'sample_size': None, 'metrics': {}})
+            continue
         model = ResearchExperiment if kind == 'experiment' else StrategyRun if kind == 'backtest' else Strategy
         item = db.get(model, UUID(identity), options=[defer(ResearchExperiment.report), defer(ResearchExperiment.run_manifest)] if kind == 'experiment' else [])
         card = {'uri':uri, 'kind':kind, 'id':identity, 'available':item is not None,
@@ -223,5 +256,73 @@ def detail(db, topic_id):
             else:
                 card['name']=item.name
         evidence.append(card)
-    data['evidence'] = evidence
-    return s.bounded(data)
+    return evidence
+
+
+def evidence_references(db, topic_id):
+    from src.models.tables import ResearchConclusion
+    from sqlalchemy import union_all, literal, cast, String
+    experiments = select(literal('experiment').label('kind'), cast(ResearchExperiment.id, String).label('id'), ResearchExperiment.created_at.label('at')).where(ResearchExperiment.research_topic_id == topic_id)
+    studies = select(literal('study').label('kind'), ResearchStep.id, ResearchStep.completed_at.label('at')).where(ResearchStep.topic_id == topic_id, ResearchStep.output_manifest['study_result'].is_not(None), ResearchStep.output_manifest['study_result'].as_string().is_not(None))
+    saved_conclusion = db.scalar(select(ResearchConclusion).where(ResearchConclusion.topic_id == topic_id))
+    refs = saved_conclusion.evidence_refs if saved_conclusion else []
+    entries = union_all(experiments, studies).subquery()
+    rows = list(db.execute(select(entries).order_by(entries.c.at, entries.c.id)))
+    uris = list(dict.fromkeys([f"quant://{row.kind}/{str(UUID(row.id))}/summary" for row in rows] + refs))
+    return uris
+
+
+def panel(db, topic_id, name, offset=0, limit=10, text_offset=0):
+    topic = s.get(db, ResearchTopic, topic_id)
+    result = {'panel': name, 'offset': offset, 'limit': limit, 'total': 0,
+        'topic': None, 'steps': [], 'studies': [], 'experiments': [], 'evidence': [],
+        'events': [], 'activity': [], 'ai_tasks': [], 'latest_analysis': None,
+        'conclusion': None, 'conclusion_unavailable_reason': None,
+        'text_offset': text_offset, 'text_total': 0, 'next_text_offset': None}
+    if name == 'overview':
+        # Technical identity is read explicitly; unrelated creation manifests stay private to context reads.
+        result['topic'] = {**s.row(topic), 'creation_context': {}}
+    elif name in ('evidence', 'conclusion'):
+        conclusion, reason = visible_conclusion(db, topic_id)
+        uris = evidence_references(db, topic_id)
+        refs = conclusion.evidence_refs if conclusion else []
+        result['total'] = len(uris)
+        page_refs = uris[offset:offset + limit]
+        result['evidence'] = evidence_cards(db, page_refs)
+        for uri in page_refs:
+            kind, identity = uri.split('/')[2:4]
+            if kind == 'experiment':
+                e = db.get(ResearchExperiment, UUID(identity))
+                if e: result['experiments'].append({'id': str(e.id), 'status': e.status, 'progress': e.progress})
+            elif kind == 'study':
+                try: result['studies'].append(s.study_summary(db, identity, include_result=False))
+                except s.ResearchError as exc:
+                    if exc.code not in {'sealed_holdout', 'not_found', 'invalid_evidence'}: raise
+        if name == 'conclusion':
+            result['conclusion_unavailable_reason'] = reason
+            if conclusion:
+                text = conclusion.text
+                result.update(text_total=len(text), next_text_offset=text_offset + 4000 if text_offset + 4000 < len(text) else None)
+                result['conclusion'] = {'text': text[text_offset:text_offset + 4000], 'evidence_refs': refs, 'created_at': conclusion.created_at}
+        else:
+            from src.research.workbench import latest_analysis
+            result['latest_analysis'] = latest_analysis(db, topic_id)
+        result['steps'] = [step_preview(db, step) for step in db.scalars(select(ResearchStep).where(ResearchStep.plan_id == topic.current_plan_id).order_by(ResearchStep.sequence).limit(100))]
+    elif name == 'activity':
+        from src.models.tables import ResearchAudit
+        from src.research.workbench import analysis_page
+        events = activity_events(db, topic, offset, limit)
+        tasks = select(AITask).where(AITask.topic_id == topic_id)
+        audits = select(ResearchAudit).where(ResearchAudit.topic_id == topic_id)
+        result['total'] = max(events['total'], db.scalar(select(func.count()).select_from(tasks.subquery())), db.scalar(select(func.count()).select_from(audits.subquery())))
+        result['events'] = events['items']
+        result['activity'] = [s.row(item) for item in db.scalars(audits.order_by(ResearchAudit.created_at.desc(), ResearchAudit.id).offset(offset).limit(limit))]
+        for task in db.scalars(tasks.order_by(AITask.created_at.desc(), AITask.id).offset(offset).limit(limit)):
+            checked = analysis_page(db, topic_id, task.id, limit=500)
+            result['ai_tasks'].append({'id': task.id, 'version': task.version, 'task_type': task.task_type,
+                'executor_type': task.executor_type, 'status': task.status,
+                'result': {'outcome': checked['outcome'], 'analysis': checked['text'], 'analysis_truncated': checked['next_offset'] is not None, 'unavailable_reason': checked['unavailable_reason']},
+                'error': {'message': checked['unavailable_reason'] or str((task.error or {}).get('message', ''))[:500]} if task.error else None})
+    else:
+        raise s.ResearchError('invalid_panel', 'Unknown research panel', 422)
+    return s.bounded(result)

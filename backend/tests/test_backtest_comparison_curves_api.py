@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from src.api.backtests import (
     _benchmark_symbol_for_run,
     _to_backtest_run_out,
+    _to_backtest_detail_out,
     _load_comparison_curves_read_only,
     get_backtest_comparison_curves,
 )
@@ -32,6 +33,21 @@ def curve(symbol: str, values: list[float]) -> list[dict[str, object]]:
 
 
 class BacktestComparisonCurvesApiTests(unittest.TestCase):
+    def test_detail_is_read_only_and_never_recalculates_formal_benchmark_metrics(self):
+        db = MagicMock()
+        run = StrategyRun(id=uuid4(), strategy_id=uuid4(), strategy_version=1,
+            mode="backtest", status="completed", config_snapshot={}, initial_cash=100_000,
+            benchmark_symbol="SPY", summary_metrics={"total_return": .2, "excess_return": .1,
+                "benchmark_total_return": .1, "benchmark_source": {"data_sha256": "original"},
+                "comparison_curves": {"SPY": curve("SPY", [100, 110]), "QQQ": curve("QQQ", [100, 120])}})
+        original = dict(run.summary_metrics)
+        with patch("src.api.backtests.get_historical_data", side_effect=AssertionError("formal metrics must not read live data")):
+            detail = _to_backtest_detail_out(db, run, "Test", None, 0, [], [], [])
+        self.assertEqual(detail.summary_metrics, original)
+        self.assertEqual(run.summary_metrics, original)
+        db.commit.assert_not_called()
+        db.add.assert_not_called()
+
     def test_run_market_uses_frozen_universe_not_mutable_basket(self) -> None:
         run = StrategyRun(id=uuid4(), strategy_id=uuid4(), strategy_version=1,
             mode="backtest", status="completed", config_snapshot={},

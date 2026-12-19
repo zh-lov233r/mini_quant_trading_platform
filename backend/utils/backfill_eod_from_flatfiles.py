@@ -17,7 +17,7 @@ from backend.src.services.data_service import (  # noqa: E402
     backfill_massive_day_aggs,
     find_massive_day_agg_files,
 )
-from backend.utils.run_daily_market_backfill import MaintenanceWindow  # noqa: E402
+from backend.utils.run_daily_market_backfill import MaintenanceWindow, MarketDataQualityError, _run_quality_check  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -81,7 +81,12 @@ def main() -> None:
     try:
         with psycopg.connect(args.database_url) as conn:
             stats = backfill_massive_day_aggs(conn, files)
-        maintenance.succeed()
+        quality_report = _run_quality_check(args.database_url, _parse_date(args.end_date), strict=False)
+        maintenance.succeed(quality_report=quality_report)
+    except MarketDataQualityError as exc:
+        maintenance.quality_report = exc.report
+        maintenance.error_message = str(exc)
+        raise
     finally:
         maintenance.fail_if_open()
 

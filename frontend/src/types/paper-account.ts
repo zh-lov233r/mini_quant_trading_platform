@@ -40,11 +40,13 @@ export interface StrategyPortfolioCreate {
   name: string;
   description?: string | null;
   strategy_ids: string[];
-  status?: string;
+  project_id?: string | null;
 }
 
 export interface StrategyPortfolioOut {
   id: string;
+  project_id: string | null;
+  project_name: string | null;
   paper_account_id: string;
   paper_account_name?: string | null;
   name: string;
@@ -67,12 +69,17 @@ export interface PortfolioStrategyOverviewOut {
   notes?: string | null;
   latest_run_id?: string | null;
   latest_run_status?: string | null;
+  latest_execution_status?: string | null;
+  latest_execution_counts: Record<string, number>;
+  latest_execution_errors: string[];
   latest_run_requested_at?: string | null;
   latest_run_equity?: number | null;
 }
 
 export interface StrategyPortfolioOverviewOut {
   id: string;
+  project_id: string | null;
+  project_name: string | null;
   paper_account_id: string;
   name: string;
   description?: string | null;
@@ -83,6 +90,9 @@ export interface StrategyPortfolioOverviewOut {
   active_allocation_pct_total: number;
   latest_run_id?: string | null;
   latest_run_status?: string | null;
+  latest_execution_status?: string | null;
+  latest_execution_counts: Record<string, number>;
+  latest_execution_errors: string[];
   latest_run_requested_at?: string | null;
   latest_run_equity?: number | null;
   strategies: PortfolioStrategyOverviewOut[];
@@ -244,6 +254,7 @@ export interface PaperTradingWorkspaceStatsOut {
 }
 
 export interface PaperTradingWorkspaceOut {
+  ledger_sync: PaperLedgerSyncOut;
   account: PaperTradingAccountOut;
   broker_sync: BrokerSyncOut;
   broker_account?: BrokerAccountSummaryOut | null;
@@ -261,3 +272,20 @@ export interface DeleteResultOut {
   id: string;
   deleted: boolean;
 }
+
+export interface PaperOrderChangeOut {
+  order_id: string; symbol: string; before: string | null; after: string; filled_qty: number;
+}
+export interface PaperLedgerSyncOut {
+  status: string;
+  checked_at?: string | null;
+  last_success_at?: string | null;
+  error?: string | null;
+  pending_order_count: number;
+  unresolved_intent_count: number;
+  isolation_status: string;
+  warnings: string[];
+  changed_orders: PaperOrderChangeOut[];
+  position_differences: { symbol: string; broker_qty: number; local_qty: number; qty_delta: number }[];
+}
+export interface PaperReconcileOut extends PaperLedgerSyncOut { applied: boolean; }

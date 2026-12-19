@@ -14,9 +14,12 @@ import type {
 
 import {
   candleMarkerColor,
+  chartColors,
   isLowerGutterMarkerTone,
   toChartTime,
 } from "@/components/charts/chartModels";
+import { chartColorWithAlpha } from "./chartTheme";
+import type { ChartTheme } from "./chartTheme";
 import type {
   CandleChartPoint,
   ChartGapOverlay,
@@ -38,6 +41,7 @@ export class LifecycleOverlayPrimitive implements ISeriesPrimitive<Time> {
     zones: ChartZoneOverlay[],
     regimes: ChartRegimeOverlay[],
     bars: CandleChartPoint[],
+    theme: ChartTheme,
     leaderMarkers: ChartOverlayMarker[] = [],
   ) {
     this.view = new LifecycleOverlayView(
@@ -46,6 +50,7 @@ export class LifecycleOverlayPrimitive implements ISeriesPrimitive<Time> {
       regimes,
       bars,
       leaderMarkers,
+      theme,
       () => this.chart,
       () => this.series,
     );
@@ -83,7 +88,7 @@ export class LifecycleOverlayPrimitive implements ISeriesPrimitive<Time> {
 
   autoscaleInfo(startTimePoint: Logical, endTimePoint: Logical): AutoscaleInfo | null {
     if (!this.chart) return null;
-    const priceRange = visibleZonePriceRange(
+    const zoneRange = visibleZonePriceRange(
       this.view.zones,
       this.view.bars,
       Number(startTimePoint),
@@ -93,10 +98,16 @@ export class LifecycleOverlayPrimitive implements ISeriesPrimitive<Time> {
         return index == null ? null : Number(index);
       },
     );
-    if (!priceRange) return null;
+    const markerPrices = this.view.leaderMarkers.flatMap(marker => {
+      const index = this.chart?.timeScale().timeToIndex(marker.date, false);
+      return index != null && index >= startTimePoint && index <= endTimePoint
+        && marker.price != null && Number.isFinite(marker.price) && marker.price > 0 ? [marker.price] : [];
+    });
+    if (zoneRange) markerPrices.push(zoneRange.minValue, zoneRange.maxValue);
+    if (markerPrices.length === 0) return null;
     return {
-      priceRange,
-      margins: { above: 36, below: 12 },
+      priceRange: { minValue: Math.max(0, Math.min(...markerPrices)), maxValue: Math.max(...markerPrices) },
+      margins: { above: 0, below: 0 },
     };
   }
 }
@@ -109,11 +120,12 @@ class LifecycleOverlayView implements IPrimitivePaneView {
     readonly zones: ChartZoneOverlay[],
     readonly regimes: ChartRegimeOverlay[],
     readonly bars: CandleChartPoint[],
-    leaderMarkers: ChartOverlayMarker[],
+    readonly leaderMarkers: ChartOverlayMarker[],
+    theme: ChartTheme,
     chart: () => IChartApiBase<Time> | null,
     series: () => ISeriesApi<SeriesType, Time> | null,
   ) {
-    this.rendererValue = new LifecycleOverlayRenderer(gaps, zones, regimes, bars, leaderMarkers, chart, series);
+    this.rendererValue = new LifecycleOverlayRenderer(gaps, zones, regimes, bars, leaderMarkers, theme, chart, series);
   }
 
   zOrder() {
@@ -174,7 +186,7 @@ export function visibleZonePriceRange(
   });
   if (prices.length === 0) return null;
   return {
-    minValue: Math.min(...prices),
+    minValue: Math.max(0, Math.min(...prices)),
     maxValue: Math.max(...prices),
   };
 }
@@ -184,26 +196,36 @@ export interface MarkerLabelBounds {
   right: number;
 }
 
+interface MarkerLabelBox extends MarkerLabelBounds { top: number; bottom: number }
+
 export function markerLabelCandidates(x: number, labelWidth: number | null, paneWidth: number): MarkerLabelBounds[] {
-  const width = labelWidth == null ? 8 : labelWidth + 16;
-  const right = { left: x - 8, right: x + width };
-  const left = { left: x - width, right: x + 8 };
-  const candidates = [right, left].filter((bounds) => bounds.left >= 2 && bounds.right <= paneWidth - 2);
-  return candidates.length ? candidates : [right];
+  const width = Math.min(paneWidth - 4, labelWidth == null ? 16 : labelWidth + 12);
+  const candidates = [x + 10, x - width - 10].map(left => ({ left, right: left + width }));
+  const inside = candidates.filter(bounds => bounds.left >= 2 && bounds.right <= paneWidth - 2);
+  if (inside.length) return inside;
+  const left = clamp(x - width / 2, 2, Math.max(2, paneWidth - width - 2));
+  return [{ left, right: left + width }];
 }
 
-export function chooseMarkerLabelPlacement(
-  lanes: MarkerLabelBounds[][],
-  candidates: MarkerLabelBounds[],
-  gap = 4,
-): { lane: number; bounds: MarkerLabelBounds } {
-  for (let lane = 0; ; lane += 1) {
-    const occupied = lanes[lane] || [];
-    const bounds = candidates.find((candidate) =>
-      occupied.every((item) =>
-        candidate.right <= item.left - gap || candidate.left >= item.right + gap));
-    if (bounds) return { lane, bounds };
+export function placeMarkerLabel(
+  x: number, anchorY: number, labelWidth: number, paneWidth: number, paneHeight: number,
+  below: boolean, occupied: MarkerLabelBox[],
+): MarkerLabelBox {
+  const candidates = markerLabelCandidates(x, labelWidth, paneWidth);
+  const offsets = [0];
+  for (let distance = 24; distance < paneHeight; distance += 24) {
+    offsets.push(below ? distance : -distance, below ? -distance : distance);
   }
+  for (const offset of offsets) {
+    const y = clamp(anchorY + offset, 12, Math.max(12, paneHeight - 12));
+    for (const bounds of candidates) {
+      const box = { ...bounds, top: y - 11, bottom: y + 11 };
+      if (occupied.every((item) => box.right + 4 <= item.left || box.left >= item.right + 4
+        || box.bottom + 2 <= item.top || box.top >= item.bottom + 2)) return box;
+    }
+  }
+  // Dense evidence can exceed the pane; its complete text remains in the detail list.
+  return { ...candidates[0], top: 2, bottom: 24 };
 }
 
 class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
@@ -227,6 +249,7 @@ class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
     private readonly regimes: ChartRegimeOverlay[],
     bars: CandleChartPoint[],
     private readonly leaderMarkers: ChartOverlayMarker[],
+    private readonly theme: ChartTheme,
     private readonly chart: () => IChartApiBase<Time> | null,
     private readonly series: () => ISeriesApi<SeriesType, Time> | null,
   ) {
@@ -280,10 +303,10 @@ class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
       const nextKey = `${mediaSize.width}:${mediaSize.height}:${this.gaps.length}:${this.zones.length}:${this.regimes.length}`;
       this.cacheKey = nextKey;
       const regimeColors = {
-        uptrend: { fill: "rgba(34, 197, 94, 0.075)", stroke: "rgba(34, 197, 94, 0.52)" },
-        downtrend: { fill: "rgba(239, 68, 68, 0.075)", stroke: "rgba(239, 68, 68, 0.52)" },
-        range: { fill: "rgba(245, 158, 11, 0.07)", stroke: "rgba(245, 158, 11, 0.52)" },
-        transition: { fill: "rgba(148, 163, 184, 0.06)", stroke: "rgba(148, 163, 184, 0.42)" },
+        uptrend: { fill: chartColorWithAlpha(this.theme.resolveColor(chartColors.buy), 0.075), stroke: chartColorWithAlpha(this.theme.resolveColor(chartColors.buy), 0.52) },
+        downtrend: { fill: chartColorWithAlpha(this.theme.resolveColor(chartColors.sell), 0.075), stroke: chartColorWithAlpha(this.theme.resolveColor(chartColors.sell), 0.52) },
+        range: { fill: chartColorWithAlpha(this.theme.resolveColor(chartColors.flat), 0.07), stroke: chartColorWithAlpha(this.theme.resolveColor(chartColors.flat), 0.52) },
+        transition: { fill: chartColorWithAlpha(this.theme.muted, 0.06), stroke: chartColorWithAlpha(this.theme.muted, 0.42) },
       } as const;
       const halfBar = Math.max(1, Number(chart.timeScale().options().barSpacing || 2) / 2);
       this.regimes.forEach((regime) => {
@@ -305,7 +328,7 @@ class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
         context.stroke();
         if (width >= 80) {
           context.setLineDash([]);
-          context.font = '600 11px "Avenir Next", "Segoe UI", sans-serif';
+          context.font = `600 ${chart.options().layout.fontSize}px ${chart.options().layout.fontFamily}`;
           context.fillStyle = colors.stroke;
           context.fillText(`${regime.label} · ${regime.sessionCount}`, left + 6, 17, width - 12);
         }
@@ -323,10 +346,9 @@ class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
           upper1: startUpperY!, upper2: endUpperY!, lower1: startLowerY!, lower2: endLowerY! });
         const support = zone.role === "support";
         const channel = zone.role === "entry_channel";
-        context.fillStyle = channel
-          ? "rgba(6, 182, 212, 0.09)"
-          : support ? "rgba(34, 197, 94, 0.14)" : "rgba(239, 68, 68, 0.13)";
-        context.strokeStyle = channel ? "#06b6d4" : support ? "#22c55e" : "#ef4444";
+        const zoneColor = this.theme.resolveColor(channel ? chartColors.accent : support ? chartColors.buy : chartColors.sell);
+        context.fillStyle = chartColorWithAlpha(zoneColor, channel ? 0.09 : support ? 0.14 : 0.13);
+        context.strokeStyle = zoneColor;
         context.globalAlpha = zone.retrospective ? 0.4 : 1;
         context.lineWidth = this.selectedZone === (zone.zoneKey || zone.key) ? 2.5 : 1.25;
         context.setLineDash(zone.retrospective ? [6, 4] : []);
@@ -352,8 +374,9 @@ class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
         const y = Math.min(upperY, lowerY);
         const height = Math.max(3, Math.abs(lowerY - upperY));
         const leftGap = gap.tone === "left_gap";
-        context.fillStyle = leftGap ? "rgba(245, 158, 11, 0.14)" : "rgba(6, 182, 212, 0.14)";
-        context.strokeStyle = leftGap ? "#f59e0b" : "#06b6d4";
+        const gapColor = this.theme.resolveColor(leftGap ? chartColors.flat : chartColors.accent);
+        context.fillStyle = chartColorWithAlpha(gapColor, 0.14);
+        context.strokeStyle = gapColor;
         context.lineWidth = 1.3;
         context.setLineDash([5, 4]);
         context.fillRect(x, y, width, height);
@@ -385,7 +408,7 @@ class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
         }
         occupied.push({ left, right: left + width });
         const top = 6;
-        const color = gap.tone === "left_gap" ? "#f59e0b" : "#06b6d4";
+        const color = this.theme.resolveColor(gap.tone === "left_gap" ? chartColors.flat : chartColors.accent);
         context.strokeStyle = color;
         context.lineWidth = 1.2;
         context.setLineDash([4, 4]);
@@ -395,21 +418,18 @@ class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
         context.stroke();
         context.setLineDash([]);
         roundedRect(context, left, top, width, 20, 10);
-        context.fillStyle = gap.tone === "left_gap" ? "rgba(120, 53, 15, 0.94)" : "rgba(8, 47, 73, 0.94)";
+        context.fillStyle = this.theme.raised;
         context.fill();
         context.strokeStyle = color;
         context.stroke();
-        context.fillStyle = "#f8fafc";
-        context.font = '700 10px "Avenir Next", "Segoe UI", sans-serif';
+        context.fillStyle = chart.options().layout.textColor;
+        context.font = `600 ${chart.options().layout.fontSize}px ${chart.options().layout.fontFamily}`;
         context.textAlign = "center";
         context.textBaseline = "middle";
         context.fillText(gap.label, left + width / 2, top + 10);
       });
 
-      const occupiedMarkerLanes = {
-        upper: [] as MarkerLabelBounds[][],
-        lower: [] as MarkerLabelBounds[][],
-      };
+      const occupiedMarkerLabels: MarkerLabelBox[] = [];
       const evidence = this.zones.find((zone) => (zone.zoneKey || zone.key) === this.selectedZone)?.evidenceMarkers || [];
       [...this.leaderMarkers, ...evidence].forEach((marker) => {
         const time = toChartTime(marker.date);
@@ -417,39 +437,40 @@ class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
         const x = time ? chart.timeScale().timeToCoordinate(time) : null;
         if (!bar || x == null) return;
         const lowerGutter = isLowerGutterMarkerTone(marker.tone);
-        const anchorY = series.priceToCoordinate(lowerGutter ? bar.low : bar.high);
-        if (anchorY == null) return;
+        if (marker.price == null || !Number.isFinite(marker.price)) return;
+        const anchorY = series.priceToCoordinate(marker.price);
+        if (anchorY == null || x < 0 || x > mediaSize.width || anchorY < 0 || anchorY > mediaSize.height) return;
 
-        const color = candleMarkerColor(marker.tone);
+        const color = this.theme.resolveColor(candleMarkerColor(marker.tone));
         context.save();
-        context.font = '700 10px "Avenir Next", "Segoe UI", sans-serif';
+        context.font = `600 ${chart.options().layout.fontSize}px ${chart.options().layout.fontFamily}`;
         const showText = marker.showText !== false;
         const labelWidth = showText ? context.measureText(marker.label).width : 0;
         context.restore();
-        const candidates = markerLabelCandidates(x, showText ? labelWidth : null, mediaSize.width);
-        const lanes = lowerGutter ? occupiedMarkerLanes.lower : occupiedMarkerLanes.upper;
-        const placement = chooseMarkerLabelPlacement(lanes, candidates);
-        if (!lanes[placement.lane]) lanes[placement.lane] = [];
-        lanes[placement.lane].push(placement.bounds);
-        const markerY = lowerGutter
-          ? mediaSize.height - 18 - placement.lane * 26
-          : 18 + placement.lane * 26;
+        const placement = placeMarkerLabel(x, anchorY, labelWidth, mediaSize.width, mediaSize.height,
+          lowerGutter, occupiedMarkerLabels);
+        if (showText) occupiedMarkerLabels.push(placement);
+        const labelY = (placement.top + placement.bottom) / 2;
+        const labelX = placement.left + 6;
+        const markerY = anchorY;
 
-        context.save();
-        context.strokeStyle = color;
-        context.lineWidth = 1.15;
-        context.globalAlpha = 0.72;
-        context.setLineDash([4, 4]);
-        context.beginPath();
-        context.moveTo(x, markerY + (lowerGutter ? -9 : 9));
-        context.lineTo(x, anchorY + (lowerGutter ? 2 : -2));
-        context.stroke();
-        context.restore();
+        if (showText) {
+          context.save();
+          context.strokeStyle = color;
+          context.lineWidth = 1;
+          context.globalAlpha = 0.7;
+          context.setLineDash([3, 3]);
+          context.beginPath();
+          context.moveTo(x, anchorY);
+          context.lineTo(clamp(x, placement.left, placement.right), labelY);
+          context.stroke();
+          context.restore();
+        }
 
         const fillArrow = marker.tone === "buy" || marker.tone === "sell";
         context.save();
         context.fillStyle = color;
-        context.strokeStyle = "rgba(3, 7, 18, 0.96)";
+        context.strokeStyle = this.theme.panel;
         context.lineWidth = 2;
         if (!fillArrow) {
           context.beginPath();
@@ -458,50 +479,41 @@ class LifecycleOverlayRenderer implements IPrimitivePaneRenderer {
           context.stroke();
         } else {
           context.beginPath();
-          if (marker.tone === "buy") {
-            context.moveTo(x, markerY - 9);
-            context.lineTo(x - 7, markerY - 1);
-            context.lineTo(x - 3, markerY - 1);
-            context.lineTo(x - 3, markerY + 8);
-            context.lineTo(x + 3, markerY + 8);
-            context.lineTo(x + 3, markerY - 1);
-            context.lineTo(x + 7, markerY - 1);
-          } else {
-            context.moveTo(x, markerY + 9);
-            context.lineTo(x - 7, markerY + 1);
-            context.lineTo(x - 3, markerY + 1);
-            context.lineTo(x - 3, markerY - 8);
-            context.lineTo(x + 3, markerY - 8);
-            context.lineTo(x + 3, markerY + 1);
-            context.lineTo(x + 7, markerY + 1);
-          }
+          const direction = marker.tone === "buy" ? 1 : -1;
+          context.moveTo(x, anchorY);
+          context.lineTo(x - 6, anchorY + direction * 7);
+          context.lineTo(x - 2, anchorY + direction * 7);
+          context.lineTo(x - 2, anchorY + direction * 13);
+          context.lineTo(x + 2, anchorY + direction * 13);
+          context.lineTo(x + 2, anchorY + direction * 7);
+          context.lineTo(x + 6, anchorY + direction * 7);
           context.closePath();
           context.fill();
           context.stroke();
         }
 
         if (showText) {
-          context.font = '700 10px "Avenir Next", "Segoe UI", sans-serif';
+          context.font = `600 ${chart.options().layout.fontSize}px ${chart.options().layout.fontFamily}`;
           context.textBaseline = "middle";
-          const placeRight = placement.bounds.right > x + 8;
-          const labelX = placeRight ? x + 10 : x - 10;
-          context.textAlign = placeRight ? "left" : "right";
+          context.textAlign = "left";
           context.lineWidth = 3;
-          context.strokeStyle = "rgba(3, 7, 18, 0.96)";
-          context.strokeText(marker.label, labelX, markerY);
+          context.strokeStyle = this.theme.panel;
+          context.strokeText(marker.label, labelX, labelY);
           context.fillStyle = color;
-          context.fillText(marker.label, labelX, markerY);
+          context.fillText(marker.label, labelX, labelY);
         }
         context.restore();
 
-        this.markerHits.push({
+        this.markerHits.push({ key: marker.key, left: x - 8, right: x + 8,
+          top: anchorY - 13, bottom: anchorY + 13, centerX: x, centerY: anchorY });
+        if (showText) this.markerHits.push({
           key: marker.key,
-          left: placement.bounds.left,
-          right: placement.bounds.right,
-          top: markerY - 12,
-          bottom: markerY + 12,
-          centerX: x,
-          centerY: markerY,
+          left: placement.left,
+          right: placement.right,
+          top: placement.top,
+          bottom: placement.bottom,
+          centerX: (placement.left + placement.right) / 2,
+          centerY: labelY,
         });
       });
     });

@@ -1,10 +1,14 @@
+import { useWorkspaceDomId } from "@/components/workspace/WorkspaceTabContext";
+import surface from "./[strategyId].module.css";
+import { Button } from "@/components/workspace/Button";
+import { useWorkspaceConfirm } from "@/components/workspace/ConfirmProvider";
 import StrategyEvidencePanel from '@/components/research/StrategyEvidence';
 import researchStyles from '@/styles/Research.module.css';
 import RelatedResearch from "@/components/research/RelatedResearch";
 import ResearchLaunchButton from "@/components/research/ResearchLaunchButton";
 import type { CSSProperties, FormEvent } from "react";
-import Link from "next/link";
-import { useRouter } from "next/router";
+import Link from "@/components/workspace/WorkspaceLink";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 import { useEffect, useMemo, useState } from "react";
 
 import { getBacktest, listBacktests } from "@/api/backtests";
@@ -14,20 +18,31 @@ import {
   getStrategy,
   getStrategyCatalog,
   getStrategyRuntime,
+  listStrategyVersions,
+  updateStrategyStatus,
   isStrategyDeleteCloseRequired,
   renameStrategy,
 } from "@/api/strategies";
 import AppShell, { PageActionLink } from "@/components/AppShell";
 import Badge from "@/components/Badge";
+import { SelectControl } from "@/components/workspace/SelectControl";
 import MetricCard from "@/components/MetricCard";
 import responsiveGridStyles from "@/components/workspace/ResponsivePageGrid.module.css";
 import { DialogGroup as ContextGroup, DialogLink as ContextLink, DialogLinks as ContextLinks, DialogNote as ContextNote, DialogStack as ContextStack, DialogStat as ContextStat, DialogStats as ContextStats, WorkspaceDialog } from "@/components/workspace/WorkspaceDialog";
 import { useI18n } from "@/i18n/provider";
+import { parameterName, parameterValue } from "@/utils/researchWorkspace";
+import { strategyVersionChanges } from "@/utils/strategyVersions";
+import { strategyLibraryMessages } from "@/i18n/messages/strategy-library";
+import StrategyUsagePanel from "@/components/strategies/StrategyUsagePanel";
+import StrategyCurrentDialog from "@/components/strategies/StrategyCurrentDialog";
+import versionStyles from "@/components/strategies/StrategyVersions.module.css";
+import { getStrategyCategoryPresentation } from "@/utils/strategy";
 import type { BacktestDetailOut, BacktestRunOut } from "@/types/backtest";
 import type {
   StrategyCatalogItem,
   StrategyOut,
   StrategyRuntimeOut,
+  StrategyStatus,
 } from "@/types/strategy";
 import {
   formatDateTime,
@@ -39,21 +54,13 @@ import {
   getUniverseSymbols,
 } from "@/utils/strategy";
 
-
 function infoRow(label: string, value: string) {
   return (
     <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: "110px minmax(0, 1fr)",
-        gap: 12,
-        padding: "10px 0",
-        borderBottom: "1px solid rgba(71, 85, 105, 0.28)",
-        fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-      }}
+      className={surface.surface1}
     >
-      <div style={{ color: "rgba(148, 163, 184, 0.88)", fontWeight: 600 }}>{label}</div>
-      <div style={{ color: "#e2e8f0", wordBreak: "break-word" }}>{value}</div>
+      <div className={surface.surface2}>{label}</div>
+      <div className={surface.surface3}>{value}</div>
     </div>
   );
 }
@@ -74,12 +81,12 @@ function getMetric(summary: Record<string, unknown>, key: string): number | null
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function getRunTone(status: string): "neutral" | "success" | "warning" | "info" {
+function getRunTone(status: string): "neutral" | "danger" | "warning" | "info" {
   if (status === "completed") {
-    return "success";
+    return "neutral";
   }
   if (status === "failed") {
-    return "warning";
+    return "danger";
   }
   if (status === "running" || status === "queued") {
     return "info";
@@ -120,24 +127,12 @@ function jsonSummary(value: unknown, locale = "zh-CN"): string {
 function sectionCard(title: string, subtitle: string, children: React.ReactNode) {
   return (
     <section
-      style={{
-        padding: 22,
-        borderRadius: 24,
-        border: "1px solid rgba(71, 85, 105, 0.3)",
-        background: "linear-gradient(180deg, rgba(8,15,24,0.92), rgba(15,23,42,0.88))",
-        color: "#e2e8f0",
-        boxShadow: "0 18px 44px rgba(2, 6, 23, 0.22)",
-      }}
+      className={surface.surface4}
     >
-      <div style={{ marginBottom: 16 }}>
-        <h2 style={{ margin: "0 0 8px", fontSize: 24 }}>{title}</h2>
+      <div className={surface.surface5}>
+        <h2 className={surface.surface6}>{title}</h2>
         <p
-          style={{
-            margin: 0,
-            color: "rgba(148, 163, 184, 0.88)",
-            lineHeight: 1.6,
-            fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-          }}
+          className={surface.surface7}
         >
           {subtitle}
         </p>
@@ -148,9 +143,12 @@ function sectionCard(title: string, subtitle: string, children: React.ReactNode)
 }
 
 export default function StrategyDetailPage() {
+  const confirm = useWorkspaceConfirm();
   const router = useRouter();
+  const domId=useWorkspaceDomId();
   const { locale, messages } = useI18n();
   const isZh = locale === "zh-CN";
+  const libraryCopy = strategyLibraryMessages[locale];
   const createdFromWizard = router.query.created === "1";
   const clonedFromStrategy = router.query.cloned === "1";
   const createCopy = messages.strategyCreate.success;
@@ -159,6 +157,17 @@ export default function StrategyDetailPage() {
     : router.query.strategyId;
 
   const [strategy, setStrategy] = useState<StrategyOut | null>(null);
+  const unavailableAlgorithmMessage = strategy?.execution_unavailable_reason === "algorithm_revision_unknown"
+    ? libraryCopy.unknownExplanation : libraryCopy.unavailableExplanation;
+  const [versions, setVersions] = useState<StrategyOut[]>([]);
+  const [versionSaving, setVersionSaving] = useState(false);
+  const [versionError, setVersionError] = useState<string | null>(null);
+  const [switchTarget, setSwitchTarget] = useState<StrategyOut | null>(null);
+  const [usageRevision, setUsageRevision] = useState(0);
+  const [externalParent, setExternalParent] = useState<StrategyOut | null>(null);
+  const [parentLoading, setParentLoading] = useState(false);
+  const [parentError, setParentError] = useState("");
+  const [parentRetry, setParentRetry] = useState(0);
   const [runtime, setRuntime] = useState<StrategyRuntimeOut | null>(null);
   const [catalog, setCatalog] = useState<StrategyCatalogItem[]>([]);
   const [recentRuns, setRecentRuns] = useState<BacktestRunOut[]>([]);
@@ -176,6 +185,33 @@ export default function StrategyDetailPage() {
   const [runsLoading, setRunsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runsError, setRunsError] = useState<string | null>(null);
+  const parentVersion = versions.find((item) => item.id === strategy?.parent_strategy_id)
+    ?? (externalParent?.id === strategy?.parent_strategy_id ? externalParent : null);
+  const versionChanges = useMemo(() => {
+    if (!strategy || !parentVersion) return [];
+    return strategyVersionChanges(parentVersion, strategy);
+  }, [strategy, parentVersion]);
+
+  useEffect(() => {
+    const parentId = strategy?.parent_strategy_id;
+    setExternalParent(null); setParentError(""); setParentLoading(false);
+    if (!parentId || versions.some((item) => item.id === parentId)) return;
+    let cancelled = false;
+    setParentLoading(true);
+    getStrategy(parentId).then((parent) => { if (!cancelled) setExternalParent(parent); })
+      .catch((cause: unknown) => { if (!cancelled) setParentError(cause instanceof Error ? cause.message : String(cause)); })
+      .finally(() => { if (!cancelled) setParentLoading(false); });
+    return () => { cancelled = true; };
+  }, [strategy?.parent_strategy_id, versions, parentRetry]);
+
+  const selectedSection = Array.isArray(router.query.section) ? router.query.section[0] : router.query.section;
+  const selectedSectionId = selectedSection === "usage" || selectedSection === "evidence" ? domId(`strategy-${selectedSection}`) : null;
+  const loadedStrategyId = strategy?.id;
+  useEffect(() => {
+    if (loading || !loadedStrategyId || !selectedSectionId) return;
+    const frame = window.requestAnimationFrame(() => document.getElementById(selectedSectionId)?.scrollIntoView({ block: "start" }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [loading, loadedStrategyId, selectedSectionId]);
 
   useEffect(() => {
     if (!router.isReady || !strategyId) {
@@ -192,15 +228,17 @@ export default function StrategyDetailPage() {
 
     const load = async () => {
       try {
-        const [strategyData, runtimeData, catalogData, runs] = await Promise.all([
+        const [strategyData, familyVersions, catalogData, runs] = await Promise.all([
           getStrategy(strategyId),
-          getStrategyRuntime(strategyId),
+          listStrategyVersions(strategyId),
           getStrategyCatalog(),
           listBacktests(strategyId),
         ]);
+        const runtimeData = strategyData.execution_unavailable_reason ? null : await getStrategyRuntime(strategyId);
         if (cancelled) {
           return;
         }
+        setVersions(familyVersions);
         setStrategy(strategyData);
         setRuntime(runtimeData);
         setRenameValue(strategyData.name);
@@ -266,6 +304,23 @@ export default function StrategyDetailPage() {
     }
   };
 
+  const changeVersion = async (targetId: string, status: StrategyStatus) => {
+    setVersionSaving(true); setVersionError(null);
+    try {
+      const updated = await updateStrategyStatus(targetId, status);
+      setVersions((items) => items.map((item) => item.id === updated.id ? updated : item));
+      setStrategy((item) => item?.id === updated.id ? updated : item);
+    } catch (error) {
+      setVersionError(error instanceof Error ? error.message : String(error));
+    } finally { setVersionSaving(false); }
+  };
+
+  const handleSwitched = (updated: StrategyOut) => {
+    setVersions((items) => items.map((item) => item.id === updated.id ? updated : { ...item, is_current: false }));
+    setStrategy((item) => item?.id === updated.id ? updated : item ? { ...item, is_current: false } : item);
+    setUsageRevision((value) => value + 1);
+  };
+
   const handleRename = async (event: FormEvent) => {
     event.preventDefault();
     if (!strategy) {
@@ -288,6 +343,7 @@ export default function StrategyDetailPage() {
       setRenameSuccess(null);
       const updated = await renameStrategy(strategy.id, { name: nextName });
       setStrategy(updated);
+      setVersions((items) => items.map((item) => ({ ...item, name: updated.name })));
       setRuntime((prev) =>
         prev
           ? {
@@ -311,10 +367,10 @@ export default function StrategyDetailPage() {
       return;
     }
 
-    const confirmed = window.confirm(
+    const confirmed = await confirm(
       isZh
-        ? `确认删除策略 "${strategy.name}" 吗？与它相关的回测、回测快照、signals、transactions、allocations 以及其它 strategy runs 也会一起删除。这个操作不能撤销。`
-        : `Delete strategy "${strategy.name}"? Its related backtests, backtest snapshots, signals, transactions, allocations, and other strategy runs will be deleted as well. This action cannot be undone.`
+        ? `确认删除策略 "${strategy.name}" 的 v${strategy.version} 吗？有历史记录或其他引用的版本不能删除，可将其归档。`
+        : `Delete v${strategy.version} of "${strategy.name}"? Versions with history or other references cannot be deleted; archive them instead.`
     );
     if (!confirmed) {
       return;
@@ -328,7 +384,7 @@ export default function StrategyDetailPage() {
     } catch (err: any) {
       if (isStrategyDeleteCloseRequired(err?.detail)) {
         const conflictMessage = extractStrategyDeleteConflictMessage(err?.detail);
-        const closeConfirmed = window.confirm(
+        const closeConfirmed = await confirm(
           isZh
             ? `检测到 Alpaca 上还有这条策略的持仓：${conflictMessage}\n\n如果继续删除，系统会先尝试市价平仓，再删除策略。是否继续？`
             : `Alpaca still has open positions for this strategy: ${conflictMessage}\n\nIf you continue, the system will try to flatten them first and then delete the strategy. Continue?`
@@ -389,50 +445,81 @@ export default function StrategyDetailPage() {
         <>
           {strategy ? <ResearchLaunchButton sourceType="strategy" sourceId={strategy.id} sourceName={strategy.name} sourceVersion={strategy.version} /> : null}
           <PageActionLink href="/strategies">{isZh ? "返回策略库" : "Back To Strategies"}</PageActionLink>
-          <PageActionLink href={strategy ? `/strategies/${encodeURIComponent(strategy.id)}/edit` : "/strategies"}>
-            {isZh ? "编辑参数" : "Edit Params"}
-          </PageActionLink>
-          <PageActionLink href={strategy ? `/backtests?strategyId=${encodeURIComponent(strategy.id)}` : "/backtests"}>
+          {strategy && !strategy.execution_unavailable_reason && <PageActionLink href={`/strategies/${encodeURIComponent(strategy.id)}/edit`}>
+            {isZh ? "创建新版本" : "Create Version"}
+          </PageActionLink>}
+          {strategy && !strategy.execution_unavailable_reason ? <PageActionLink href={`/backtests?strategyId=${encodeURIComponent(strategy.id)}`}>
             {isZh ? "用它回测" : "Backtest It"}
-          </PageActionLink>
+          </PageActionLink> : null}
           <PageActionLink href={strategy ? `/strategies/new?cloneFrom=${encodeURIComponent(strategy.id)}` : "/strategies/new"} primary>
-            {isZh ? "基于此策略新建" : "Create From This"}
+            {libraryCopy.copyIndependent}
           </PageActionLink>
           {strategy ? (
             <WorkspaceDialog triggerLabel={isZh ? "策略摘要" : "Strategy Summary"} title={isZh ? "策略上下文" : "Strategy Context"}>
               <ContextStack>
                 <ContextGroup title={strategy.name}><ContextStats><ContextStat label={isZh ? "类型" : "Type"} value={strategy.strategy_type} /><ContextStat label={isZh ? "版本" : "Version"} value={`v${strategy.version}`} /><ContextStat label={isZh ? "状态" : "Status"} value={strategy.status} /><ContextStat label={isZh ? "近期回测" : "Recent runs"} value={recentRuns.length} /></ContextStats></ContextGroup>
                 <ContextGroup title={isZh ? "运行时" : "Runtime"}><ContextNote>{runtime ? jsonSummary(runtime, locale) : (isZh ? "运行时信息尚不可用。" : "Runtime information is unavailable.")}</ContextNote></ContextGroup>
-                <ContextGroup title={isZh ? "快速入口" : "Quick Links"}><ContextLinks><ContextLink href={`/strategies/${encodeURIComponent(strategy.id)}/edit`}>{isZh ? "编辑参数" : "Edit parameters"}</ContextLink><ContextLink href={`/strategies/new?cloneFrom=${encodeURIComponent(strategy.id)}`}>{isZh ? "基于此策略新建" : "Create from this strategy"}</ContextLink><ContextLink href={`/backtests?strategyId=${encodeURIComponent(strategy.id)}`}>{isZh ? "使用此策略回测" : "Backtest this strategy"}</ContextLink></ContextLinks></ContextGroup>
+                <ContextGroup title={isZh ? "快速入口" : "Quick Links"}><ContextLinks>{!strategy.execution_unavailable_reason && <ContextLink href={`/strategies/${encodeURIComponent(strategy.id)}/edit`}>{isZh ? "编辑参数" : "Edit parameters"}</ContextLink>}<ContextLink href={`/strategies/new?cloneFrom=${encodeURIComponent(strategy.id)}`}>{libraryCopy.copyIndependent}</ContextLink>{!strategy.execution_unavailable_reason && <ContextLink href={`/backtests?strategyId=${encodeURIComponent(strategy.id)}`}>{isZh ? "使用此策略回测" : "Backtest this strategy"}</ContextLink>}</ContextLinks></ContextGroup>
               </ContextStack>
             </WorkspaceDialog>
           ) : null}
         </>
       }
     >
-      {strategy && <section className={researchStyles.panel}><strong>{strategy.name} · v{strategy.version}</strong><p>{strategy.strategy_type} · {strategy.status}</p><p>{getStrategyDescription(strategy)}</p></section>}
-      {strategy && <StrategyEvidencePanel strategyId={strategy.id} />}
+      {strategy && <section className={researchStyles.panel}><strong>{strategy.name} · v{strategy.version}</strong><p>{getStrategyCategoryPresentation(strategy.strategy_type, locale).label} · <Badge>{strategy.status}</Badge> · <Badge tone={strategy.execution_unavailable_reason ? "warning" : "neutral"}>{strategy.execution_unavailable_reason === "algorithm_revision_unknown" ? libraryCopy.unknownAlgorithm : strategy.execution_unavailable_reason ? libraryCopy.unavailable : libraryCopy.available}</Badge></p><p>{getStrategyDescription(strategy)}</p>
+        <div className={versionStyles.links}><Link href={`/strategies/${strategy.id}?section=evidence`}>{libraryCopy.viewEvidence}</Link><Link href={`/strategies/${strategy.id}?section=usage`}>{libraryCopy.viewUsage}</Link></div>
+      </section>}
+      {strategy && <section className={researchStyles.panel} aria-label={isZh ? "策略版本历史" : "Strategy version history"}>
+        <h2>{isZh ? "版本历史" : "Version history"}</h2>
+        <p>{libraryCopy.versionNote}</p>
+        {new Set(versions.map((item) => item.strategy_type)).size > 1 && <p><Badge>{libraryCopy.mixedTypes}</Badge> · {[...new Set(versions.map((item) => item.strategy_type))].map((kind) => getStrategyCategoryPresentation(kind, locale).label).join(" · ")}</p>}
+        {(strategy.parent_strategy_id || strategy.version > 1) && <div>
+          <h3>{!strategy.parent_strategy_id ? libraryCopy.source : parentVersion && parentVersion.strategy_key !== strategy.strategy_key ? libraryCopy.independentCopy : libraryCopy.derived}</h3>
+          {!strategy.parent_strategy_id ? <p role="status">{libraryCopy.noParent}</p> : parentLoading ? <p role="status">{libraryCopy.sourceLoading}</p> : parentVersion ? <p><Link href={`/strategies/${parentVersion.id}`}>{parentVersion.name} · v{parentVersion.version}</Link> · {getStrategyCategoryPresentation(parentVersion.strategy_type, locale).label}</p> : <p role="status">{libraryCopy.sourceMissing} · {strategy.parent_strategy_id}</p>}
+          {parentError && <p className={researchStyles.error}>{parentError} <Button variant="secondary" onClick={() => setParentRetry((value) => value + 1)}>{libraryCopy.retry}</Button></p>}
+        </div>}
+        {strategy.execution_unavailable_reason && <p role="status">{unavailableAlgorithmMessage}</p>}
+        <label>{isZh ? "此版本状态" : "Version status"}<SelectControl
+          value={strategy.status} disabled={versionSaving}
+          onValueChange={(value) => void changeVersion(strategy.id, value as StrategyStatus)}
+          options={[{ value: "draft", label: isZh ? "草稿" : "Draft" }, { value: "active", label: isZh ? "启用" : "Active" }, { value: "archived", label: isZh ? "归档" : "Archived" }]}
+        /></label>
+        <ul className={versionStyles.versionList}>{versions.map((item) => <li key={item.id}>
+          <Link href={`/strategies/${item.id}`}>v{item.version}</Link> · {getStrategyCategoryPresentation(item.strategy_type, locale).label} · <Badge>{item.status}</Badge> · <Badge tone={item.execution_unavailable_reason ? "warning" : "neutral"}>{item.execution_unavailable_reason === "algorithm_revision_unknown" ? libraryCopy.unknownAlgorithm : item.execution_unavailable_reason ? libraryCopy.unavailable : libraryCopy.available}</Badge> · {isZh ? "算法" : "Algorithm"} {item.algorithm_revision ?? (isZh ? "未知" : "unknown")}
+          {item.parent_strategy_id && <> · <Link href={`/strategies/${item.parent_strategy_id}`}>{isZh ? "来源版本" : "Parent version"}</Link></>}
+          {item.is_current ? <Badge>{isZh ? "当前" : "Current"}</Badge> : <Button variant="secondary" disabled={versionSaving} onClick={() => setSwitchTarget(item)}>{isZh ? "设为当前" : "Set current"}</Button>}
+        </li>)}</ul>
+        {parentVersion && <details>
+          <summary>{isZh ? "与来源版本比较" : "Compare with parent"} · v{parentVersion.version} → v{strategy.version}</summary>
+          {!versionChanges.length ? <p>{isZh ? "规则与算法版本一致。" : "Rules and algorithm revision are unchanged."}</p> :
+            <div className={researchStyles.tableScroll}><table className={researchStyles.table}>
+              <thead><tr><th>{isZh ? "参数" : "Parameter"}</th><th>v{parentVersion.version}</th><th>v{strategy.version}</th></tr></thead>
+              <tbody>{versionChanges.map((change) => <tr key={change.key}>
+                <th title={change.key}>{parameterName(change.key, locale)}</th>
+                <td>{parameterValue(change.key, change.before, locale)}</td>
+                <td>{parameterValue(change.key, change.after, locale)}</td>
+              </tr>)}</tbody>
+            </table></div>}
+        </details>}
+        {versionError && <p role="alert">{versionError}</p>}
+      </section>}
+      <StrategyCurrentDialog target={switchTarget} onClose={() => setSwitchTarget(null)} onSwitched={handleSwitched} />
+      {strategy && <div id={domId("strategy-evidence")} className={versionStyles.anchor}><StrategyEvidencePanel strategyId={strategy.id} /></div>}
+      {strategy && <div id={domId("strategy-usage")} className={versionStyles.anchor}><StrategyUsagePanel key={`${strategy.id}-${usageRevision}`} strategyId={strategy.id} /></div>}
       {strategy ? <RelatedResearch sourceType="strategy" sourceId={strategy.id} /> : null}
       {loading ? <p>{isZh ? "加载中..." : "Loading..."}</p> : null}
-      {error ? <p style={{ color: "#fda4af" }}>{error}</p> : null}
-      {deleteError ? <p style={{ color: "#fda4af" }}>{deleteError}</p> : null}
+      {error ? <p className={surface.surface8}>{error}</p> : null}
+      {deleteError ? <p className={surface.surface8}>{deleteError}</p> : null}
 
       {createdFromWizard && strategy ? (
         <section
-          style={{
-            marginBottom: 18,
-            padding: 18,
-            borderRadius: 18,
-            border: "1px solid rgba(34,197,94,.42)",
-            background: "rgba(22,101,52,.14)",
-            color: "#dcfce7",
-          }}
+          className={surface.surface9}
         >
-          <h2 style={{ margin: "0 0 8px", fontSize: 20 }}>{clonedFromStrategy ? messages.strategyCreate.clone.successTitle : createCopy.title}</h2>
-          <p style={{ margin: "0 0 14px", color: "#bbf7d0", lineHeight: 1.6 }}>{clonedFromStrategy ? messages.strategyCreate.clone.successDescription : createCopy.description}</p>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <PageActionLink href={`/backtests?strategyId=${encodeURIComponent(strategy.id)}`} primary>{createCopy.backtest}</PageActionLink>
-            <PageActionLink href={`/strategies/${encodeURIComponent(strategy.id)}/edit`}>{createCopy.edit}</PageActionLink>
+          <h2 className={surface.surface10}>{clonedFromStrategy ? messages.strategyCreate.clone.successTitle : createCopy.title}</h2>
+          <p className={surface.surface11}>{clonedFromStrategy ? messages.strategyCreate.clone.successDescription : createCopy.description}</p>
+          <div className={surface.surface12}>
+            {!strategy.execution_unavailable_reason && <PageActionLink href={`/backtests?strategyId=${encodeURIComponent(strategy.id)}`} primary>{createCopy.backtest}</PageActionLink>}
+            {!strategy.execution_unavailable_reason && <PageActionLink href={`/strategies/${encodeURIComponent(strategy.id)}/edit`}>{createCopy.edit}</PageActionLink>}
             <PageActionLink href="/strategies">{createCopy.library}</PageActionLink>
           </div>
         </section>
@@ -441,29 +528,17 @@ export default function StrategyDetailPage() {
       {!loading && !error && strategy ? (
         <>
 
-
           {sectionCard(
             isZh ? "与之相关的运行与回测" : "Relevant Runs & Backtests",
             isZh ? "" : "",
             <div
-              style={{
-                display: "grid",
-                gap: 14,
-                fontFamily:
-                  "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-              }}
+              className={surface.surface13}
             >
               {recentRuns.length === 0 && !runsLoading ? (
                 <div
-                  style={{
-                    padding: 16,
-                    borderRadius: 18,
-                    background: "rgba(15, 23, 42, 0.76)",
-                    color: "rgba(148, 163, 184, 0.88)",
-                    lineHeight: 1.7,
-                  }}
+                  className={surface.surface14}
                 >
-                  {isZh
+                  {strategy.execution_unavailable_reason ? unavailableAlgorithmMessage : isZh
                     ? "这个策略还没有回测记录。你可以直接点上面的“用它回测”，把最近一次运行结果回挂到这里。"
                     : "This strategy does not have any backtest records yet. Use the backtest action above and the latest run will show up here."}
                 </div>
@@ -472,77 +547,54 @@ export default function StrategyDetailPage() {
               {recentRuns.length > 0 ? (
                 <>
                   <div
-                    style={{
-                      padding: 16,
-                      borderRadius: 20,
-                      background:
-                        "linear-gradient(135deg, rgba(8,15,24,0.95), rgba(15,23,42,0.9))",
-                      border: "1px solid rgba(94, 234, 212, 0.18)",
-                      display: "grid",
-                      gap: 12,
-                    }}
+                    className={surface.surface15}
                   >
                     <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "flex-start",
-                        gap: 12,
-                        flexWrap: "wrap",
-                      }}
+                      className={surface.surface16}
                     >
-                      <div style={{ display: "grid", gap: 6 }}>
-                        <div style={{ fontSize: 18, fontWeight: 500, color: "#f8fafc" }}>
+                      <div className={surface.surface17}>
+                        <div className={surface.surface18}>
                           {isZh ? "最近一次运行" : "Latest Run"}
                         </div>
-                        <div style={{ color: "rgba(148, 163, 184, 0.88)", lineHeight: 1.6, fontWeight: 400 }}>
+                        <div className={surface.surface19}>
                           {formatDateTime(recentRuns[0].finished_at || recentRuns[0].updated_at, locale)}
                         </div>
                       </div>
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <div className={surface.surface20}>
                         <Badge tone={getRunTone(recentRuns[0].status)}>{recentRuns[0].status}</Badge>
                         <Badge tone="info">v{recentRuns[0].strategy_version}</Badge>
                       </div>
                     </div>
 
                     <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))",
-                        gap: 10,
-                      }}
+                      className={surface.surface21}
                     >
-                      <div style={miniCardStyle}>
-                        <div style={miniLabelStyle}>{isZh ? "总收益" : "Total Return"}</div>
-                        <div style={miniValueStyle}>
+                      <div className={surface.miniCard}>
+                        <div className={surface.miniLabel}>{isZh ? "总收益" : "Total Return"}</div>
+                        <div className={surface.miniValue}>
                           {formatPercent(getMetric(recentRuns[0].summary_metrics, "total_return"), 2)}
                         </div>
                       </div>
-                      <div style={miniCardStyle}>
-                        <div style={miniLabelStyle}>{isZh ? "最大回撤" : "Max Drawdown"}</div>
-                        <div style={miniValueStyle}>
+                      <div className={surface.miniCard}>
+                        <div className={surface.miniLabel}>{isZh ? "最大回撤" : "Max Drawdown"}</div>
+                        <div className={surface.miniValue}>
                           {formatPercent(getMetric(recentRuns[0].summary_metrics, "max_drawdown"), 2)}
                         </div>
                       </div>
-                      <div style={miniCardStyle}>
-                        <div style={miniLabelStyle}>{isZh ? "终点权益" : "Final Equity"}</div>
-                        <div style={miniValueStyle}>{formatCurrency(recentRuns[0].final_equity, locale)}</div>
+                      <div className={surface.miniCard}>
+                        <div className={surface.miniLabel}>{isZh ? "终点权益" : "Final Equity"}</div>
+                        <div className={surface.miniValue}>{formatCurrency(recentRuns[0].final_equity, locale)}</div>
                       </div>
-                      <div style={miniCardStyle}>
-                        <div style={miniLabelStyle}>{isZh ? "交易数" : "Trade Count"}</div>
-                        <div style={miniValueStyle}>
+                      <div className={surface.miniCard}>
+                        <div className={surface.miniLabel}>{isZh ? "交易数" : "Trade Count"}</div>
+                        <div className={surface.miniValue}>
                           {String(getMetric(recentRuns[0].summary_metrics, "trade_count") ?? "-")}
                         </div>
                       </div>
                     </div>
 
                     <div
-                      style={{
-                        display: "grid",
-                        gap: 8,
-                        color: "rgba(148, 163, 184, 0.88)",
-                        lineHeight: 1.6,
-                      }}
+                      className={surface.surface22}
                     >
                       <div>
                         {isZh ? "区间" : "Window"}: {recentRuns[0].window_start || "-"} {isZh ? "到" : "to"} {recentRuns[0].window_end || "-"}
@@ -554,62 +606,41 @@ export default function StrategyDetailPage() {
                       {recentRuns[0].basket_name ? <div>{isZh ? "股票组合" : "Basket"}: {recentRuns[0].basket_name}</div> : null}
                     </div>
 
-                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                    <div className={surface.surface12}>
                       <PageActionLink href={`/backtests/${encodeURIComponent(recentRuns[0].id)}`}>
                         {isZh ? "查看本次回测" : "View This Backtest"}
                       </PageActionLink>
-                      <PageActionLink href={`/backtests?strategyId=${encodeURIComponent(strategy.id)}`} primary>
+                      <PageActionLink href="/backtests" primary>
                         {isZh ? "查看全部记录" : "View All Runs"}
                       </PageActionLink>
                     </div>
                   </div>
 
-                  <div style={{ display: "grid", gap: 10 }}>
-                    <div style={{ fontSize: 16, fontWeight: 700, color: "#f8fafc" }}>
+                  <div className={surface.surface23}>
+                    <div className={surface.surface24}>
                       {isZh ? "最近运行记录" : "Recent Runs"}
                     </div>
                     {recentRuns.map((run) => (
                       <Link
                         key={run.id}
                         href={`/backtests/${encodeURIComponent(run.id)}`}
-                        style={{
-                          textDecoration: "none",
-                          color: "inherit",
-                          padding: 14,
-                          borderRadius: 18,
-                          border: "1px solid rgba(71, 85, 105, 0.28)",
-                          background: "rgba(15, 23, 42, 0.74)",
-                          display: "grid",
-                          gap: 8,
-                        }}
+                        className={surface.surface25}
                       >
                         <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            gap: 12,
-                            flexWrap: "wrap",
-                            alignItems: "center",
-                          }}
+                          className={surface.surface26}
                         >
-                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                          <div className={surface.surface27}>
                             <Badge tone={getRunTone(run.status)}>{run.status}</Badge>
-                            <span style={{ fontWeight: 700, color: "#f8fafc" }}>
+                            <span className={surface.surface28}>
                               {run.window_start || "-"} {"->"} {run.window_end || "-"}
                             </span>
                           </div>
-                          <span style={{ color: "rgba(148, 163, 184, 0.88)", fontSize: 13 }}>
+                          <span className={surface.surface29}>
                             {formatDateTime(run.finished_at || run.updated_at, locale)}
                           </span>
                         </div>
                         <div
-                          style={{
-                            display: "grid",
-                            gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))",
-                            gap: 8,
-                            color: "rgba(148, 163, 184, 0.88)",
-                            fontSize: 14,
-                          }}
+                          className={surface.surface30}
                         >
                           <div>{isZh ? "收益" : "Return"} {formatPercent(getMetric(run.summary_metrics, "total_return"), 2)}</div>
                           <div>{isZh ? "回撤" : "Drawdown"} {formatPercent(getMetric(run.summary_metrics, "max_drawdown"), 2)}</div>
@@ -619,31 +650,17 @@ export default function StrategyDetailPage() {
                     ))}
                   </div>
 
-                  <div style={{ display: "grid", gap: 12 }}>
+                  <div className={surface.surface31}>
                     <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 12,
-                        flexWrap: "wrap",
-                      }}
+                      className={surface.surface32}
                     >
-                      <div style={{ fontSize: 16, fontWeight: 700, color: "#f8fafc" }}>
+                      <div className={surface.surface24}>
                         {isZh ? "最近信号与成交" : "Recent Signals & Transactions"}
                       </div>
-                      <button
+                      <Button variant="secondary"
                         type="button"
                         onClick={handleToggleLatestEvents}
-                        style={{
-                          padding: "10px 14px",
-                          borderRadius: 14,
-                          border: "1px solid rgba(15, 118, 110, 0.2)",
-                          background: showLatestEvents ? "rgba(15, 118, 110, 0.14)" : "#0f766e",
-                          color: showLatestEvents ? "#99f6e4" : "#ffffff",
-                          fontWeight: 700,
-                          cursor: "pointer",
-                        }}
+                        className={surface.inline1} style={{ background: showLatestEvents ? "var(--selected)" : "var(--selected)", color: showLatestEvents ? "var(--accent)" : "var(--ink)" }}
                       >
                         {showLatestEvents
                           ? isZh
@@ -652,35 +669,35 @@ export default function StrategyDetailPage() {
                           : isZh
                             ? "展开查看"
                             : "Expand"}
-                      </button>
+                      </Button>
                     </div>
                     {!showLatestEvents ? (
-                      <div style={emptyRunBlockStyle}>
+                      <div className={surface.emptyRunBlock}>
                         {isZh
                           ? "默认先不加载最近信号与成交，点“展开查看”后再请求最近一次回测详情。"
                           : "Recent signals and transactions stay collapsed by default. Expand this section to fetch the latest backtest detail."}
                       </div>
                     ) : null}
                     {showLatestEvents && runsLoading ? (
-                      <div style={emptyRunBlockStyle}>{isZh ? "正在加载最近一次回测详情..." : "Loading the latest backtest detail..."}</div>
+                      <div className={surface.emptyRunBlock}>{isZh ? "正在加载最近一次回测详情..." : "Loading the latest backtest detail..."}</div>
                     ) : null}
-                    {showLatestEvents && !runsLoading && runsError ? <div style={errorBlockStyle}>{runsError}</div> : null}
+                    {showLatestEvents && !runsLoading && runsError ? <div className={surface.errorBlock}>{runsError}</div> : null}
                     {showLatestEvents && !runsLoading && !runsError && latestRunDetail ? (
                       <div className={responsiveGridStyles.strategyEventGrid}>
-                        <div style={eventPanelStyle}>
-                          <div style={eventPanelTitleStyle}>{isZh ? "最近信号" : "Recent Signals"}</div>
+                        <div className={surface.eventPanel}>
+                          <div className={surface.eventPanelTitle}>{isZh ? "最近信号" : "Recent Signals"}</div>
                           {latestSignalPreview.length === 0 ? (
-                            <div style={eventEmptyStyle}>{isZh ? "这次运行还没有可展示的 BUY / SELL 信号。" : "This run does not have any visible BUY / SELL signals yet."}</div>
+                            <div className={surface.eventEmpty}>{isZh ? "这次运行还没有可展示的 BUY / SELL 信号。" : "This run does not have any visible BUY / SELL signals yet."}</div>
                           ) : (
                             latestSignalPreview.map((signal) => (
-                              <div key={signal.id} style={eventRowStyle}>
-                                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                              <div key={signal.id} className={surface.eventRow}>
+                                <div className={surface.surface27}>
                                   <Badge tone={signal.signal === "BUY" ? "info" : "warning"}>
                                     {signal.signal}
                                   </Badge>
-                                  <strong style={{ color: "#f8fafc" }}>{signal.symbol}</strong>
+                                  <strong className={surface.surface33}>{signal.symbol}</strong>
                                 </div>
-                                <div style={eventMetaStyle}>
+                                <div className={surface.eventMeta}>
                                   {formatDateTime(signal.ts, locale)}{signal.reason ? ` · ${signal.reason}` : ""}
                                 </div>
                               </div>
@@ -688,20 +705,20 @@ export default function StrategyDetailPage() {
                           )}
                         </div>
 
-                        <div style={eventPanelStyle}>
-                          <div style={eventPanelTitleStyle}>{isZh ? "最近成交" : "Recent Transactions"}</div>
+                        <div className={surface.eventPanel}>
+                          <div className={surface.eventPanelTitle}>{isZh ? "最近成交" : "Recent Transactions"}</div>
                           {latestTransactionPreview.length === 0 ? (
-                            <div style={eventEmptyStyle}>{isZh ? "这次运行还没有成交记录。" : "This run does not have any transactions yet."}</div>
+                            <div className={surface.eventEmpty}>{isZh ? "这次运行还没有成交记录。" : "This run does not have any transactions yet."}</div>
                           ) : (
                             latestTransactionPreview.map((txn) => (
-                              <div key={txn.id} style={eventRowStyle}>
-                                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                              <div key={txn.id} className={surface.eventRow}>
+                                <div className={surface.surface27}>
                                   <Badge tone={txn.side === "BUY" ? "success" : "warning"}>
                                     {txn.side}
                                   </Badge>
-                                  <strong style={{ color: "#f8fafc" }}>{txn.symbol}</strong>
+                                  <strong className={surface.surface33}>{txn.symbol}</strong>
                                 </div>
-                                <div style={eventMetaStyle}>
+                                <div className={surface.eventMeta}>
                                   {formatDateTime(txn.ts, locale)} · {txn.qty} @ {formatCurrency(txn.price, locale)}
                                 </div>
                               </div>
@@ -718,22 +735,16 @@ export default function StrategyDetailPage() {
 
           <details className={researchStyles.panel}><summary>{isZh ? '配置、身份与管理' : 'Configuration, identity & management'}</summary>
           <section
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-              gap: 16,
-              marginBottom: 18,
-            }}
+            className={surface.surface34}
           >
             <MetricCard
               label={isZh ? "策略版本" : "Strategy Version"}
               value={`v${strategy.version}`}
               hint={
                 isZh
-                  ? "你现在的策略是带版本语义的，详情页非常适合继续扩展成版本比较和复制新版本的入口"
-                  : "This strategy already carries version semantics, which makes the detail page a natural place for version comparison and cloning later."
+                  ? "每个版本保存独立规则。版本历史可选择当前版本，并追溯来源。"
+                  : "Each version preserves its own rules. Use history to select the current version and inspect its parent."
               }
-              accent="#0f766e"
             />
             <MetricCard
               label={isZh ? "股票池规模" : "Universe Size"}
@@ -743,7 +754,6 @@ export default function StrategyDetailPage() {
                   ? "当前策略显式配置的手动股票池数量。没有配置时，通常意味着你后续会在运行时决定 universe"
                   : "Number of explicitly configured symbols in the manual universe. If empty, the universe is usually resolved at runtime."
               }
-              accent="#2563eb"
             />
             <MetricCard
               label={isZh ? "最大持仓" : "Max Positions"}
@@ -753,7 +763,6 @@ export default function StrategyDetailPage() {
                   ? "这个指标和回测的持仓上限、信号选股过程直接相关，适合放在详情页顶上"
                   : "This metric is directly tied to backtest position limits and signal selection, so it belongs near the top."
               }
-              accent="#ca8a04"
             />
             <MetricCard
               label={isZh ? "最低信号强度" : "Minimum Strength"}
@@ -763,7 +772,6 @@ export default function StrategyDetailPage() {
                   ? "低于该阈值的 BUY 信号会保留审计记录，但不会进入选仓。"
                   : "BUY signals below this threshold remain auditable but are excluded from position selection."
               }
-              accent="#7c3aed"
             />
             <MetricCard
               label={isZh ? "单票仓位" : "Position Size"}
@@ -776,11 +784,10 @@ export default function StrategyDetailPage() {
                   ? "当前策略的单票 sizing 约束。后面做回测页时，也建议默认从这里自动带出"
                   : "Current single-position sizing constraint. This is also a good candidate for defaulting into backtests later."
               }
-              accent="#b45309"
             />
           </section>
 
-          <section style={{ marginBottom: 18 }}>
+          <section className={surface.surface5}>
             {sectionCard(
               isZh ? "概览" : "Overview",
               isZh
@@ -788,19 +795,13 @@ export default function StrategyDetailPage() {
                 : "Put identity, runtime constraints, and execution checks into one overview so the first screen already explains the strategy clearly.",
               <div className={responsiveGridStyles.strategyOverview}>
                 <div>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+                  <div className={surface.surface35}>
                     <Badge>{strategy.status}</Badge>
                     <Badge tone="info">{getTypeLabel(strategy.strategy_type, catalog)}</Badge>
                   </div>
 
                   <div
-                    style={{
-                      marginBottom: 16,
-                      color: "rgba(148, 163, 184, 0.88)",
-                      lineHeight: 1.7,
-                      fontFamily:
-                        "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                    }}
+                    className={surface.surface36}
                   >
                     {getStrategyDescription(strategy)}
                   </div>
@@ -829,18 +830,13 @@ export default function StrategyDetailPage() {
                 </div>
 
                 <div
-                  style={{
-                    display: "grid",
-                    gap: 12,
-                    fontFamily:
-                      "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                  }}
+                  className={surface.surface37}
                 >
-                  <div style={{ display: "grid", gap: 6 }}>
-                    <div style={{ fontSize: 16, fontWeight: 700, color: "#f8fafc" }}>
+                  <div className={surface.surface17}>
+                    <div className={surface.surface24}>
                       {isZh ? "执行检查" : "Execution Checks"}
                     </div>
-                    <div style={{ color: "rgba(148, 163, 184, 0.88)", lineHeight: 1.6 }}>
+                    <div className={surface.surface38}>
                       {isZh
                         ? "执行时仍会检查参数、行情数据和交易权限。"
                         : "Execution still checks parameters, market data, and trading permissions."}
@@ -848,38 +844,23 @@ export default function StrategyDetailPage() {
                   </div>
 
                   <div
-                    style={{
-                      padding: 14,
-                      borderRadius: 18,
-                      background:
-                        getStrategyFieldText(strategy, "execution", "timeframe") === "1d"
-                          ? "rgba(30, 64, 175, 0.24)"
-                          : "rgba(120, 53, 15, 0.24)",
-                      border:
-                        getStrategyFieldText(strategy, "execution", "timeframe") === "1d"
-                          ? "1px solid rgba(96, 165, 250, 0.22)"
-                          : "1px solid rgba(251, 191, 36, 0.18)",
-                      color:
-                        getStrategyFieldText(strategy, "execution", "timeframe") === "1d"
-                          ? "#bfdbfe"
-                          : "#fdba74",
-                    }}
+                    className={surface.inline2} style={{ background: getStrategyFieldText(strategy, "execution", "timeframe") === "1d"
+                          ? "var(--selected)"
+                          : "var(--danger-bg)", border: getStrategyFieldText(strategy, "execution", "timeframe") === "1d"
+                          ? "1px solid var(--line)"
+                          : "1px solid var(--line)", color: getStrategyFieldText(strategy, "execution", "timeframe") === "1d"
+                          ? "var(--muted)"
+                          : "var(--danger)" }}
                   >
                     {isZh ? "时间框架检查" : "Timeframe Check"}:{" "}
                     {getStrategyFieldText(strategy, "execution", "timeframe") || (isZh ? "未设置" : "Not set")}
                   </div>
                   <div
-                    style={{
-                      padding: 14,
-                      borderRadius: 18,
-                      background: universeSymbols.length > 0
-                        ? "rgba(15, 23, 42, 0.76)"
-                        : "rgba(120, 53, 15, 0.24)",
-                      border: universeSymbols.length > 0
-                        ? "1px solid rgba(71, 85, 105, 0.3)"
-                        : "1px solid rgba(251, 191, 36, 0.18)",
-                      color: universeSymbols.length > 0 ? "#cbd5e1" : "#fdba74",
-                    }}
+                    className={surface.inline3} style={{ background: universeSymbols.length > 0
+                        ? "var(--panel)"
+                        : "var(--danger-bg)", border: universeSymbols.length > 0
+                        ? "1px solid var(--line)"
+                        : "1px solid var(--line)", color: universeSymbols.length > 0 ? "var(--ink)" : "var(--danger)" }}
                   >
                     {isZh ? "股票池检查" : "Universe Check"}:{" "}
                     {universeSymbols.length > 0
@@ -895,25 +876,18 @@ export default function StrategyDetailPage() {
             )}
           </section>
 
-          <section id="rename" style={{ marginBottom: 18 }}>
+          <section id={domId("rename")} className={surface.surface5}>
             {sectionCard(
               isZh ? "改名" : "Rename",
               isZh
-                ? "第一版改名会直接修改这条策略记录的 name，但只允许改成一个全新的名字，不允许并入另一个已存在名字的版本族"
-                : "This first rename flow edits the strategy name directly. It must be a brand-new name and cannot merge into another existing version family.",
+                ? "改名更新整个策略族的展示名称，不改变版本 ID 或参数，也不会并入其他策略族。"
+                : "Renaming updates the display name of every version in this family, without changing version IDs or rules.",
               <form
                 onSubmit={handleRename}
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "minmax(0, 1fr) auto",
-                  gap: 12,
-                  alignItems: "end",
-                  fontFamily:
-                    "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                }}
+                className={surface.surface39}
               >
-                <label style={{ display: "grid", gap: 8 }}>
-                  <span style={{ color: "#f8fafc", fontWeight: 700 }}>
+                <label className={surface.surface40}>
+                  <span className={surface.surface41}>
                     {isZh ? "新的策略名" : "New Strategy Name"}
                   </span>
                   <input
@@ -923,121 +897,70 @@ export default function StrategyDetailPage() {
                       setRenameSuccess(null);
                     }}
                     placeholder={isZh ? "输入新的策略名称" : "Enter a new strategy name"}
-                    style={{
-                      padding: 12,
-                      borderRadius: 14,
-                      border: "1px solid rgba(71, 85, 105, 0.28)",
-                      background: "rgba(8, 15, 24, 0.82)",
-                      fontSize: 14,
-                      color: "#e2e8f0",
-                    }}
+                    className={surface.surface42}
                   />
                 </label>
-                <button
+                <Button variant="secondary"
                   type="submit"
                   disabled={renameSaving}
-                  style={{
-                    padding: "12px 16px",
-                    borderRadius: 14,
-                    border: "none",
-                    background: "#0f766e",
-                    color: "#fff",
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    minWidth: 120,
-                  }}
+                  className={surface.surface43}
                 >
                   {renameSaving ? (isZh ? "保存中..." : "Saving...") : isZh ? "保存新名称" : "Save New Name"}
-                </button>
+                </Button>
                 {renameSuccess ? (
                   <div
-                    style={{
-                      gridColumn: "1 / -1",
-                      color: "#15803d",
-                      fontSize: 14,
-                      fontWeight: 600,
-                    }}
+                    className={surface.surface44}
                   >
                     {renameSuccess}
                   </div>
                 ) : null}
                 {renameError ? (
                   <div
-                    style={{
-                      gridColumn: "1 / -1",
-                      color: "#fda4af",
-                      fontSize: 14,
-                    }}
+                    className={surface.surface45}
                   >
                     {renameError}
                   </div>
                 ) : null}
                 <div
-                  style={{
-                    gridColumn: "1 / -1",
-                    color: "rgba(148, 163, 184, 0.88)",
-                    lineHeight: 1.6,
-                    fontSize: 14,
-                  }}
+                  className={surface.surface46}
                 >
                   {isZh
-                    ? "当前规则下，改名不会改变 `strategy_id`、`strategy_key`、`version`、已有回测和 allocation 关联，只会更新展示名称。"
-                    : "Under the current rules, renaming does not change `strategy_id`, `strategy_key`, `version`, or any existing backtest and allocation links. It only updates the display name."}
+                    ? "改名会更新同一策略全部版本的展示名称，不改变版本 ID、规则、回测和 allocation 引用。"
+                    : "Renaming updates every version’s display name without changing version IDs, rules, backtests or allocation references."}
                 </div>
               </form>
             )}
           </section>
 
-          <section id="danger-zone" style={{ marginBottom: 18 }}>
+          <section id={domId("danger-zone")} className={surface.surface5}>
             {sectionCard(
               isZh ? "删除策略" : "Delete Strategy",
               isZh
-                ? "这是危险操作。删除策略后，与这条策略直接关联的回测、回测快照、signals、transactions、allocations 和其它运行记录都会一起删除。"
-                : "This is a destructive action. Deleting the strategy also removes its related backtests, backtest snapshots, signals, transactions, allocations, and other runs tied to it.",
+                ? "只能删除没有历史或其他引用的版本。有回测、研究、信号、交易或 allocation 引用时，请归档以保留证据。"
+                : "Only unreferenced versions can be deleted. Archive versions with backtests, research, signals, transactions or allocations to preserve evidence.",
               <div
-                style={{
-                  display: "grid",
-                  gap: 14,
-                  fontFamily:
-                    "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-                }}
+                className={surface.surface13}
               >
                 <div
-                  style={{
-                    padding: 14,
-                    borderRadius: 18,
-                    background: "rgba(127, 29, 29, 0.22)",
-                    border: "1px solid rgba(248, 113, 113, 0.22)",
-                    color: "#fecaca",
-                    lineHeight: 1.7,
-                  }}
+                  className={surface.errorBlock}
                 >
                   {isZh
-                    ? "如果你只是想停用它，更安全的做法通常是把状态改成 archived。只有在确定这条策略及其历史运行记录都不再需要时，才建议直接删除。"
-                    : "If you only want to retire it, changing the status to archived is usually safer. Delete it only when you are sure the strategy and its historical runs are no longer needed."}
+                    ? "归档可保留完整规则与历史。当前版本存在其他兄弟版本时，删除前需先设定另一个当前版本。"
+                    : "Archiving preserves rules and history. Select another current version before deleting a current version that has siblings."}
                 </div>
-                <div style={{ display: "flex", justifyContent: "flex-start" }}>
-                  <button
+                <div className={surface.surface47}>
+                  <Button variant="danger"
                     type="button"
                     onClick={() => void handleDelete()}
                     disabled={deleteSaving}
-                    style={{
-                      padding: "12px 16px",
-                      borderRadius: 14,
-                      border: "1px solid rgba(248, 113, 113, 0.35)",
-                      background: deleteSaving ? "rgba(127, 29, 29, 0.42)" : "rgba(153, 27, 27, 0.82)",
-                      color: "#fff1f2",
-                      fontWeight: 700,
-                      cursor: deleteSaving ? "not-allowed" : "pointer",
-                      minWidth: 156,
-                    }}
+                    className={surface.inline4} style={{ background: deleteSaving ? "var(--danger-bg)" : "var(--danger-bg)", cursor: deleteSaving ? "not-allowed" : "pointer" }}
                   >
                     {deleteSaving
                       ? (isZh ? "删除中..." : "Deleting...")
                       : isZh
                         ? "删除这条策略"
                         : "Delete This Strategy"}
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -1050,31 +973,22 @@ export default function StrategyDetailPage() {
               isZh
                 ? "这里展示后端返回的标准化策略参数，也就是你真正持久化并拿去驱动执行逻辑的配置"
                 : "This shows the normalized strategy params returned by the backend, which are the actual persisted settings driving execution logic.",
-              <div style={{ display: "grid", gap: 14 }}>
-                <div style={collapsedSummaryStyle}>
-                  <div style={collapsedSummaryTextStyle}>
+              <div className={surface.surface48}>
+                <div className={surface.collapsedSummary}>
+                  <div className={surface.collapsedSummaryText}>
                     {jsonSummary(strategy.params, locale)}
                   </div>
-                  <button
+                  <Button variant="secondary"
                     type="button"
                     onClick={() => setShowParamsJson((current) => !current)}
-                    style={collapseButtonStyle}
+                    className={surface.collapseButton}
                   >
                     {showParamsJson ? (isZh ? "收起详情" : "Hide Details") : isZh ? "展开详情" : "Show Details"}
-                  </button>
+                  </Button>
                 </div>
                 {showParamsJson ? (
                   <pre
-                    style={{
-                      margin: 0,
-                      padding: 18,
-                      borderRadius: 18,
-                      background: "#0f172a",
-                      color: "#e2e8f0",
-                      overflowX: "auto",
-                      fontSize: 13,
-                      lineHeight: 1.65,
-                    }}
+                    className={surface.surface49}
                   >
                     {JSON.stringify(strategy.params, null, 2)}
                   </pre>
@@ -1087,31 +1001,22 @@ export default function StrategyDetailPage() {
               isZh
                 ? "这里展示 `/runtime` 返回的运行时 payload。以后接引擎、回测和调仓时，前端就可以明确看到后端实际消费的那份结构"
                 : "This shows the payload returned by `/runtime`, so the frontend can see the exact structure consumed by the backend.",
-              <div style={{ display: "grid", gap: 14 }}>
-                <div style={collapsedSummaryStyle}>
-                  <div style={collapsedSummaryTextStyle}>
+              <div className={surface.surface48}>
+                <div className={surface.collapsedSummary}>
+                  <div className={surface.collapsedSummaryText}>
                     {jsonSummary(runtime, locale)}
                   </div>
-                  <button
+                  <Button variant="secondary"
                     type="button"
                     onClick={() => setShowRuntimeJson((current) => !current)}
-                    style={collapseButtonStyle}
+                    className={surface.collapseButton}
                   >
                     {showRuntimeJson ? (isZh ? "收起详情" : "Hide Details") : isZh ? "展开详情" : "Show Details"}
-                  </button>
+                  </Button>
                 </div>
                 {showRuntimeJson ? (
                   <pre
-                    style={{
-                      margin: 0,
-                      padding: 18,
-                      borderRadius: 18,
-                      background: "#102a43",
-                      color: "#f8fafc",
-                      overflowX: "auto",
-                      fontSize: 13,
-                      lineHeight: 1.65,
-                    }}
+                    className={surface.surface49}
                   >
                     {JSON.stringify(runtime, null, 2)}
                   </pre>
@@ -1125,106 +1030,3 @@ export default function StrategyDetailPage() {
     </AppShell>
   );
 }
-
-const miniCardStyle: CSSProperties = {
-  padding: 12,
-  borderRadius: 16,
-  background: "rgba(15, 23, 42, 0.7)",
-  border: "1px solid rgba(71, 85, 105, 0.28)",
-  color: "#e2e8f0",
-};
-
-const miniLabelStyle: CSSProperties = {
-  color: "rgba(148, 163, 184, 0.88)",
-  fontSize: 12,
-  fontWeight: 700,
-  marginBottom: 6,
-};
-
-const miniValueStyle: CSSProperties = {
-  color: "#f8fafc",
-  fontSize: 20,
-  fontWeight: 600,
-  lineHeight: 1.2,
-};
-
-const emptyRunBlockStyle: CSSProperties = {
-  padding: 14,
-  borderRadius: 18,
-  background: "rgba(15, 23, 42, 0.76)",
-  color: "rgba(148, 163, 184, 0.88)",
-  lineHeight: 1.7,
-};
-
-const errorBlockStyle: CSSProperties = {
-  padding: 14,
-  borderRadius: 18,
-  background: "rgba(127, 29, 29, 0.28)",
-  border: "1px solid rgba(248, 113, 113, 0.18)",
-  color: "#fecaca",
-  lineHeight: 1.7,
-};
-
-const eventPanelStyle: CSSProperties = {
-  padding: 14,
-  borderRadius: 18,
-  background: "rgba(15, 23, 42, 0.74)",
-  border: "1px solid rgba(71, 85, 105, 0.28)",
-  color: "#e2e8f0",
-  display: "grid",
-  gap: 10,
-};
-
-const eventPanelTitleStyle: CSSProperties = {
-  color: "#f8fafc",
-  fontSize: 15,
-  fontWeight: 800,
-};
-
-const eventEmptyStyle: CSSProperties = {
-  color: "rgba(148, 163, 184, 0.88)",
-  lineHeight: 1.7,
-};
-
-const eventRowStyle: CSSProperties = {
-  display: "grid",
-  gap: 6,
-  paddingTop: 10,
-  borderTop: "1px solid rgba(71, 85, 105, 0.28)",
-};
-
-const eventMetaStyle: CSSProperties = {
-  color: "rgba(148, 163, 184, 0.88)",
-  fontSize: 13,
-  lineHeight: 1.6,
-};
-
-const collapsedSummaryStyle: CSSProperties = {
-  padding: 16,
-  borderRadius: 18,
-  border: "1px solid rgba(71, 85, 105, 0.28)",
-  background: "rgba(15, 23, 42, 0.74)",
-  color: "#e2e8f0",
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "center",
-  gap: 12,
-  flexWrap: "wrap",
-};
-
-const collapsedSummaryTextStyle: CSSProperties = {
-  color: "rgba(148, 163, 184, 0.88)",
-  lineHeight: 1.7,
-  flex: "1 1 280px",
-};
-
-const collapseButtonStyle: CSSProperties = {
-  border: "1px solid rgba(15, 118, 110, 0.18)",
-  background: "rgba(15,118,110,0.1)",
-  color: "#0f766e",
-  borderRadius: 999,
-  padding: "9px 14px",
-  fontWeight: 700,
-  cursor: "pointer",
-  fontFamily: "\"Avenir Next\", \"Segoe UI\", \"Helvetica Neue\", sans-serif",
-};

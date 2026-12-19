@@ -1,0 +1,15 @@
+.surface1 { display: inline-flex; gap: 8px; align-items: center; }
+.surface2 { color: var(--accent); }
+.tableDeleteButton { padding: 4px 8px; font-weight: 700; cursor: pointer; }
+.linkButton { padding: 8px 16px; border-radius: var(--radius-control); background: var(--selected); color: white; text-decoration: none; font-weight: 800; }
+.surface3 { color: var(--danger); }
+.surface4 { padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); margin-top: 16px; }
+.surface5 { margin-top: 0; }
+.summaryGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.surface6 { margin-top: 16px; }
+.surface7 { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+.surface8 { margin-bottom: 0; }
+.surface9 { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+.surface10 { color: var(--muted); }
+.metricCard { display: flex; flex-direction: column; padding: 12px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); }
+.surface11 { margin-top: 8px; font-size: var(--font-section); }

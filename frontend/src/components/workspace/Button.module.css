@@ -1,0 +1,14 @@
+.button.button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: var(--workspace-control-height); padding: 4px 12px; border: 1px solid var(--control-line); border-radius: var(--radius-control); background: var(--panel); color: var(--ink); font: var(--font-body)/1.5 var(--font-ui); font-weight: 600; text-decoration: none; cursor: pointer; transition: background-color var(--motion-fast), border-color var(--motion-fast); }
+.button:hover:not(:disabled):not([aria-disabled=true]) { background: var(--raised); border-color: var(--muted); }
+.button.primary { background: var(--accent); border-color: var(--accent); color: var(--canvas); }
+.button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.button.secondary { background: var(--panel); }
+.button.ghost { border-color: transparent; background: transparent; color: var(--accent); }
+.button.danger { background: var(--danger-bg); color: var(--danger); border-color: var(--danger); }
+.button.form { min-height: var(--form-control-height); font-size: var(--font-reading); }
+.button:disabled, .button[aria-disabled=true] { opacity: .5; cursor: not-allowed; }
+.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+@media(max-width:767px) { .button.button { min-height:44px; min-width:44px; } }
+
+.button.secondary[aria-pressed=true] { background:var(--selected); border-color:var(--accent); color:var(--ink); }

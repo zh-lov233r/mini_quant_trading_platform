@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.services.strategy_registry import normalize_strategy_params  # noqa: E402
+from src.services.strategy_registry import normalize_strategy_params, build_strategy_catalog  # noqa: E402
 from src.models.tables import (  # noqa: E402
     Base,
     Instrument,
@@ -822,7 +822,7 @@ class SupportResistanceStrategyTests(unittest.TestCase):
         self.assertEqual(zone.center, 100.1234567892)
         self.assertEqual(zone.atr, 1.2345678902)
         detector = normalized_detector_params({"signal": self.signal})
-        self.assertEqual(detector["implementation_revision"], 14)
+        self.assertEqual(detector["implementation_revision"], 15)
         self.assertEqual(detector["regime_logic_revision"], 4)
 
     def test_rebuild_rejects_geometry_rounded_to_zero_before_recording_a_zone(self) -> None:
@@ -1403,7 +1403,7 @@ class SupportResistancePersistenceTests(unittest.TestCase):
         self.assertEqual(row["center_price"], 100)
         self.assertEqual(row["end_center_price"], 100)
 
-    def test_unrepresentable_zone_geometry_fails_before_database_insert(self) -> None:
+    def test_large_finite_zone_geometry_is_preserved_before_database_insert(self) -> None:
         materialization = SupportResistanceMaterialization(
             id=uuid.uuid4(),
             coverage_start=date(2025, 1, 1),
@@ -1432,8 +1432,10 @@ class SupportResistancePersistenceTests(unittest.TestCase):
             }
         )
 
-        with self.assertRaisesRegex(ValueError, "NUMERIC\\(24,10\\) domain"):
-            list(_zone_version_rows(materialization, state, {"TEST": 1}))
+        rows = list(_zone_version_rows(materialization, state, {"TEST": 1}))
+        self.assertEqual(rows[0]["center_price"], zone.center)
+        self.assertEqual(rows[0]["lower_price"], zone.lower)
+        self.assertEqual(rows[0]["upper_price"], zone.upper)
 
     def test_duplicate_zone_effective_date_fails_before_database_insert(self) -> None:
         materialization = SupportResistanceMaterialization(
@@ -1871,6 +1873,33 @@ class SupportResistancePersistenceTests(unittest.TestCase):
                 ),
                 0,
             )
+    @patch('src.services.support_resistance_persistence_service._instrument_ids', return_value={'TEST': 1})
+    def test_frozen_materialization_reuses_only_same_input_and_actual_window(self, _ids) -> None:
+        with self.Session() as db:
+            def save(fingerprint, year=2025, runtime=None):
+                materialization = persist_support_resistance_run(db, run=self._new_run(db),
+                    runtime=runtime or self.runtime, state=SupportResistanceState(), symbols=['TEST'],
+                    coverage_start=date(year, 1, 1), coverage_end=date(year, 3, 1),
+                    research_input_fingerprint=fingerprint)
+                db.commit()
+                return materialization
+            base = save('snapshot-a')
+            stressed = copy.deepcopy(self.runtime)
+            stressed['params']['execution']['slippage_bps'] = 25
+            stress = save('snapshot-a', runtime=stressed)
+            changed_data = save('snapshot-b')
+            next_year = save('snapshot-a', 2026)
+            ordinary = save(None)
+            self.assertEqual(base.id, stress.id)
+            self.assertEqual(len({base.cache_key, changed_data.cache_key, next_year.cache_key, ordinary.cache_key}), 4)
+            self.assertEqual(base.detector_params['research_input_fingerprint'], 'snapshot-a')
+            self.assertNotIn('research_input_fingerprint', ordinary.detector_params)
+            for fingerprint, expected in [('snapshot-a', base), ('snapshot-b', changed_data), (None, ordinary)]:
+                found = find_reusable_materialization(db, runtime=self.runtime, symbols=['TEST'],
+                    coverage_start=date(2025, 1, 1), coverage_end=date(2025, 3, 1),
+                    research_input_fingerprint=fingerprint)
+                self.assertEqual(found.id, expected.id)
+
     @patch(
         "src.services.support_resistance_persistence_service._instrument_ids",
         return_value={"TEST": 1},
@@ -1995,7 +2024,7 @@ class SupportResistancePersistenceTests(unittest.TestCase):
             def list_positions(self):
                 return []
 
-            def list_orders(self, *, status: str):
+            def list_orders(self, **kwargs):
                 return []
 
             def submit_order(self, **kwargs):
@@ -2010,6 +2039,7 @@ class SupportResistancePersistenceTests(unittest.TestCase):
             strategy = Strategy(
                 id=uuid.uuid4(),
                 strategy_key="paper-support-resistance",
+                algorithm_revision=next(x["algorithm_revision"] for x in build_strategy_catalog() if x["strategy_type"] == "support_resistance"),
                 name="Paper SR",
                 strategy_type="support_resistance",
                 params=params,
@@ -2023,7 +2053,9 @@ class SupportResistancePersistenceTests(unittest.TestCase):
                 name="default",
                 status="active",
             )
-            db.add_all([strategy, account, portfolio])
+            from src.models.tables import StrategyAllocation
+            allocation = StrategyAllocation(strategy_id=strategy.id, portfolio_name='default', allocation_pct=1, status='active')
+            db.add_all([strategy, account, portfolio, allocation])
             db.commit()
             broker = BrokerStub()
             snapshot = {
@@ -2033,6 +2065,7 @@ class SupportResistancePersistenceTests(unittest.TestCase):
             snapshot["recent_bars"] = [snapshot]
 
             with (
+                patch('src.services.paper_portfolio_activation_service.latest_ready_paper_trading_trade_date', return_value=date(2025,1,2)),
                 patch(
                     "src.services.paper_trading_service.build_broker_account_isolation_report",
                     return_value={

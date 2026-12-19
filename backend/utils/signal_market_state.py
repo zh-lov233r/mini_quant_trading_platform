@@ -20,8 +20,10 @@ def coverage_is_ready(*, expected: int, present: int, bars: int, features: int,
             and bars > 0 and bars == features == adjusted == valid and stale == 0)
 
 
-def publish_ready(url, market, start, end):
+def publish_ready(url, market, start, end, *, validation_scope='full'):
     """Revalidate previously published days as well as the ingestion window/latest day."""
+    if validation_scope != 'full':
+        raise ValueError('Signal readiness requires full market-data validation; forward-only research scope cannot publish it')
     currency = {"CN": "CNY", "US": "USD"}[market]
     with psycopg.connect(dsn(url)) as conn:
         days = conn.execute("""SELECT session_date FROM signal_data_ready WHERE market=%s
@@ -88,7 +90,41 @@ def sync_cn_calendar(url,client,start,end):
     save_calendar(url,"CN",days,"tushare:trade_cal")
 
 
-def sync_us_calendar(url):
+def historical_us_calendar(start, end, client=None):
+    """Read an explicitly bounded official calendar, including historical closures."""
+    if not date(1970, 1, 1) <= start <= end <= date(2029, 12, 31):
+        raise ValueError('Calendar range must be within the provider 1970–2029 contract')
+    if client is None:
+        from src.services.alpaca_services import get_alpaca_client
+        client = get_alpaca_client()
+    raw = client.get_calendar(start, end)
+    if not isinstance(raw, list) or not raw and (end-start).days >= 7:
+        raise ValueError('Historical calendar has no valid coverage')
+    zone = ZoneInfo('America/New_York')
+    opened = {}
+    for row in raw:
+        day = date.fromisoformat(row['date'])
+        opening = datetime.combine(day, time.fromisoformat(row['open']), zone)
+        closing = datetime.combine(day, time.fromisoformat(row['close']), zone)
+        if day in opened or not start <= day <= end or closing <= opening:
+            raise ValueError('Historical calendar contains duplicate, out-of-range or invalid sessions')
+        opened[day] = (opening, closing)
+    days = []
+    day = start
+    while day <= end:
+        opening, closing = opened.get(day, (None, None))
+        days.append((day, day in opened, opening, closing))
+        day += timedelta(days=1)
+    return days
+
+
+def sync_us_calendar(url, *, start=None, end=None):
+    if start is not None or end is not None:
+        if start is None or end is None:
+            raise ValueError('Historical calendar requires both start and end dates')
+        days = historical_us_calendar(start, end)
+        save_calendar(url, 'US', days, 'alpaca:calendar')
+        return
     # Upcoming holidays is forward-looking: never infer missing historical days.
     key=os.getenv("MASSIVE_API_KEY") or os.getenv("POLYGON_API_KEY")
     if not key:raise ValueError("Massive API key is required for calendar synchronization")

@@ -7,7 +7,7 @@
 ## Frozen zones and phases
 
 - Confirm Pivots after 3 right-hand bars (3 left-hand bars by default). Extreme ties within 0.05 candidate ATR choose the earliest bar.
-- Fit at least 2 confirmed Pivots over at least 10 sessions using weighted Theil–Sen. Candidate history is bounded by the 120-session detection window and the current phase's extremum dates. ATR and OHLC history are not reset.
+- By default, two confirmed pivots of the same kind on different sessions can form a candidate line. With two points, the slope is their price difference divided by the difference in session indices. The minimum pivot count can be raised. There is no additional spacing requirement. For example, lows on sessions 4 and 9 with four right-hand confirmation bars can form a zone at the close of session 13. The first eligible signal close is session 14. Candidates must still pass the slope, residual and zone-conflict checks. Only pivots in the current phase and the detection window (120 sessions by default) are eligible. Multi-point fits use weighted Theil–Sen.
 - Rank candidates deterministically by member count, recency weight, residual, price distance and Pivot keys. Keep up to 3 zones per source kind (configurable 1–5); existing zones consume slots and cannot be replaced.
 - Width is the larger of 0.5 current ATR and the largest member residual. After confirmation, membership, anchor, slope, width and role never change. Only projection along that slope continues. Rising prices do not turn resistance into support.
 - All zones, including opposite roles, must remain disjoint. Reject a candidate whose band touches or crosses an existing band anywhere in their shared fitting/effective history. Do not move or narrow existing zones.
@@ -15,7 +15,7 @@
 - Equality is not a close break. A wick crossing the boundary then closing back is a touch, not a phase break. Touch episodes increment only when a bar enters an intersecting state.
 - Break day T starts the new phase; every old zone ends on the preceding actual session. No old-zone BUY is allowed on T. New fits use only confirmed Pivots whose extremum dates are T or later. Insufficient evidence means waiting, not borrowing old members.
 
-Phase identity is independent of the uptrend/downtrend/range/transition classifier. Missing structural evidence is transition. Classifier evidence uses only current-phase confirmed Pivots; frozen members remain available for audit after leaving the candidate lookback window.
+The classifier measures boundary direction over a fixed ten-session projection. Zones formed from pivots less than ten sessions apart also participate. Phase identity is independent of the uptrend/downtrend/range/transition classifier. Missing structural evidence is transition. Classifier evidence uses only current-phase confirmed Pivots; frozen members remain available for audit after leaving the candidate lookback window.
 
 ## Signals, repeat trading and execution
 
@@ -45,9 +45,11 @@ Trade-linked zones are selected by persisted entry/exit evidence; “Show all zo
 
 ## Persistence and cache
 
-Detector revision **14**, regime revision **4**, algorithm family `pivot-slope-regime-v3`. Old revisions cannot serve new calculations.
+Strategy revision **12**, detector revision **15**, regime revision **4**, algorithm family `pivot-slope-regime-v3`. Prior strategy versions and runs retain their original identities. To run the two-pivot rule, create a new draft from the current SR template with the desired parameters. The new configuration removes `signal.min_line_span_sessions`. New runs use the new detector cache key.
 
 Audit schema v2 adds `support_resistance_materialization_events`. Immutable lifecycle events (`touch`, `invalidation`, `phase_ended`, `regime_transition`, `entry_channel_started`, and `entry_channel_ended`) are stored once with zone/regime rows; candidates, selections, rejections, execution decisions, and score outcomes remain run-scoped. Zone keys include phase identity. Store one active geometry and a terminal record; never rewrite fitting evidence. Old materializations remain linked to historical runs but are excluded from v2 cache lookup. Cache replay must merge shared and run events into the same stable API ordering as a cold calculation.
+
+Audit schema v3 stores price geometry as unconstrained PostgreSQL `NUMERIC`, retaining native ten-decimal quantization and finite, positive, ordered bounds. It supports verified extreme adjusted prices without clipping or excluding instruments; duplicate corporate actions must be resolved independently. Score and residual ranges remain unchanged. Apply [support_resistance_numeric_domain.sql](../backend/utils/support_resistance_numeric_domain.sql) to an existing database only after backup and quiescing writers; this alters column types without deleting records. Existing v2 materializations remain historical evidence and are excluded from new cache lookup.
 
 `GET /api/backtests/{run_id}/support-resistance` returns clipped `geometry` and nullable `formation_geometry`, immutable members/phase metadata and recorded events. Source bars are queried on actual instrument sessions.
 

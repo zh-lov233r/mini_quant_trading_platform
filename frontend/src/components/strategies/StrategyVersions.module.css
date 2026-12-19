@@ -1,0 +1,7 @@
+.stack { display: grid; gap: 16px; min-width: 0; }
+.stack h3 { margin: 0 0 8px; }
+.links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
+.references { display: grid; gap: 8px; padding-left: 20px; overflow-wrap: anywhere; }
+.versionList { display: grid; gap: 12px; padding: 0; list-style: none; }
+.versionList li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.anchor { scroll-margin-top: 16px; }

@@ -6,6 +6,7 @@ import unittest
 from uuid import uuid4
 
 from sqlalchemy import create_engine, func, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
 from src.models.tables import (
@@ -19,12 +20,14 @@ from src.models.tables import (
 )
 from src.services.native_result_repository import (
     NativeResultValidationError,
+    _prepared_rows,
     persist_native_result,
 )
 from src.services.backtest_engine import (
     _native_research_metrics,
     _native_universe_membership,
 )
+from src.services.backtest_benchmark_service import benchmark_metrics
 
 
 def _timestamp_us() -> int:
@@ -176,6 +179,22 @@ class NativeResultRepositoryTests(unittest.TestCase):
         self.assertEqual(self._counts(), (1, 1, 2))
         self.assertEqual(self.db.scalars(select(Signal)).one().reason, "retry")
 
+    def test_continuous_fractional_quantity_is_not_quantized_or_dropped(self) -> None:
+        quantity = 2.835704595607984e-15
+        result = _result()
+        result.trades["quantity"] = [quantity]
+        _, rows, _ = _prepared_rows(self.db, run_id=self.run.id,
+            strategy_id=self.strategy.id, result=result, persist_level="full")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][7], quantity)
+        self.assertEqual(str(Transaction.qty.type.compile(dialect=postgresql.dialect())), "NUMERIC")
+        for invalid in (0., -quantity, float("nan"), float("inf"), 1e12):
+            with self.subTest(quantity=invalid):
+                result.trades["quantity"] = [invalid]
+                with self.assertRaises(NativeResultValidationError):
+                    _prepared_rows(self.db, run_id=self.run.id,
+                        strategy_id=self.strategy.id, result=result, persist_level="full")
+
     def test_persist_levels_keep_only_requested_details(self) -> None:
         stats = persist_native_result(
             self.db,
@@ -291,6 +310,27 @@ class NativeResultRepositoryTests(unittest.TestCase):
         self.assertEqual(annual["sessions"], 2)
         self.assertEqual(annual["eligible_average"], 0.5)
         self.assertEqual(annual["exclusions"], {"after_delisting": 1})
+
+    def test_benchmark_values_are_persisted_identically_at_summary_and_full_levels(self):
+        result = _result()
+        dates = [datetime.fromtimestamp(value / 1_000_000, UTC).date().isoformat()
+            for value in result.equity["timestamp_us"]]
+        benchmark = {"symbol": "SPY", "instrument_id": 29899, "price_basis": "forward_adjusted_close",
+            "closes": [[day, 100. + index * 10.] for index, day in enumerate(dates)]}
+        result.summary = {"total_return": .01}
+        metrics, snapshots = benchmark_metrics(benchmark, result, 1000.)
+        saved = []
+        for level in ("summary", "full"):
+            persist_native_result(self.db, run_id=self.run.id, strategy_id=self.strategy.id,
+                result=result, persist_level=level, snapshot_metrics=snapshots)
+            self.db.flush()
+            self.db.expire_all()
+            saved.append([row.metrics for row in self.db.scalars(select(PortfolioSnapshot)
+                .where(PortfolioSnapshot.run_id == self.run.id).order_by(PortfolioSnapshot.ts))])
+        for left, right in zip(*saved, strict=True):
+            self.assertEqual({key: value for key, value in left.items() if key.startswith("benchmark_")},
+                {key: value for key, value in right.items() if key.startswith("benchmark_")})
+        self.assertAlmostEqual(saved[-1][-1]["benchmark_return"], metrics["benchmark_total_return"])
 
 
 if __name__ == "__main__":

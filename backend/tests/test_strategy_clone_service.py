@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.api.strategies import StrategyCloneCreate, StrategyConfigUpdate, clone_strategy, update_strategy_config  # noqa: E402
+from src.api.strategies import StrategyCloneCreate, StrategyVersionCreate, clone_strategy, create_version  # noqa: E402
 from src.models.tables import Base, Strategy  # noqa: E402
 from src.services.strategy_registry import MEAN_REVERSION_DEFAULTS  # noqa: E402
 from src.services.strategy_service import (  # noqa: E402
@@ -38,6 +38,7 @@ class StrategyCloneServiceTests(unittest.TestCase):
             params=copy.deepcopy(MEAN_REVERSION_DEFAULTS),
             status="active",
             version=7,
+            algorithm_revision=1,
         )
         self.db.add(self.source)
         self.db.commit()
@@ -124,20 +125,22 @@ class StrategyCloneServiceTests(unittest.TestCase):
                 idempotency_key="reused-key",
             )
 
-    def test_config_update_uses_validation_and_preserves_lifecycle(self) -> None:
-        result = update_strategy_config(self.source.id, StrategyConfigUpdate(
+    def test_version_creation_preserves_original_lifecycle_and_parameters(self) -> None:
+        result = create_version(self.source.id, StrategyVersionCreate(
             params={"signal": {"lookback_window": 10}}, description="Updated",
-        ), db=self.db)
-        self.assertEqual(result.status, "active")
-        self.assertEqual(result.version, 7)
+        ), db=self.db, idempotency_key="new-version")
+        self.assertEqual(result.status, "draft")
+        self.assertEqual(result.version, 8)
+        self.assertFalse(result.is_current)
+        self.assertEqual(result.parent_strategy_id, self.source.id)
         self.assertEqual(result.params["signal"]["lookback_window"], 10)
-        self.assertEqual(result.description, "Updated")
+        self.assertEqual(self.source.params["signal"]["lookback_window"], 20)
+        self.assertEqual(self.source.status, "active")
         with self.assertRaises(HTTPException) as invalid:
-            update_strategy_config(self.source.id, StrategyConfigUpdate(
+            create_version(self.source.id, StrategyVersionCreate(
                 params={"risk": {"max_positions": 0}},
-            ), db=self.db)
+            ), db=self.db, idempotency_key="invalid-version")
         self.assertEqual(invalid.exception.status_code, 422)
-        self.assertEqual(self.source.params, result.params)
 
     def test_custom_create_and_clone_are_rejected_without_writes(self) -> None:
         for create, extra in (

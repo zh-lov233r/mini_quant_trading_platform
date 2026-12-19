@@ -37,6 +37,7 @@ export interface BacktestProgress {
   completed_days?: number | null;
   total_days?: number | null;
   trade_date?: string | null;
+  preparing_stage?: 'input_validation' | 'input_loading' | 'warmup' | null;
   finalizing_stage?: BacktestFinalizingStage | null;
   completed_items?: number | null;
   total_items?: number | null;
@@ -117,6 +118,13 @@ export interface BacktestTaskPage {
 
 // Milliseconds; emitted after completion. A warm cache skips the first three phases.
 export interface BacktestPerformance extends Record<string, unknown> {
+  sr_geometry_cache?: {
+    status: "hit" | "built" | "bypassed";
+    wait_ms: number;
+    build_ms: number;
+    read_ms: number;
+    bytes: number;
+  };
   sql_read_ms?: number;
   row_conversion_ms?: number;
   array_write_ms?: number;
@@ -164,8 +172,28 @@ export interface BacktestResearchContext {
 }
 export interface BacktestSummaryOut extends BacktestRunOut {
   research_context: BacktestResearchContext | null;
+  event_risk: BacktestEventRiskSummary | null;
   latest_snapshot?: BacktestSnapshotPoint | null;
   transaction_count: number;
+}
+
+export interface BacktestEventRiskSummary {
+  policy: import('./event-risk').EventRiskPolicy;
+  context_sha256: string;
+  snapshot_sha256: string;
+  coverage_qualified: boolean;
+  coverage_counts: Record<string, number>;
+  covered_instruments: number;
+  blocked_entries: number | null;
+  exit_signals: number | null;
+}
+export interface BacktestEventRiskPage {
+  run_id: string;
+  event_risk: BacktestEventRiskSummary;
+  items: Omit<import('./event-risk').EventRevision, 'current_revision'>[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface BacktestPageOut<T> {
@@ -254,6 +282,7 @@ export interface BacktestComparisonCurvesOut {
 
 export interface BacktestDetailOut extends BacktestRunOut {
   research_context?: BacktestResearchContext | null;
+  event_risk?: BacktestEventRiskSummary | null;
   latest_snapshot?: BacktestSnapshotPoint | null;
   transaction_count: number;
   equity_curve: BacktestEquityPoint[];

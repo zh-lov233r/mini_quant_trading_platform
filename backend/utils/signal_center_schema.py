@@ -9,12 +9,25 @@ from sqlalchemy.dialects import postgresql
 from src.models.tables import Base
 
 
+def upgrade_statements():
+    statements = [
+        "ALTER TABLE signal_scan_plans ADD COLUMN IF NOT EXISTS universe_mode VARCHAR(8) NOT NULL DEFAULT 'basket'",
+        "ALTER TABLE signal_scan_plans ADD COLUMN IF NOT EXISTS version_policy VARCHAR(8) NOT NULL DEFAULT 'fixed'",
+        "ALTER TABLE signal_scan_plans ALTER COLUMN basket_id DROP NOT NULL",
+    ]
+    for constraint in sorted(Base.metadata.tables["signal_scan_plans"].constraints, key=lambda value: value.name or ""):
+        if constraint.name and constraint.name.startswith("ck_signal_plan_"):
+            statements.append(f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='signal_scan_plans'::regclass AND conname='{constraint.name}') THEN ALTER TABLE signal_scan_plans ADD CONSTRAINT {constraint.name} CHECK ({constraint.sqltext}); END IF; END $$")
+    return statements
+
+
 def ddl():
     statements=[]
     for table in Base.metadata.sorted_tables:
         if not table.name.startswith("signal_"):continue
         statements.append(str(CreateTable(table,if_not_exists=True).compile(dialect=postgresql.dialect())).strip()+";")
         statements.extend(str(CreateIndex(index,if_not_exists=True).compile(dialect=postgresql.dialect()))+";" for index in sorted(table.indexes,key=lambda i:i.name))
+    statements.extend(statement + ";" for statement in upgrade_statements())
     return "-- Additive Signal Center schema. Apply only after target preflight and authorization.\nBEGIN;\n"+"\n\n".join("\n".join(line.rstrip() for line in statement.splitlines()) for statement in statements)+"\nCOMMIT;\n"
 
 
@@ -32,11 +45,20 @@ def main():
         for name in names:
             counts[name]=conn.scalar(text(f'SELECT count(*) FROM "{name}"')) if name in existing else "missing"
         print(counts)
+        if "signal_scan_plans" in existing:
+            columns = {column["name"]: column for column in inspect(conn).get_columns("signal_scan_plans")}
+            changes = [f"add {name}" for name in ("universe_mode", "version_policy") if name not in columns]
+            if not columns["basket_id"]["nullable"]:
+                changes.append("allow null basket_id for market scans")
+            print({"plan_upgrade": changes, "existing_plan_rows": counts["signal_scan_plans"],
+                "preserved_settings": "existing plans keep basket/fixed selections and retention"})
         if not args.apply:print("Preflight only; no schema or data changed.");return
         conn.rollback()
         with conn.begin():
             for table in Base.metadata.sorted_tables:
                 if table.name in names:table.create(conn,checkfirst=True)
-    print("Additive schema applied; no pre-existing rows changed.")
+            for statement in upgrade_statements():
+                conn.execute(text(statement))
+    print("Additive schema applied; existing plans retain basket/fixed selections and their retention settings.")
 
 if __name__=="__main__":main()

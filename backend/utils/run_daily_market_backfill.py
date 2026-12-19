@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import json
 import os
 import subprocess
 import re
@@ -14,6 +15,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import psycopg
+from psycopg.types.json import Jsonb
 from dotenv import load_dotenv
 
 
@@ -37,11 +39,15 @@ class CoverageWindow:
 
 
 class MaintenanceWindow:
-    def __init__(self, database_url: str, *, market: str) -> None:
+    def __init__(self, database_url: str, *, market: str, validation_scope: str = 'full') -> None:
         self.database_url = database_url
         if market not in ("US", "CN"):
             raise ValueError("maintenance market must be US or CN")
         self.market = market
+        if validation_scope not in {'full', 'forward_only'}:
+            raise ValueError('validation_scope must be full or forward_only')
+        self.validation_scope = validation_scope
+        self.quality_report = {}
         self.owner_token = str(uuid4())
         self.conn: psycopg.Connection | None = None
         self.closed = False
@@ -138,19 +144,23 @@ class MaintenanceWindow:
                 last_counts = counts
             time.sleep(2)
 
-    def succeed(self) -> None:
+    def succeed(self, *, validation_scope: str = 'full', quality_report: dict | None = None) -> None:
         global MAINTENANCE_OWNER_TOKEN
-
+        if validation_scope != self.validation_scope:
+            raise ValueError('Completion scope must match the maintenance scope')
+        from src.services.market_data_maintenance_service import validate_quality_report, compact_quality_report
+        validate_quality_report(validation_scope, quality_report)
+        self.quality_report = compact_quality_report(quality_report)
         assert self.conn is not None
         with self.conn.cursor() as cur:
             cur.execute(
                 """
                 UPDATE market_data_maintenance_state
                 SET status = 'ready', owner_token = NULL, finished_at = NOW(),
-                    error_message = NULL, updated_at = NOW()
+                    error_message = NULL, updated_at = NOW(), validation_scope = %s, quality_report = %s
                 WHERE id = 1 AND owner_token = %s
                 """,
-                (self.owner_token,),
+                (validation_scope, Jsonb(json.loads(json.dumps(self.quality_report, default=str))), self.owner_token),
             )
             if cur.rowcount != 1:
                 raise RuntimeError("market-data maintenance ownership changed before completion")
@@ -163,17 +173,21 @@ class MaintenanceWindow:
 
         if self.closed or self.conn is None or self.conn.closed:
             return
+        from src.services.market_data_maintenance_service import compact_quality_report
+        report = compact_quality_report(self.quality_report) if self.quality_report else {}
         try:
             with self.conn.cursor() as cur:
                 cur.execute(
                     """
                     UPDATE market_data_maintenance_state
                     SET status = 'failed', owner_token = NULL, finished_at = NOW(),
-                        error_message = %s, updated_at = NOW()
+                        error_message = %s, updated_at = NOW(), validation_scope = %s, quality_report = %s
                     WHERE id = 1 AND owner_token = %s
                     """,
                     (
                         self.error_message[:2000],
+                        self.validation_scope,
+                        Jsonb(json.loads(json.dumps(report, default=str))),
                         self.owner_token,
                     ),
                 )
@@ -191,6 +205,8 @@ def parse_args() -> argparse.Namespace:
             "then read-only integrity checks."
         )
     )
+    parser.add_argument('--validation-scope', choices=('full', 'forward_only'), default='full',
+        help='forward_only repairs and certifies FA research inputs only; BA and signal readiness remain unverified.')
     parser.add_argument(
         "--start-date",
         default=None,
@@ -364,13 +380,18 @@ def _run_step(
     if MAINTENANCE_OWNER_TOKEN is not None:
         env["MARKET_DATA_MAINTENANCE_OWNER"] = MAINTENANCE_OWNER_TOKEN
     print(f"\n[{step_name}] {printable}", flush=True)
+    started = time.perf_counter()
+    status = "failed"
     try:
         result = subprocess.run(command, cwd=REPO_ROOT, env=env, check=True, stderr=subprocess.PIPE, text=True)
         if isinstance(result.stderr, str) and result.stderr:
             print(redact_error(result.stderr), file=sys.stderr, flush=True)
+        status = "completed"
     except subprocess.CalledProcessError as exc:
         detail = redact_error(exc.stderr or "child exited without an error message")
         raise RuntimeError(f"step={step_name} exit={exc.returncode}: {detail[-1200:]}") from None
+    finally:
+        print(f"[{step_name}] status={status} elapsed_seconds={time.perf_counter() - started:.3f}", flush=True)
 
 
 def redact_error(message: str) -> str:
@@ -381,12 +402,19 @@ def redact_error(message: str) -> str:
     return re.sub(r"(?i)(apiKey=)[^&\s'\"]+", r"\1[REDACTED]", message)
 
 
-def _run_adjusted_price_refresh(shared_args: list[str], *, database_url: str) -> None:
+def _run_adjusted_price_refresh(shared_args: list[str], *, database_url: str, validation_scope: str = 'full') -> None:
+    if validation_scope == 'full':
+        _run_step(
+            "check-corporate-action-resolutions",
+            REPO_ROOT / "backend" / "utils" / "resolve_corporate_actions.py",
+            ["--require-resolved"],
+            database_url=database_url,
+        )
     adjustment_script = REPO_ROOT / "backend" / "utils" / "backfill_adjusted_prices.py"
     _run_step(
         "refresh-adjusted-prices",
         adjustment_script,
-        shared_args,
+        [*shared_args, '--validation-scope', validation_scope],
         database_url=database_url,
     )
 
@@ -401,21 +429,33 @@ def _run_corporate_action_sync(shared_args: list[str], *, database_url: str) -> 
     )
 
 
-def _run_quality_check(database_url: str, as_of_date: date, *, strict: bool) -> None:
-    quality_script = REPO_ROOT / "backend" / "utils" / "check_market_data_quality.py"
-    quality_args = [
-        "--as-of-date",
-        as_of_date.isoformat(),
-        "--market", "US",
-    ]
-    if strict:
-        quality_args.append("--strict")
-    _run_step(
-        "check-market-data-quality",
-        quality_script,
-        quality_args,
-        database_url=database_url,
-    )
+class MarketDataQualityError(RuntimeError):
+    def __init__(self, report):
+        self.report = report
+        super().__init__(f"Market quality {report['status']} for {report['validation_scope']}; global full {report['global_full']['status']}")
+
+
+def _run_quality_check(database_url: str, as_of_date: date | None, *, strict: bool, validation_scope: str = 'full', market: str = 'US') -> dict:
+    try:
+        from .check_market_data_quality import run_checks, print_text, should_fail
+    except ImportError:
+        from check_market_data_quality import run_checks, print_text, should_fail
+    started = time.perf_counter()
+    status = 'failed'
+    try:
+        with psycopg.connect(_psycopg_dsn(database_url)) as conn:
+            conn.execute('SET TRANSACTION READ ONLY')
+            report = run_checks(conn, as_of_date=as_of_date, market=market, validation_scope=validation_scope)
+        print_text(report)
+        # Persisted singleton evidence is deliberately compact; retain the full
+        # selected/global audit in the maintenance log, including failures.
+        print(json.dumps(report, default=str, ensure_ascii=False), flush=True)
+        if should_fail(report, strict=strict):
+            raise MarketDataQualityError(report)
+        status = 'completed'
+        return report
+    finally:
+        print(f"[check-market-data-quality] status={status} elapsed_seconds={time.perf_counter() - started:.3f}", flush=True)
 
 
 def _run_script(
@@ -464,7 +504,7 @@ def main() -> None:
     if args.skip_quality_check and not args.dry_run:
         raise SystemExit("--skip-quality-check is only allowed with --dry-run")
 
-    maintenance = None if args.dry_run else MaintenanceWindow(args.database_url, market="US")
+    maintenance = None if args.dry_run else MaintenanceWindow(args.database_url, market="US", validation_scope=args.validation_scope)
     try:
         if maintenance is not None:
             maintenance.start()
@@ -558,7 +598,7 @@ def main() -> None:
         elif args.skip_adjustments:
             print("\nSkipping adjusted-price refresh by request.", flush=True)
         else:
-            _run_adjusted_price_refresh(shared_args, database_url=args.database_url)
+            _run_adjusted_price_refresh(shared_args, database_url=args.database_url, validation_scope=args.validation_scope)
 
         if args.skip_short_interest:
             print("\nSkipping short-interest sync by request.", flush=True)
@@ -600,25 +640,28 @@ def main() -> None:
         if args.skip_quality_check:
             print("Skipping market-data quality check by request.", flush=True)
         else:
-            _run_quality_check(
+            quality_report = _run_quality_check(
                 args.database_url,
                 end_date,
                 strict=args.strict_quality_check,
+                validation_scope=args.validation_scope,
             )
         if maintenance is not None:
             try:
                 from .signal_market_state import publish_ready, sync_us_calendar
             except ImportError:
                 from signal_market_state import publish_ready, sync_us_calendar
-            if not args.skip_features and not args.skip_adjustments and not args.skip_corporate_actions and not args.skip_quality_check:
+            if args.validation_scope == 'full' and not args.skip_features and not args.skip_adjustments and not args.skip_corporate_actions and not args.skip_quality_check:
                 publish_ready(args.database_url,"US",start_date,end_date)
             try:
                 sync_us_calendar(args.database_url)
             except (ValueError, OSError) as exc:
                 print(f"Signal calendar unavailable: {type(exc).__name__}; retention will wait.", flush=True)
-            maintenance.succeed()
+            maintenance.succeed(validation_scope=args.validation_scope, quality_report=quality_report)
     except (Exception, SystemExit) as exc:
         if maintenance is not None:
+            if isinstance(exc, MarketDataQualityError):
+                maintenance.quality_report = exc.report
             maintenance.error_message = redact_error(f"US {start_date}..{end_date}: {type(exc).__name__}: {exc}")
         raise
     finally:

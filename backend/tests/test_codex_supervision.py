@@ -4,16 +4,17 @@ from pathlib import Path
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from unittest import TestCase
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from types import SimpleNamespace
 import asyncio
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from src.models.tables import Base, CodexCommand, CodexRuntime
-from src.workers.codex_worker import Worker
+from src.workers.codex_worker import Worker, worker_loop
 from src.codex import service
 
 
@@ -26,6 +27,7 @@ class OnDemandTests(IsolatedAsyncioTestCase):
         server = SimpleNamespace(start=AsyncMock(), close=AsyncMock(), events=asyncio.Queue())
         worker = Worker(server); worker.refresh = AsyncMock()
         with patch('src.workers.codex_worker.SessionLocal', lambda: Session(engine)):
+            worker.heartbeat()
             await worker.tick()
             server.start.assert_not_awaited()
             with Session(engine) as db:
@@ -61,6 +63,55 @@ class OnDemandTests(IsolatedAsyncioTestCase):
         engine.dispose()
 
 
+class CompletionHeartbeatTests(IsolatedAsyncioTestCase):
+    async def test_completion_lock_wait_preserves_heartbeat_serial_tick_and_shutdown(self):
+        started, release = threading.Event(), threading.Event()
+        continued = asyncio.Event(); stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        finish_threads, heartbeats = [], []
+        worker = Worker(SimpleNamespace())
+        worker.server_running = True
+        worker.active = {'id': 'turn-1', 'thread_id': 'thread-1'}
+
+        def finish(*args):
+            finish_threads.append(threading.get_ident()); started.set()
+            if not release.wait(10):
+                raise AssertionError('Test did not release completion lock')
+
+        def heartbeat():
+            heartbeats.append(time.monotonic())
+            if len(heartbeats) == 3:
+                loop.call_soon_threadsafe(continued.set)
+
+        database = MagicMock()
+        database.__enter__.return_value.get.return_value = SimpleNamespace(kind='chat')
+        worker.heartbeat = heartbeat
+        message = {'method': 'turn/completed', 'params': {'threadId': 'thread-1', 'turn': {'status': 'completed'}}}
+        async def tick():
+            await worker.notification(message)
+        worker.tick = AsyncMock(side_effect=tick)
+        with patch('src.workers.codex_worker.SessionLocal', return_value=database), \
+                patch('src.workers.codex_worker.s.finish', side_effect=finish) as complete:
+            task = asyncio.create_task(worker_loop(worker, stop))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                await asyncio.wait_for(continued.wait(), 5)
+                self.assertEqual(worker.active['id'], 'turn-1')
+                self.assertEqual(worker.tick.await_count, 1)
+                self.assertNotEqual(finish_threads, [threading.get_ident()])
+                self.assertGreater(heartbeats[-1] - heartbeats[0], 1)
+                database.__enter__.return_value.commit.assert_not_called()
+                stop.set(); await asyncio.sleep(0)
+                self.assertFalse(task.done())
+            finally:
+                stop.set(); release.set()
+                await asyncio.wait_for(task, 5)
+            complete.assert_called_once()
+            database.__enter__.return_value.commit.assert_called_once()
+            self.assertIsNone(worker.active)
+            self.assertEqual(worker.tick.await_count, 1)
+
+
 class CodexSupervisionTests(TestCase):
     def test_platform_includes_worker_and_standalone_restarts_after_exit(self):
         preview = subprocess.check_output(['make', '-n', 'dev'], cwd=ROOT, text=True)
@@ -74,7 +125,8 @@ class CodexSupervisionTests(TestCase):
                 'echo started >> "$WORKER_TEST_COUNTER"\nexit 7\n')
             worker.chmod(0o700)
             with tempfile.TemporaryFile() as log:
-                process = subprocess.Popen(['make', 'codex-worker', f'PYTHON={worker}'],
+                process = subprocess.Popen(['make', 'codex-worker', f'PYTHON={worker}',
+                    f'ROOT_DIR={folder}', f'BACKEND_DIR={ROOT / "backend"}'],
                     cwd=ROOT, env={**os.environ, 'WORKER_TEST_COUNTER': str(counter)},
                     stdout=log, stderr=log, start_new_session=True)
                 try:
@@ -87,6 +139,8 @@ class CodexSupervisionTests(TestCase):
                     self.assertGreaterEqual(len(counter.read_text().splitlines()), 2)
                     log.seek(0)
                     self.assertIn(b'Codex worker exited (code 7); restarting in 2 seconds.', log.read())
+                    self.assertIn('Codex worker exited (code 7); restarting in 2 seconds.',
+                        (Path(folder) / 'logs' / 'codex-worker.log').read_text())
                 finally:
                     os.killpg(process.pid, signal.SIGTERM)
                     process.wait(timeout=5)

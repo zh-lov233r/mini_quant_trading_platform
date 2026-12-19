@@ -1,3 +1,5 @@
+import type {BacktestPersistLevel} from './backtest';
+
 export interface DateWindow {
   startDate: string;
   endDate: string;
@@ -8,6 +10,43 @@ export interface CostScenario {
   commissionBps: number;
   commissionMin: number;
   slippageBps: number;
+}
+
+export interface FixedMatrixSelectionPolicy {
+  kind: 'oos_cost_robustness';
+  cost_scenarios?: ['base', 'stress'];
+}
+
+export interface FixedMatrixSelection {
+  status: 'qualified' | 'not_qualified' | 'insufficient_evidence';
+  policy: FixedMatrixSelectionPolicy;
+  policy_hash: string;
+  experiment_id: string;
+  baseline_candidate_id: string;
+  baseline_strategy_id: string;
+  baseline_params_hash: string;
+  baseline_trial_id: string | null;
+  baseline_run_id: string | null;
+  selected_candidate_id: string | null;
+  selected_params_hash: string | null;
+  selected_at: string;
+  candidates: {
+    candidate_id: string;
+    params_hash: string;
+    status: FixedMatrixSelection['status'];
+    stress_excess_return: number | null;
+    checks: {
+      metric: 'excess_return' | 'max_drawdown';
+      cost_scenario: 'base' | 'stress';
+      operator: 'gt' | 'lte';
+      value: number | null;
+      reference: number | null;
+      passed: boolean;
+      reason: string | null;
+      trial_id: string | null;
+      run_id: string | null;
+    }[];
+  }[];
 }
 
 export interface PointInTimeUniversePolicy {
@@ -52,6 +91,8 @@ export interface ExperimentStopPolicy {
 }
 
 export interface ExperimentSpec {
+  persistLevel?: BacktestPersistLevel;
+  eventRisk?: import('./event-risk').EventRiskPolicy | null;
   name: string;
   hypothesis: string;
   strategyId: string;
@@ -92,6 +133,7 @@ export interface ExperimentCandidate {
   aggregateMetrics: Record<string, unknown>;
   paretoRank: number | null;
   promotedStrategyId: string | null;
+  isBaseline: boolean;
 }
 
 export interface ExperimentTermination {
@@ -154,6 +196,8 @@ export interface ExperimentTrial {
   errorMessage: string | null;
   cancelRequestedAt: string | null;
 }
+
+export interface ArtifactTrialRetry { trial_id: string; status: 'queued'; next_attempt: number; }
 
 export interface ResearchWorkerStatus {
   enabled: boolean;

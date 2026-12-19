@@ -9,6 +9,7 @@ import { dashboardZhCN } from "@/i18n/messages/dashboard/zh-CN";
 import type { DashboardOverview } from "@/types/dashboard";
 import { DashboardContent, DashboardSkeleton } from "./DashboardContent";
 import { dashboardNumber, healthPresentation } from "./presentation";
+import badgeStyles from "@/components/Badge.module.css";
 
 vi.mock("next/router", () => ({ useRouter: () => ({ asPath: "/dashboard", events: { on: vi.fn(), off: vi.fn() } }) }));
 
@@ -56,5 +57,21 @@ describe("dashboard presentation", () => {
     expect(html).toContain('aria-expanded="false"');
     const skeleton = renderToStaticMarkup(createElement(Providers, null, createElement(DashboardSkeleton)));
     expect(skeleton).toContain('role="status"');
+  });
+  it("distinguishes failed activity and Paper runs from partial failure and completion", () => {
+    const data: DashboardOverview = { ...empty,
+      paper_summary: { account_count: 1, portfolio_count: 1, portfolios: [{
+        portfolio_id: "paper", account_name: "Account", name: "Portfolio", allocation_count: 1,
+        allocation_total: 1, auto_run_eligible: false, latest_run_id: "failed-paper", latest_strategy_name: "Strategy",
+        latest_run_status: "failed", latest_run_at: null, submit_orders: false,
+      }] },
+      activity: ["failed", "partially_failed", "completed"].map(status => ({
+        id: status, category: "backtest", status, name: status, occurred_at: "2026-09-03T00:00:00Z", href: `/backtests/${status}`,
+      })),
+    };
+    const html = renderToStaticMarkup(createElement(Providers, null, createElement(DashboardContent, { data })));
+    const badges = (tone: "danger" | "warning") => html.split(`class="${badgeStyles.badge} ${badgeStyles[tone]} `).length - 1;
+    expect(badges("danger")).toBe(2);
+    expect(badges("warning")).toBe(1);
   });
 });

@@ -127,6 +127,8 @@ class Strategy(Base):
     __tablename__ = "strategies"
     __table_args__ = (
         UniqueConstraint("strategy_key", "version", name="uq_strategy_key_version"),
+        Index("uq_strategy_current", "strategy_key", unique=True,
+              postgresql_where=text("is_current"), sqlite_where=text("is_current = 1")),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -137,6 +139,9 @@ class Strategy(Base):
     cur_position = Column(JSON_VARIANT, default=dict)
     status = Column(String(16), nullable=False, default="draft")
     version = Column(Integer, nullable=False, default=1)
+    parent_strategy_id = Column(UUID(as_uuid=True), ForeignKey("strategies.id", ondelete="RESTRICT"))
+    algorithm_revision = Column(Integer)
+    is_current = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     idempotency_key = Column(String(128), unique=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -186,6 +191,8 @@ class PaperTradingAccount(Base):
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    broker_account_id = Column(Text, unique=True)
+    reconciliation = Column(JSON_VARIANT, nullable=False, default=dict)
     name = Column(String(128), nullable=False)
     broker = Column(String(32), nullable=False, default="alpaca")
     mode = Column(String(16), nullable=False, default="paper")
@@ -211,7 +218,7 @@ class StrategyPortfolio(Base):
     __table_args__ = (
         UniqueConstraint("name", name="uq_strategy_portfolios_name"),
         CheckConstraint(
-            "status IN ('active', 'archived')",
+            "status IN ('draft', 'active', 'archived')",
             name="ck_strategy_portfolios_status",
         ),
     )
@@ -222,13 +229,15 @@ class StrategyPortfolio(Base):
         ForeignKey("paper_trading_accounts.id", ondelete="CASCADE"),
         nullable=False,
     )
+    project_id = Column(String(64), ForeignKey("research_projects.id", ondelete="RESTRICT"), nullable=True, index=True)
     name = Column(String(64), nullable=False)
     description = Column(Text)
-    status = Column(String(16), nullable=False, default="active")
+    status = Column(String(16), nullable=False, default="draft")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
     paper_account = relationship("PaperTradingAccount", back_populates="portfolios")
+    project = relationship("ResearchProject")
 
 
 class StrategyAllocation(Base):
@@ -263,9 +272,9 @@ class StrategyAllocation(Base):
     allocation_pct = Column(Numeric(12, 8), nullable=False, default=0)
     capital_base = Column(Numeric(20, 8))
     allow_fractional = Column(Integer, nullable=False, default=1)
-    auto_run_enabled = Column(Boolean, nullable=False, default=True)
+    auto_run_enabled = Column(Boolean, nullable=False, default=False)
     notes = Column(Text)
-    status = Column(String(16), nullable=False, default="active")
+    status = Column(String(16), nullable=False, default="draft")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
@@ -452,10 +461,13 @@ class MarketDataMaintenanceState(Base):
             "status IN ('ready', 'draining', 'updating', 'failed')",
             name="ck_market_data_maintenance_state_status",
         ),
+        CheckConstraint("validation_scope IN ('full', 'forward_only')", name="ck_market_data_validation_scope"),
     )
 
     id = Column(Integer, primary_key=True, default=1)
     status = Column(String(16), nullable=False, default="ready")
+    validation_scope = Column(String(16), nullable=False, default="full", server_default="full")
+    quality_report = Column(JSON_VARIANT, nullable=False, default=dict, server_default="{}")
     owner_token = Column(UUID(as_uuid=True))
     requested_at = Column(DateTime(timezone=True))
     started_at = Column(DateTime(timezone=True))
@@ -593,17 +605,17 @@ class SupportResistanceZoneVersion(Base):
     effective_to = Column(Date)
     role = Column(String(16), nullable=False)
     status = Column(String(16), nullable=False)
-    center_price = Column(Numeric(24, 10), nullable=False)
-    lower_price = Column(Numeric(24, 10), nullable=False)
-    upper_price = Column(Numeric(24, 10), nullable=False)
-    atr_width = Column(Numeric(24, 10), nullable=False)
+    center_price = Column(Numeric(), nullable=False)
+    lower_price = Column(Numeric(), nullable=False)
+    upper_price = Column(Numeric(), nullable=False)
+    atr_width = Column(Numeric(), nullable=False)
     anchor_session_index = Column(Integer, nullable=False)
-    slope_per_session = Column(Numeric(24, 10), nullable=False)
+    slope_per_session = Column(Numeric(), nullable=False)
     fit_residual_atr = Column(Numeric(20, 10), nullable=False)
     projection_end = Column(Date, nullable=False)
-    end_center_price = Column(Numeric(24, 10), nullable=False)
-    end_lower_price = Column(Numeric(24, 10), nullable=False)
-    end_upper_price = Column(Numeric(24, 10), nullable=False)
+    end_center_price = Column(Numeric(), nullable=False)
+    end_lower_price = Column(Numeric(), nullable=False)
+    end_upper_price = Column(Numeric(), nullable=False)
     pivot_count = Column(Integer, nullable=False)
     touch_count = Column(Integer, nullable=False)
     source_metadata = Column(JSON_VARIANT, nullable=False, default=dict)
@@ -724,8 +736,8 @@ class SupportResistanceRunEvent(Base):
     selected = Column(Boolean, nullable=False, default=False)
     score = Column(Numeric(20, 10))
     posterior_sample_count = Column(Integer)
-    lower_price = Column(Numeric(24, 10))
-    upper_price = Column(Numeric(24, 10))
+    lower_price = Column(Numeric())
+    upper_price = Column(Numeric())
     payload = Column(JSON_VARIANT, nullable=False, default=dict)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -762,8 +774,8 @@ class SupportResistanceMaterializationEvent(Base):
     selected = Column(Boolean, nullable=False, default=False)
     score = Column(Numeric(20, 10))
     posterior_sample_count = Column(Integer)
-    lower_price = Column(Numeric(24, 10))
-    upper_price = Column(Numeric(24, 10))
+    lower_price = Column(Numeric())
+    upper_price = Column(Numeric())
     payload = Column(JSON_VARIANT, nullable=False, default=dict)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -899,6 +911,7 @@ class ExperimentCandidate(Base):
         index=True,
     )
     ordinal = Column(Integer, nullable=False)
+    is_baseline = Column(Boolean, nullable=False, default=False)
     parameter_overrides = Column(JSON_VARIANT, nullable=False, default=dict)
     params = Column(JSON_VARIANT, nullable=False, default=dict)
     params_hash = Column(String(64), nullable=False)
@@ -983,9 +996,12 @@ class Signal(Base):
     __tablename__ = "signals"
     __table_args__ = (
         CheckConstraint("signal IN ('BUY', 'SELL', 'HOLD')", name="ck_signals_signal"),
+        UniqueConstraint('paper_account_id', 'paper_client_order_id', name='uq_signal_paper_order'),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_account_id = Column(UUID(as_uuid=True), ForeignKey('paper_trading_accounts.id', ondelete='RESTRICT'), index=True)
+    paper_client_order_id = Column(String(48))
     run_id = Column(
         UUID(as_uuid=True),
         ForeignKey("strategy_runs.id", ondelete="CASCADE"),
@@ -1016,12 +1032,14 @@ class Signal(Base):
 class Transaction(Base):
     __tablename__ = "transactions"
     __table_args__ = (
+        UniqueConstraint('paper_account_id', 'order_id', name='uq_transaction_paper_order'),
         CheckConstraint("side IN ('BUY', 'SELL')", name="ck_transactions_side"),
         CheckConstraint("qty > 0", name="ck_transactions_qty"),
         CheckConstraint("price >= 0", name="ck_transactions_price"),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_account_id = Column(UUID(as_uuid=True), ForeignKey('paper_trading_accounts.id', ondelete='RESTRICT'))
     strategy_id = Column(
         UUID(as_uuid=True),
         ForeignKey("strategies.id", ondelete="CASCADE"),
@@ -1039,7 +1057,7 @@ class Transaction(Base):
     ts = Column(DateTime(timezone=True), nullable=False)
     symbol = Column(Text, nullable=False)
     side = Column(Text, nullable=False)
-    qty = Column(Numeric(20, 8), nullable=False)
+    qty = Column(Numeric(), nullable=False)
     price = Column(Numeric(20, 8), nullable=False)
     fee = Column(Numeric(20, 8), default=0)
     order_id = Column(Text)
@@ -1080,15 +1098,20 @@ class SignalScanPlan(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(String(128), nullable=False)
     market = Column(String(2), nullable=False)
-    basket_id = Column(UUID(as_uuid=True), nullable=False)
+    universe_mode = Column(String(8), nullable=False, default="basket", server_default="basket")
+    basket_id = Column(UUID(as_uuid=True))
+    version_policy = Column(String(8), nullable=False, default="fixed", server_default="fixed")
     strategies = Column(JSON_VARIANT, nullable=False)
     language = Column(String(5), nullable=False, default="zh-CN")
     recipients = Column(JSON_VARIANT, nullable=False, default=list)
-    retention_sessions = Column(Integer, nullable=False, default=3)
+    retention_sessions = Column(Integer, nullable=False, default=20)
     enabled = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime_utc())
     updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime_utc())
-    __table_args__ = (CheckConstraint("market IN ('US','CN')"), CheckConstraint("retention_sessions > 0"))
+    __table_args__ = (CheckConstraint("market IN ('US','CN')"), CheckConstraint("retention_sessions > 0"),
+        CheckConstraint("universe_mode IN ('market','basket')", name="ck_signal_plan_universe_mode"),
+        CheckConstraint("version_policy IN ('fixed','current')", name="ck_signal_plan_version_policy"),
+        CheckConstraint("(universe_mode = 'basket' AND basket_id IS NOT NULL) OR (universe_mode = 'market' AND basket_id IS NULL)", name="ck_signal_plan_basket"))
 
 
 def datetime_utc():
@@ -1241,13 +1264,36 @@ class ResearchProjectSummary(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
 
 
+class ResearchTaskDraft(Base):
+    __tablename__ = "research_task_drafts"
+    __table_args__ = (CheckConstraint("research_kind IN ('new_strategy','improve_strategy','diagnosis','signal_effectiveness','strategy_comparison')", name="ck_task_draft_kind"),)
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(64), ForeignKey("research_projects.id"), nullable=False, index=True)
+    source_topic_id = Column(String(64), ForeignKey("research_topics.id"))
+    config_id = Column(String(64), ForeignKey("codex_configurations.id"))
+    revision = Column(Integer, nullable=False, default=1)
+    research_kind = Column(String(24))
+    subjects = Column(JSON_VARIANT, nullable=False, default=list)
+    initial_text = Column(Text, nullable=False)
+    proposal = Column(JSON_VARIANT)
+    generated_by_turn_id = Column(String(64), ForeignKey("codex_turns.id"))
+    promoted_by_turn_id = Column(String(64), ForeignKey("codex_turns.id"))
+    topic_id = Column(String(64), ForeignKey("research_topics.id"), unique=True)
+    initial_turn_id = Column(String(64), ForeignKey("codex_turns.id"), unique=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc, onupdate=datetime_utc)
+
+
 class ResearchTopic(Base):
     __tablename__ = "research_topics"
     __table_args__ = (CheckConstraint("status IN ('draft','planning','running','waiting_ai','waiting_user','completed','cancelled')", name="ck_research_topic_status"),)
     id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
     title = Column(String(160), nullable=False)
-    project_id = Column(String(64), ForeignKey("research_projects.id"), index=True)
+    project_id = Column(String(64), ForeignKey("research_projects.id"), nullable=False, index=True)
     creation_context = Column(JSON_VARIANT, nullable=False, default=dict)
+    research_kind = Column(String(24), nullable=False)
+    baseline_strategy_id = Column(UUID(as_uuid=True), ForeignKey("strategies.id", ondelete="RESTRICT"))
+    baseline_snapshot = Column(JSON_VARIANT)
     question = Column(Text, nullable=False)
     hypothesis = Column(Text)
     status = Column(String(24), nullable=False, default="planning", index=True)
@@ -1350,10 +1396,11 @@ class ResearchWorkerHeartbeat(Base):
 
 class CodexConversation(Base):
     __tablename__ = "codex_conversations"
-    __table_args__ = (CheckConstraint("(topic_id IS NOT NULL AND project_id IS NULL AND id = topic_id) OR (project_id IS NOT NULL AND topic_id IS NULL AND id = project_id)", name="ck_codex_conversation_owner"),)
+    __table_args__ = (CheckConstraint("(topic_id IS NOT NULL AND project_id IS NULL AND knowledge_id IS NULL AND id = topic_id) OR (project_id IS NOT NULL AND topic_id IS NULL AND knowledge_id IS NULL AND id = project_id) OR (knowledge_id IS NOT NULL AND topic_id IS NULL AND project_id IS NULL AND id = knowledge_id)", name="ck_codex_conversation_owner"),)
     id = Column(String(64), primary_key=True)
     topic_id = Column(String(64), ForeignKey("research_topics.id"), unique=True)
     project_id = Column(String(64), ForeignKey("research_projects.id"), unique=True)
+    knowledge_id = Column(String(64), ForeignKey('knowledge_workspaces.id'), unique=True)
     context_fingerprint = Column(String(64))
     thread_id = Column(String(128), unique=True)
     driver = Column(String(24), nullable=False, default="platform_codex")
@@ -1368,14 +1415,18 @@ class CodexConversation(Base):
 
 class CodexConfiguration(Base):
     __tablename__ = "codex_configurations"
-    __table_args__ = (UniqueConstraint("conversation_id", "revision", name="uq_codex_config_revision"),)
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "revision", name="uq_codex_config_revision"),
+        CheckConstraint("max_auto_tokens IS NULL OR max_auto_tokens > 0", name="ck_codex_auto_tokens_positive"),
+    )
     id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
     conversation_id = Column(String(64), ForeignKey("codex_conversations.id"), nullable=False, index=True)
     revision = Column(Integer, nullable=False)
     model = Column(String(128), nullable=False)
     effort = Column(String(24), nullable=False)
     max_auto_turns = Column(Integer, nullable=False)
-    timeout_seconds = Column(Integer, nullable=False, default=900)
+    max_auto_tokens = Column(BigInteger, nullable=True)
+    timeout_seconds = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
 
 
@@ -1433,3 +1484,11 @@ class CodexCommand(Base):
     status = Column(String(24), nullable=False, default="queued")
     result = Column(JSON_VARIANT)
     created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+
+# Register additive research context tables for explicit schema tools and test databases.
+from src.research import context_models as _research_context_models  # noqa: E402,F401
+from src.research import context_file_models as _research_context_file_models  # noqa: E402,F401
+from src.models import corporate_actions as _corporate_action_models  # noqa: E402,F401
+from src.knowledge import models as _knowledge_models  # noqa: E402,F401
+from src.event_risk import models as _event_risk_models  # noqa: E402,F401
+from src.research import project_asset_models as _project_asset_models  # noqa: E402,F401

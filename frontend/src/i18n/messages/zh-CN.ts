@@ -29,6 +29,8 @@ export const zhCNMessages = {
     requestFailed: "{status} 请求失败",
   },
   nav: {
+    knowledge: "知识库",
+    eventRisk: "事件风险",
     signals: "信号中心",
     dashboard: "运行总览",
     strategies: "策略库",

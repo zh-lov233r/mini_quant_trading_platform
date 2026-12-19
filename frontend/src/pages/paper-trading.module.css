@@ -1,0 +1,86 @@
+.headerButton { padding: 8px 16px; cursor: pointer; font-weight: 700; }
+.panel { min-width: 0; padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); box-shadow: none; }
+.surface1 { min-width: 0; padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); box-shadow: none; border-color: var(--line); color: var(--danger); }
+.emptyHero { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
+.surface2 { max-width: 720px; }
+.eyebrow { margin-bottom: 8px; color: var(--danger); font-size: var(--font-meta); letter-spacing: 0.12em; text-transform: uppercase; font-weight: 700; font-family: var(--font-ui); }
+.heroTitle { margin: 0 0 8px; font-size: var(--font-section); line-height: 1.05; color: var(--ink); }
+.heroBody { margin: 0; color: var(--ink); line-height: 1.8; font-size: var(--font-section); font-family: var(--font-ui); }
+.formCard { min-width: 0; padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); box-shadow: none; display: grid; gap: 12px; }
+.sectionTitleRow { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+.sectionTitle { margin: 0; font-size: var(--font-section); color: var(--ink); }
+.field { display: grid; gap: 8px; }
+.fieldLabel { color: var(--ink); font-weight: 700; font-size: var(--font-body); font-family: var(--font-ui); }
+.input { width: 100%; padding: 12px 12px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); color: var(--ink); font-size: var(--font-body); font-family: var(--font-ui); }
+.surface3 { width: 100%; padding: 12px 12px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); color: var(--ink); font-size: var(--font-body); font-family: var(--font-ui); resize: vertical; }
+.errorText { color: var(--danger); font-family: var(--font-ui); line-height: 1.6; }
+.primaryButton { padding: 12px 16px; font-weight: 700; cursor: pointer; }
+.surface4 { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 16px; }
+.heroPanel { min-width: 0; overflow-wrap: anywhere; padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); box-shadow: none; }
+.toolbarRow { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+.sectionHeroTitle { margin: 0 0 8px; font-size: var(--font-section); color: var(--ink); }
+.heroMeta { margin: 0; color: var(--ink); line-height: 1.7; font-size: var(--font-body); font-family: var(--font-ui); }
+.toolbarActions { min-width: 0; max-width: 100%; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+.mutedText { color: var(--ink); line-height: 1.6; font-size: var(--font-body); font-family: var(--font-ui); }
+.accountSwitcherWrap { display: block; min-width: min(240px, 100%); max-width: 100%; position: relative; }
+.accountMenuButtonText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; flex: 1 1 auto; }
+.accountMenuList { position: absolute; top: calc(100% + 8px); right: 0; min-width: 100%; display: grid; gap: 4px; padding: 8px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); box-shadow: var(--surface-shadow); z-index: 5; }
+.accountMenuEmpty { padding: 8px 12px; border-radius: var(--radius-panel); color: var(--ink); font-family: var(--font-ui); }
+.dangerButton { padding: 12px 16px; cursor: pointer; font-weight: 700; }
+.warningStrip { margin-top: 12px; padding: 12px 12px; border-radius: var(--radius-panel); background: var(--danger-bg); border: 1px solid var(--line); color: var(--danger); font-family: var(--font-ui); line-height: 1.6; }
+.workbenchSwitchBar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.metricGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.sectionSubtitle { margin: 4px 0 0; color: var(--ink); line-height: 1.6; font-size: var(--font-body); font-family: var(--font-ui); }
+.chartSummary { display: grid; gap: 4px; justify-items: end; }
+.chartHeadline { color: var(--ink); font-size: var(--font-title); font-weight: 700; font-family: var(--font-ui); }
+.emptyBlock { padding: 16px; border-radius: var(--radius-panel); background: var(--panel); color: var(--ink); line-height: 1.7; font-size: var(--font-body); font-family: var(--font-ui); }
+.detailGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.surface5 { display: grid; gap: 8px; margin-top: 16px; }
+.surface6 { color: var(--ink); line-height: 1.6; font-size: var(--font-body); font-family: var(--font-ui); margin-top: 16px; }
+.surface7 { display: grid; gap: 16px; min-width: 0; }
+.formGrid { display: grid; gap: 12px; }
+.checkbox { display: flex; align-items: center; gap: 8px; color: var(--ink); font-family: var(--font-ui); }
+.buttonRow { display: flex; gap: 8px; flex-wrap: wrap; }
+.resultCard { margin-top: 12px; padding: 12px; border-radius: var(--radius-panel); background: var(--selected); border: 1px solid var(--line); display: grid; gap: 8px; }
+.badgeRow { display: flex; gap: 8px; flex-wrap: wrap; }
+.seedPanel { max-height: 220px; overflow-y: auto; display: grid; gap: 8px; padding: 12px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); }
+.seedItem { display: flex; align-items: center; gap: 8px; color: var(--ink); font-family: var(--font-ui); }
+.portfolioGrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.portfolioCard { padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); display: grid; gap: 12px; }
+.portfolioTitle { margin: 0 0 4px; font-size: var(--font-section); color: var(--ink); }
+.portfolioBody { margin: 0; color: var(--ink); line-height: 1.6; font-size: var(--font-body); font-family: var(--font-ui); }
+.surface8 { padding: 8px 12px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); color: var(--ink); font-weight: 700; cursor: pointer; font-family: var(--font-ui); text-decoration: none; }
+.smallSecondaryButton { padding: 8px 12px; font-weight: 700; cursor: pointer; }
+.smallDangerButton { padding: 8px 12px; cursor: pointer; font-weight: 700; }
+.strategyList { display: grid; gap: 8px; }
+.allocationSummaryRow { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; }
+.strategyRow { display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px; border-radius: var(--radius-panel); background: var(--panel); border: 1px solid var(--line); }
+.surface9 { flex: 1 1 220px; }
+.strategyName { color: var(--ink); font-weight: 700; margin-bottom: 4px; font-family: var(--font-ui); }
+.strategyControls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.autoRunToggle { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: var(--font-body); font-weight: 600; font-family: var(--font-ui); }
+.allocationEditor { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.allocationInput { width: 96px; padding: 8px 12px; border-radius: var(--radius-control); border: 1px solid var(--control-line); background: var(--panel); color: var(--ink); font-family: var(--font-ui); font-weight: 700; text-align: right; }
+.allocationSuffix { color: var(--ink); font-weight: 700; font-family: var(--font-ui); }
+.detailItem { padding: 12px; border-radius: var(--radius-panel); background: var(--panel); border: 1px solid var(--line); }
+.detailLabel { margin-bottom: 4px; color: var(--ink); font-size: var(--font-meta); letter-spacing: 0.08em; text-transform: uppercase; font-weight: 700; font-family: var(--font-ui); }
+.detailValue { color: var(--ink); font-size: var(--font-section); font-weight: 700; font-family: var(--font-ui); }
+.surface10 { display: grid; gap: 12px; }
+.chartWrap { border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); padding: 12px; overflow: hidden; }
+.surface11 { width: 100%; height: 300px; display: block; }
+.surface12 { display: grid; gap: 4px; }
+
+.portfolioGrid { gap:0; } .portfolioCard { padding:12px 0; border:0; border-bottom:1px solid var(--line); border-radius:0; gap:12px; }
+.accountMenuButtonBase { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: var(--radius-control); background: var(--raised); color: var(--ink); cursor: pointer; font-family: var(--font-ui); }
+.accountMenuChevronBase { color: var(--ink); transition: transform var(--motion-fast) ease; }
+.accountMenuItemBase { width: 100%; padding: 8px 12px; border-radius: var(--radius-panel); text-align: left; cursor: pointer; font-family: var(--font-ui); }
+.workbenchPageButtonBase { padding: 12px 16px; border-radius: var(--radius-control); font-weight: 700; cursor: pointer; font-family: var(--font-ui); }
+
+@media(max-width:767px) { .metricGrid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; } .detailGrid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; } }
+.inline1 { font-size: var(--font-section); font-weight: 700; font-family: var(--font-ui); }
+.inline2 { min-width: 0; padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--panel); box-shadow: none; }
+.inline3 { font-weight: 700; }
+.inline4 { font-weight: 700; }
+.inline5 { font-weight: 700; }
+
+.executionBadge { white-space: normal; }

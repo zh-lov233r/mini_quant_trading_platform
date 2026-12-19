@@ -5,7 +5,7 @@ import os
 import sys
 import unittest
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -13,13 +13,19 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
+from backend.tests.research_fixtures import create_project
+from src.models.tables import Base, ExperimentTrial, ResearchExperiment, ResearchTopic
 from src.schemas.research import (
     CategoryStudyValidationRequest,
 )
 from src.services.adaptive_research_service import nondominated_sort
 from src.services.research_experiment_service import (
+    _claim_trial,
     _commit_trial_and_finalize_experiment,
+    _finalize_if_ready,
     _recovery_stop_code,
     enforce_experiment_stop_policy,
 )
@@ -158,6 +164,52 @@ class ResearchExperimentServiceTests(unittest.TestCase):
         self.assertEqual("policy_stopped", _recovery_stop_code(experiment))
         experiment.run_manifest = {}
         self.assertIsNone(_recovery_stop_code(experiment))
+
+
+class ResearchProgressPersistenceTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite://")
+        Base.metadata.create_all(self.engine)
+        self.db = Session(self.engine, autoflush=False, expire_on_commit=False)
+        topic = ResearchTopic(project_id=create_project(self.db), research_kind="new_strategy",
+            title="Progress", question="Progress aggregation", status="running")
+        self.db.add(topic)
+        self.db.flush()
+        self.experiment = ResearchExperiment(research_topic_id=topic.id,
+            idempotency_key=str(uuid.uuid4()), status="queued")
+        self.db.add(self.experiment)
+        self.db.flush()
+        self.trials = [ExperimentTrial(experiment_id=self.experiment.id, trial_key=str(index),
+            ordinal=index + 1, params_hash=str(index), sample_kind="out_of_sample",
+            cost_scenario="base", window_start=date(2025, 1, 1), window_end=date(2025, 1, 3))
+            for index in range(12)]
+        self.db.add_all(self.trials)
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    @patch("src.services.research_experiment_service.RESEARCH_JOB_QUEUE_LIMIT", 2)
+    def test_claim_persists_current_trial_counts_without_autoflush(self):
+        self.assertEqual(_claim_trial(self.db).id, self.trials[0].id)
+        self.assertEqual(_claim_trial(self.db).id, self.trials[1].id)
+        self.db.refresh(self.experiment)
+        self.assertEqual(self.experiment.progress,
+            {"total": 12, "queued": 10, "running": 2, "completed": 0, "failed": 0, "cancelled": 0})
+
+    def test_finalize_includes_pending_last_completion_without_autoflush(self):
+        self.experiment.status = "running"
+        for trial in self.trials:
+            trial.status = "completed"
+        self.trials[-1].status = "running"
+        self.db.commit()
+
+        self.trials[-1].status = "completed"
+        _finalize_if_ready(self.db, self.experiment)
+        self.assertEqual(self.experiment.status, "completed")
+        self.assertEqual(self.experiment.report["counts"],
+            {"total": 12, "queued": 0, "running": 0, "completed": 12, "failed": 0, "cancelled": 0})
 
 
 

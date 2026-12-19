@@ -1,12 +1,18 @@
 import http, { API_BASE } from "./client";
-import type { Page, Plan, PlanInput, ScanInput, Scan, Report, Observation, ChartSnapshot } from "@/types/signals";
+import type { Page, Plan, PlanInput, ScanInput, Scan, Report, Observation, ChartSnapshot, SignalStock, SignalRecipientOptions } from "@/types/signals";
 const post = <T>(path: string, body: unknown) => http<T>(path, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(body) });
+export const listSignalRecipients = (query: string) => http<SignalRecipientOptions>(`/api/signal-recipients?${new URLSearchParams({ q: query, limit: "20" })}`, { method: "GET" });
 export const listSignalPlans = () => http<Page<Plan>>("/api/signal-scan-plans", { method: "GET" });
 export const saveSignalPlan = (body: PlanInput, id?: string) => id ? http<Plan>(`/api/signal-scan-plans/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) : post<Plan>("/api/signal-scan-plans", body);
 export const toggleSignalPlan = (id: string, enabled: boolean) => post<Plan>(`/api/signal-scan-plans/${id}/enabled`, { enabled });
 export const startSignalScan = (body: ScanInput) => post<Scan>("/api/signal-scans", body);
-export const listSignalReports = (offset = 0) => http<Page<Report>>(`/api/signal-reports?offset=${offset}`, { method: "GET" });
+export const listSignalReports = (filters: { offset?: number; limit?: number; market?: string; session_date?: string; plan_id?: string; available?: boolean } = {}) => {
+  const params = new URLSearchParams({ offset: String(filters.offset ?? 0) });
+  for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== "") params.set(key, String(value));
+  return http<Page<Report>>(`/api/signal-reports?${params}`, { method: "GET" });
+};
 export const getSignalReport = (id: string) => http<Report>(`/api/signal-reports/${id}`, { method: "GET" });
+export const getSignalStocks = (id: string, query: string) => http<Page<SignalStock>>(`/api/signal-reports/${id}/stocks?${query}`, { method: "GET" });
 export const getSignalObservations = (id: string, query: string) => http<Page<Observation>>(`/api/signal-reports/${id}/observations?${query}`, { method: "GET" });
 export const deliverSignalReport = (id: string, recipients: string[]) => post(`/api/signal-reports/${id}/deliveries`, { recipients });
 export const retrySignalRendering = (id: string) => post(`/api/signal-reports/${id}/render`, {});

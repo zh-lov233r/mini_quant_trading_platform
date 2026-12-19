@@ -75,7 +75,7 @@ class StrategyTypeContractTests(unittest.TestCase):
         for kind, params in (("custom", {}), ("future_strategy", {}), ("trend", []), ("trend", None), ("trend", {"risk": {"max_positions": 0}})):
             with self.subTest(kind=kind, params=params):
                 db, broker = MagicMock(), MagicMock()
-                db.get.return_value = SimpleNamespace(id=uuid4(), strategy_key="key", name="Test", version=1, status="draft", strategy_type=kind, params=params)
+                db.get.return_value = SimpleNamespace(id=uuid4(), strategy_key="key", name="Test", version=1, status="draft", strategy_type=kind, algorithm_revision=1, params=params)
                 for action in (lambda: build_runtime_payload(db.get.return_value), lambda: run_backtest(db, "id", date(2025, 1, 1), date(2025, 1, 2)), lambda: run_paper_trading(db, "id", date(2025, 1, 1), alpaca_client=broker, submit_orders=False), lambda: strategy_snapshots(db, [uuid4()])):
                     with self.assertRaises((TypeError, ValueError)):
                         action()

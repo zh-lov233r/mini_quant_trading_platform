@@ -4,7 +4,9 @@ from datetime import date, datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
+import json
 from types import SimpleNamespace
+from threading import Event
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -21,6 +23,7 @@ from src.services.columnar_market_data_loader import (
     MarketDatasetPipeline,
     _interval_overlap_ms,
     annual_chunk_manifests,
+    _build_pipeline_chunk,
     close_market_dataset,
 )
 from src.services.backtest_equity_service import (
@@ -42,6 +45,26 @@ from backend.utils.benchmark_backtests import (
 
 
 class BacktestPerformanceComponentTests(unittest.TestCase):
+    def test_research_copy_query_does_not_read_beyond_approved_coverage(self) -> None:
+        engine, shards, cache = MagicMock(), MagicMock(), MagicMock()
+        reader = engine.connect.return_value.execution_options.return_value.__enter__.return_value
+        cursor = reader.connection.driver_connection.cursor.return_value.__enter__.return_value
+        shards.open.return_value = None
+        part = MagicMock(); part.integers.__getitem__.return_value = np.empty(0, dtype=np.int64)
+        manifest = {'instrument_ids': [1], 'date_range': ['2024-01-02', '2024-02-29'], 'bounded_source_reads': True}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('src.services.columnar_market_data_loader.spool_copy', return_value=0), \
+                patch('src.services.columnar_market_data_loader.close_market_dataset'):
+            def build(_manifest, *, prepare):
+                prepare(Path(directory))
+                return part
+            shards.build.side_effect = build
+            _build_pipeline_chunk(engine, 'snapshot', {}, {}, shards, cache, manifest, [],
+                SimpleNamespace(map=lambda fn, items: map(fn, items)), 64, Event(), {})
+        query, arguments = cursor.copy.call_args.args
+        self.assertIn('COPY (', query)
+        self.assertEqual(arguments, {'instrument_ids': [1], 'start_date': date(2024, 1, 2), 'end_date': date(2024, 2, 29)})
+
     def test_annual_pipeline_chunks_clip_edges_and_keep_full_universe(self) -> None:
         manifest = {
             "instrument_ids": [3, 7],
@@ -119,6 +142,19 @@ class BacktestPerformanceComponentTests(unittest.TestCase):
             finally:
                 for chunk in chunks:
                     close_market_dataset(chunk.dataset)
+
+    def test_frozen_dataset_never_hydrates_from_mutable_materializations(self) -> None:
+        supplied = {'artifact_dataset_path': 'frozen', 'manifest': {'date_range': ['2024-01-01', '2025-12-31']}}
+        with patch('src.research.artifact_dataset.FrozenPipeline') as frozen, \
+                patch('src.services.backtest_engine._support_hydration', side_effect=AssertionError('live hydration')):
+            pipeline, manifest, hydration, materialization = _load_prepared_dataset(MagicMock(),
+                runtime={'strategy_type': 'support_resistance'}, symbols=['LIVE'], resolved_universe=None,
+                start_date=date(2024, 1, 1), end_date=date(2024, 12, 31), universe_policy=None,
+                supplied=supplied, performance={})
+        self.assertIs(pipeline, frozen.return_value)
+        self.assertEqual(manifest, supplied['manifest'])
+        self.assertEqual(hydration, {})
+        self.assertIsNone(materialization)
 
     def test_native_warm_dataset_opens_without_source_scan(self) -> None:
         performance: dict[str, object] = {}
@@ -292,7 +328,9 @@ class BacktestPerformanceComponentTests(unittest.TestCase):
         self.assertIn("transactions", _available_details("trades"))
         self.assertIn("signals", _available_details("full"))
 
-    def test_split_adjustments_load_by_stable_instrument_identity(self) -> None:
+    @patch('src.services.corporate_action_service.load_effective_actions', return_value=[
+        {'instrument_id': 7, 'action_type': 'split', 'ex_date': date(2025, 1, 3), 'split_from': 1, 'split_to': 2, 'source_ids': [10, 11]}])
+    def test_split_adjustments_load_by_stable_instrument_identity(self, actions) -> None:
         db = MagicMock()
         db.execute.return_value.mappings.return_value.all.return_value = [
             {
@@ -316,9 +354,12 @@ class BacktestPerformanceComponentTests(unittest.TestCase):
 
         self.assertEqual(result, {date(2025, 1, 3): {7: 2.0}})
         params = db.execute.call_args.args[1]
-        self.assertEqual(params["instrument_ids"], [7])
+        self.assertEqual(json.loads(params['events']), [{'instrument_id': 7, 'ex_date': '2025-01-03'}])
+        actions.assert_called_once_with(db, [7], date(2025, 1, 1), date(2025, 1, 4))
 
-    def test_split_adjustments_skip_forward_adjusted_price_series(self) -> None:
+    @patch('src.services.corporate_action_service.load_effective_actions', return_value=[
+        {'instrument_id': 7, 'action_type': 'split', 'ex_date': date(2025, 6, 10), 'split_from': 1, 'split_to': 15}])
+    def test_split_adjustments_skip_forward_adjusted_price_series(self, actions) -> None:
         db = MagicMock()
         db.execute.return_value.mappings.return_value.all.return_value = [
             {
@@ -342,7 +383,9 @@ class BacktestPerformanceComponentTests(unittest.TestCase):
 
         self.assertEqual(result, {})
 
-    def test_split_adjustments_reject_mixed_price_semantics(self) -> None:
+    @patch('src.services.corporate_action_service.load_effective_actions', return_value=[
+        {'instrument_id': 7, 'action_type': 'split', 'ex_date': date(2025, 1, 3), 'split_from': 1, 'split_to': 2}])
+    def test_split_adjustments_reject_mixed_price_semantics(self, actions) -> None:
         db = MagicMock()
         db.execute.return_value.mappings.return_value.all.return_value = [
             {

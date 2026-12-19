@@ -1,6 +1,8 @@
+import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
+import { Button } from "@/components/workspace/Button";
 import * as Popover from "radix-ui/popover";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 
 import {
   edgeEnabledOptionIndex,
@@ -17,6 +19,7 @@ export interface SearchableSelectProps {
   id?: string;
   value: string;
   onValueChange: (value: string) => void;
+  onSearchChange?: (query: string) => void;
   options: readonly SearchableSelectOption[];
   ariaLabel: string;
   placeholder: string;
@@ -32,6 +35,7 @@ export function SearchableSelect({
   id,
   value,
   onValueChange,
+  onSearchChange,
   options,
   ariaLabel,
   placeholder,
@@ -43,6 +47,8 @@ export function SearchableSelect({
   sortOptions = true,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
+ const workspaceActive=useWorkspaceActive();
+  useEffect(()=>{if(!workspaceActive)setOpen(false);},[workspaceActive]);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(-1);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -56,7 +62,9 @@ export function SearchableSelect({
     [orderedOptions, query],
   );
   const selectedOption = orderedOptions.find((option) => option.value === value) || null;
-  const isDisabled = disabled || options.length === 0;
+  const isDisabled = disabled || (!onSearchChange && options.length === 0);
+
+  useEffect(() => { onSearchChange?.(query); }, [query, onSearchChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -102,9 +110,9 @@ export function SearchableSelect({
   };
 
   return (
-    <Popover.Root open={open} onOpenChange={changeOpen} modal>
+    <Popover.Root open={open && workspaceActive} onOpenChange={changeOpen} modal>
       <Popover.Trigger asChild>
-        <button
+        <Button variant="secondary"
           type="button"
           role="combobox"
           id={id}
@@ -115,6 +123,8 @@ export function SearchableSelect({
           aria-invalid={invalid || undefined}
           disabled={isDisabled}
           className={styles.trigger}
+          data-accent={selectedOption?.accent ? "true" : undefined}
+          style={{ "--option-accent": selectedOption?.accent } as CSSProperties}
           onKeyDown={(event) => {
             if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
               event.preventDefault();
@@ -134,7 +144,7 @@ export function SearchableSelect({
           <svg className={`${styles.chevron} ${open ? styles.chevronOpen : ""}`} viewBox="0 0 20 20" aria-hidden="true">
             <path d="m6 8 4 4 4-4" />
           </svg>
-        </button>
+        </Button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
@@ -166,7 +176,7 @@ export function SearchableSelect({
               className={styles.searchInput}
             />
             {query ? (
-              <button type="button" className={styles.clear} onClick={() => setQuery("")} aria-label={clearSearchLabel}>×</button>
+              <Button variant="secondary" type="button" className={styles.clear} onClick={() => setQuery("")} aria-label={clearSearchLabel}>×</Button>
             ) : null}
           </div>
           <div id={listboxId} role="listbox" aria-label={ariaLabel} className={styles.listbox}>
@@ -175,7 +185,7 @@ export function SearchableSelect({
               const selected = option.value === value;
               const active = index === activeIndex;
               return (
-                <button
+                <Button variant="secondary"
                   key={`${option.value}-${index}`}
                   id={`${listboxId}-option-${index}`}
                   type="button"
@@ -184,6 +194,7 @@ export function SearchableSelect({
                   disabled={option.disabled}
                   data-active={active ? "true" : undefined}
                   className={styles.option}
+                  style={{ "--option-accent": option.accent } as CSSProperties}
                   onPointerMove={() => !option.disabled && setActiveIndex(index)}
                   onClick={() => selectOption(option)}
                 >
@@ -193,7 +204,7 @@ export function SearchableSelect({
                     {option.description ? <span className={styles.optionDescription}>{option.description}</span> : null}
                   </span>
                   {selected ? <span className={styles.check} aria-hidden="true">✓</span> : null}
-                </button>
+                </Button>
               );
             })}
           </div>

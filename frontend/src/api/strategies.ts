@@ -1,8 +1,10 @@
 import http, { API_BASE, readApiError } from "@/api/client";
+import {researchBrowser} from './research-browser';
 import type {
   StrategyCatalogItem,
   StrategyCloneCreate,
-  StrategyConfigUpdate,
+  StrategyVersionCreate,
+  StrategyStatus,
   StrategyCreate,
   StrategyDeleteOut,
   StrategyFeatureSupport,
@@ -10,6 +12,10 @@ import type {
   StrategyOut,
   StrategyRuntimeOut,
   StrategyValidation,
+  StrategyFamilyPage,
+  StrategyOriginKind,
+  StrategyType,
+  StrategyUsage,
 } from "@/types/strategy";
 
 export const STRATEGY_DELETE_CLOSE_REQUIRED_PREFIX =
@@ -21,6 +27,7 @@ export async function createStrategy(
   payload: StrategyCreate,
   idempotencyKey?: string
 ): Promise<StrategyOut> {
+  if(payload.project_id)return researchBrowser<StrategyOut>('/api/strategies',{method:'POST',headers:idempotencyKey?{'Idempotency-Key':idempotencyKey}:{},body:JSON.stringify(payload)});
   const res = await fetch(`${API_BASE}/api/strategies`, {
     method: "POST",
     headers: {
@@ -63,8 +70,28 @@ export function validateStrategy(payload: StrategyCreate): Promise<StrategyValid
   });
 }
 
-export function listStrategies(): Promise<StrategyOut[]> {
-  return http<StrategyOut[]>("/api/strategies", { method: "GET" });
+export function listStrategies(options?: { currentOnly?: boolean }): Promise<StrategyOut[]> {
+  return http<StrategyOut[]>(`/api/strategies${options?.currentOnly ? "?current_only=true" : ""}`, { method: "GET" });
+}
+
+export function listStrategyFamilies(options: {
+  q?: string;
+  strategyType?: StrategyType;
+  status?: StrategyStatus;
+  origin?: StrategyOriginKind;
+  limit?: number;
+  offset?: number;
+} = {}): Promise<StrategyFamilyPage> {
+  const query = new URLSearchParams({ limit: String(options.limit ?? 20), offset: String(options.offset ?? 0) });
+  if (options.q?.trim()) query.set("q", options.q.trim());
+  if (options.strategyType) query.set("strategy_type", options.strategyType);
+  if (options.status) query.set("status", options.status);
+  if (options.origin) query.set("origin", options.origin);
+  return http<StrategyFamilyPage>(`/api/strategies/families?${query}`, { method: "GET" });
+}
+
+export function getStrategyUsage(strategyId: string): Promise<StrategyUsage> {
+  return http<StrategyUsage>(`/api/strategies/${encodeURIComponent(strategyId)}/usage?limit=20`, { method: "GET" });
 }
 
 export function getStrategyCatalog(): Promise<StrategyCatalogItem[]> {
@@ -99,13 +126,25 @@ export function renameStrategy(
   });
 }
 
-export function updateStrategyConfig(
-  strategyId: string,
-  payload: StrategyConfigUpdate
+export function listStrategyVersions(strategyId: string): Promise<StrategyOut[]> {
+  return http<StrategyOut[]>(`/api/strategies/${encodeURIComponent(strategyId)}/versions`, { method: "GET" });
+}
+
+export function createStrategyVersion(
+  strategyId: string, payload: StrategyVersionCreate, idempotencyKey: string,
 ): Promise<StrategyOut> {
-  return http<StrategyOut>(`/api/strategies/${strategyId}/config`, {
-    method: "PATCH",
-    body: JSON.stringify(payload),
+  return http<StrategyOut>(`/api/strategies/${encodeURIComponent(strategyId)}/versions`, {
+    method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey }, body: JSON.stringify(payload),
+  });
+}
+
+export function setCurrentStrategy(strategyId: string): Promise<StrategyOut> {
+  return http<StrategyOut>(`/api/strategies/${encodeURIComponent(strategyId)}/set-current`, { method: "POST" });
+}
+
+export function updateStrategyStatus(strategyId: string, status: StrategyStatus): Promise<StrategyOut> {
+  return http<StrategyOut>(`/api/strategies/${encodeURIComponent(strategyId)}/status`, {
+    method: "PATCH", body: JSON.stringify({ status }),
   });
 }
 

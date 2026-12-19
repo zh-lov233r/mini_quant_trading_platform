@@ -149,12 +149,13 @@ def encode_wire(dataset: PreparedDataset, path: Path, metadata: dict[int, dict[s
         target[selected, 7], target[selected, 8] = item["listed"], item["delisted"]
 
 
-def shard_manifests(instrument_ids: list[int], start: date, end: date) -> list[dict[str, Any]]:
+def shard_manifests(instrument_ids: list[int], start: date, end: date, *, bounded: bool = False) -> list[dict[str, Any]]:
     buckets: dict[int, list[int]] = {}
     for identity in sorted(set(instrument_ids)):
         buckets.setdefault(identity // INSTRUMENT_BUCKET_SIZE, []).append(identity)
     return [{"read_path_revision": READ_PATH_REVISION, "instrument_ids": ids,
-             "date_range": [date(year, 1, 1).isoformat(), date(year, 12, 31).isoformat()]}
+             "date_range": [(max(start, date(year, 1, 1)) if bounded else date(year, 1, 1)).isoformat(),
+                            (min(end, date(year, 12, 31)) if bounded else date(year, 12, 31)).isoformat()]}
             for year in range(start.year, end.year + 1) for ids in buckets.values()]
 
 
@@ -512,7 +513,8 @@ def _build_pipeline_chunk(
     performance: dict[str, Any],
 ) -> tuple[PreparedDataset, int, int]:
     start, end = map(date.fromisoformat, manifest["date_range"])
-    parts = shard_manifests([int(value) for value in manifest["instrument_ids"]], start, end)
+    parts = shard_manifests([int(value) for value in manifest["instrument_ids"]], start, end,
+        bounded=manifest.get('bounded_source_reads', False))
 
     def load_part(part: dict[str, Any]) -> tuple[PreparedDataset, bool]:
         if stop.is_set():

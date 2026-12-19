@@ -247,6 +247,17 @@ def get_historical_data(
 
     stmt = text(
         f"""
+        WITH candidate_instruments AS MATERIALIZED (
+            SELECT id AS instrument_id
+            FROM instruments
+            WHERE ticker_canonical IN :symbols
+            UNION
+            SELECT instrument_id
+            FROM symbol_history
+            WHERE symbol IN :symbols
+              AND valid_from <= :end_date
+              AND (valid_to IS NULL OR valid_to >= :start_date)
+        )
         SELECT
             COALESCE(sh.symbol, instr.ticker_canonical) AS symbol,
             e.instrument_id,
@@ -258,7 +269,8 @@ def get_historical_data(
             {px_close} AS close_px,
             e.volume,
             e.trades
-        FROM eod_bars e
+        FROM candidate_instruments ci
+        JOIN eod_bars e ON e.instrument_id = ci.instrument_id
         JOIN instruments instr
           ON instr.id = e.instrument_id
         LEFT JOIN symbol_history sh

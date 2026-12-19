@@ -40,6 +40,11 @@ export function buildStrategyCloneDraft(source: StrategyOut): StrategyCloneDraft
   }
 
   const params = cloneRecord({ ...source.params });
+  const signal = params.signal;
+  if (source.strategy_type === "support_resistance" && signal && typeof signal === "object"
+      && "min_line_span_sessions" in signal) {
+    delete signal.min_line_span_sessions;
+  }
   const metadataDescription = getPathValue(params, "metadata.description");
   params.universe = { symbols: [], selection_mode: "all_common_stock" };
   return {

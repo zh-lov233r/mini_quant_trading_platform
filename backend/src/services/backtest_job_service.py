@@ -10,7 +10,7 @@ import time
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.core.db import SessionLocal
@@ -20,6 +20,7 @@ from src.models.tables import (
     ExperimentTrial,
     PortfolioSnapshot,
     ResearchExperiment,
+    ResearchPlan,
     Signal,
     StrategyRun,
     Transaction,
@@ -48,6 +49,7 @@ BACKTEST_FINALIZING_STAGES = {
     "backtest_details",
     "committing",
 }
+BACKTEST_PREPARING_STAGES = {"input_validation", "input_loading", "warmup"}
 
 
 class BacktestVerificationError(RuntimeError):
@@ -164,6 +166,8 @@ def normalize_backtest_progress(
         if preserve_finalizing_detail and raw_finalizing_stage in BACKTEST_FINALIZING_STAGES
         else None
     )
+    raw_preparing_stage = str(raw.get("preparing_stage") or "")
+    preparing_stage = raw_preparing_stage if phase in {"preparing", "failed", "cancelled"} and raw_preparing_stage in BACKTEST_PREPARING_STAGES else None
     completed_items = _optional_nonnegative_int(raw.get("completed_items"))
     total_items = _optional_nonnegative_int(raw.get("total_items"))
     if not preserve_finalizing_detail:
@@ -178,6 +182,7 @@ def normalize_backtest_progress(
         "total_days": _optional_nonnegative_int(total_days),
         "trade_date": str(raw["trade_date"]) if raw.get("trade_date") else None,
         "finalizing_stage": finalizing_stage,
+        "preparing_stage": preparing_stage,
         "completed_items": completed_items,
         "total_items": total_items,
         "attempt": max(0, int(attempt or 0)),
@@ -259,9 +264,26 @@ def eligible_queued_job_count(db: Session, *, now: datetime | None = None) -> in
             .where(
                 BacktestJob.status == "queued",
                 BacktestJob.available_at <= observed_at,
+                _research_job_eligible(),
             )
         ).scalar_one()
     )
+
+
+def _research_job_eligible():
+    return or_(BacktestJob.source != "research", exists(select(ExperimentTrial.id)
+        .join(ResearchExperiment, ResearchExperiment.id == ExperimentTrial.experiment_id)
+        .where(ExperimentTrial.id == BacktestJob.experiment_trial_id,
+            ResearchExperiment.status.in_({"queued", "running"}),
+            ResearchExperiment.run_manifest["technical_failure"].as_string().is_(None))))
+
+
+def _lock_job_research(db, job, *, skip_locked=False):
+    if job.source != "research" or job.experiment_trial_id is None:
+        return None
+    from src.services.research_experiment_service import lock_research_experiment
+    experiment_id = db.scalar(select(ExperimentTrial.experiment_id).where(ExperimentTrial.id == job.experiment_trial_id))
+    return lock_research_experiment(db, experiment_id, skip_locked=skip_locked)
 
 
 def enqueue_backtest_job(
@@ -319,6 +341,12 @@ def retry_failed_backtest_job(db: Session, run_id: UUID) -> StrategyRun:
     verification: dict[str, Any] | None = None
     aggregate: dict[str, Any] | None = None
     if job.source == "verification":
+        if original_payload.get('research_plan_id'):
+            from src.models.tables import ResearchPlan
+            from src.research.service import get
+            from src.research.adoption import require_verification_budget
+            plan = get(db, ResearchPlan, original_payload['research_plan_id'], lock=True)
+            require_verification_budget(db, plan)
         candidate_id = original_payload.get("candidate_id")
         candidate = db.get(ExperimentCandidate, UUID(str(candidate_id))) if candidate_id else None
         if candidate is None:
@@ -414,6 +442,10 @@ def recover_expired_jobs(db: Session, *, now: datetime | None = None) -> int:
     )
     experiment_ids: set[UUID] = set()
     for job in jobs:
+        _lock_job_research(db, job)
+        db.refresh(job)
+        if job.status != "running":
+            continue
         run = db.get(StrategyRun, job.run_id)
         if job.cancel_requested_at is not None:
             job.status = "cancelled"
@@ -422,7 +454,7 @@ def recover_expired_jobs(db: Session, *, now: datetime | None = None) -> int:
                 run.status = "cancelled"
                 run.finished_at = observed_at
                 run.error_message = "backtest cancelled after worker lease expired"
-        elif job.attempt < job.max_attempts:
+        elif job.source != "research" and job.attempt < job.max_attempts:
             job.status = "queued"
             job.available_at = observed_at
             job.progress = _job_progress(job, "queued", percent=0.0, now=observed_at)
@@ -434,6 +466,7 @@ def recover_expired_jobs(db: Session, *, now: datetime | None = None) -> int:
         else:
             job.status = "failed"
             job.error_message = "backtest worker lease expired and retry budget was exhausted"
+            job.payload = {**job.payload, "failure": {"error_code": "worker_lease_expired", "stage": job.progress.get("phase")}}
             job.progress = _job_progress(job, "failed", percent=None, preserve=True, now=observed_at)
             if run is not None:
                 run.status = "failed"
@@ -443,6 +476,7 @@ def recover_expired_jobs(db: Session, *, now: datetime | None = None) -> int:
         job.claimed_at = None
         job.heartbeat_at = None
         job.lease_expires_at = None
+        _sync_verification_terminal(db, job)
         if run is not None and job.status in {"failed", "cancelled"}:
             experiment_id = _finalize_linked_trial(db, job, run)
             if experiment_id is not None:
@@ -464,13 +498,21 @@ def claim_next_backtest_job(
     recover_expired_jobs(db, now=now)
     stmt = (
         select(BacktestJob)
-        .where(BacktestJob.status == "queued", BacktestJob.available_at <= now)
+        .where(BacktestJob.status == "queued", BacktestJob.available_at <= now, _research_job_eligible())
         .order_by(BacktestJob.priority.desc(), BacktestJob.created_at, BacktestJob.id)
         .limit(1)
     )
-    if db.bind is not None and db.bind.dialect.name == "postgresql":
-        stmt = stmt.with_for_update(skip_locked=True)
     job = db.execute(stmt).scalar_one_or_none()
+    if job is None:
+        db.rollback()
+        return None
+    if job.source == "research":
+        experiment = _lock_job_research(db, job, skip_locked=True)
+        if experiment is None or experiment.status not in {"queued", "running"} or (experiment.run_manifest or {}).get("technical_failure"):
+            db.rollback()
+            return None
+    job = db.scalar(select(BacktestJob).where(BacktestJob.id == job.id, BacktestJob.status == "queued")
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if job is None:
         db.rollback()
         return None
@@ -481,6 +523,7 @@ def claim_next_backtest_job(
         if run is not None:
             run.status = "cancelled"
             run.finished_at = now
+        _sync_verification_terminal(db, job)
         db.commit()
         return None
     job.status = "running"
@@ -581,9 +624,12 @@ def _finalize_linked_trial(db: Session, job: BacktestJob, run: StrategyRun) -> U
         trial.error_message = job.error_message
     else:
         trial.status = "failed"
-        trial.error_code = "trial_failed"
+        trial.error_code = (job.payload.get("failure") or {}).get("error_code", "trial_failed")
         trial.error_message = job.error_message
     trial.finished_at = datetime.now(UTC)
+    if job.status == "failed":
+        from src.services.research_experiment_service import stop_on_trial_failure
+        stop_on_trial_failure(db, trial, stage=(job.payload.get("failure") or {}).get("stage"))
     return trial.experiment_id
 
 
@@ -680,6 +726,15 @@ def _cancel_candidate_verification(db: Session, payload: dict[str, Any]) -> None
     candidate.aggregate_metrics = aggregate
 
 
+def _sync_verification_terminal(db: Session, job: BacktestJob) -> None:
+    if job.source != "verification":
+        return
+    if job.status == "failed":
+        _fail_candidate_verification(db, dict(job.payload or {}), job.error_message or "Verification failed")
+    elif job.status == "cancelled":
+        _cancel_candidate_verification(db, dict(job.payload or {}))
+
+
 def execute_backtest_job(
     job_id: UUID,
     *,
@@ -696,6 +751,16 @@ def execute_backtest_job(
         job = db.get(BacktestJob, job_id)
         if job is None or job.status != "running" or job.claimed_by != worker_id:
             return
+        if job.cancel_requested_at is not None:
+            raise BacktestCancelledError("backtest cancelled before execution")
+        payload = dict(job.payload or {})
+        prepared = payload.get("prepared_dataset") if job.source in {"research", "verification"} else None
+        forward_research = job.source == "research" and bool(
+            prepared and prepared["manifest"].get("research_scope_fingerprint")
+        )
+        if job.source == "verification" and payload.get("research_plan_id"):
+            from src.research.service import check_computation_budget, get
+            check_computation_budget(get(db, ResearchPlan, payload["research_plan_id"]))
         heartbeat_stop = Event()
         heartbeat_thread = Thread(
             target=_heartbeat_loop,
@@ -707,7 +772,6 @@ def execute_backtest_job(
         run = db.get(StrategyRun, job.run_id)
         if run is None:
             raise ValueError("backtest run not found")
-        payload = dict(job.payload or {})
         # A retry starts from an empty run-scoped detail set. The shared
         # support/resistance materialization remains reusable.
         db.execute(delete(Signal).where(Signal.run_id == run.id))
@@ -719,7 +783,7 @@ def execute_backtest_job(
             nonlocal last_progress_key, last_progress_write
             now = time.monotonic()
             phase = str(progress.get("phase") or "running")
-            progress_key = (phase, str(progress.get("finalizing_stage") or ""))
+            progress_key = (phase, str(progress.get("finalizing_stage") or progress.get("preparing_stage") or ""))
             interval = progress_update_interval_seconds(progress)
             if progress_key == last_progress_key and now - last_progress_write < interval:
                 return
@@ -751,7 +815,10 @@ def execute_backtest_job(
             persist_level=payload.get("persist_level") or "full",
             cancel_check=lambda: _job_cancel_requested(job.id),
             progress_callback=report,
-            prepared_dataset=payload.get("prepared_dataset") if job.source == "research" else None,
+            prepared_dataset=prepared,
+            event_risk_context=payload.get('event_risk_context') if job.source == 'research' else None,
+            research_trial_id=job.experiment_trial_id if job.source == "research" else None,
+            required_validation_scope="forward_only" if forward_research else "full",
         )
         job = db.get(BacktestJob, job.id)
         run = db.get(StrategyRun, run.id)
@@ -759,7 +826,10 @@ def execute_backtest_job(
         # Progress is written through a separate heartbeat session while the
         # engine runs. Refresh before the terminal transition so finalizing
         # day counters are not replaced by this session's stale preparing JSON.
+        _lock_job_research(db, job)
         db.refresh(job)
+        if job.cancel_requested_at is not None:
+            raise BacktestCancelledError("backtest cancelled before completion")
         if job.source == "verification":
             _complete_candidate_verification(db, payload=payload, run=run)
         job.status = "completed"
@@ -781,20 +851,20 @@ def execute_backtest_job(
         job = db.get(BacktestJob, job_id)
         if job is None:
             raise
+        _lock_job_research(db, job)
+        db.refresh(job)
         run = db.get(StrategyRun, job.run_id)
+        failure_stage = job.progress.get("finalizing_stage") or job.progress.get("preparing_stage") or job.progress.get("phase")
         cancelled = isinstance(exc, BacktestCancelledError) or job.cancel_requested_at is not None
         if cancelled:
             job.status = "cancelled"
             job.error_message = str(exc)
             job.progress = _job_progress(job, "cancelled", percent=None, preserve=True)
-            if job.source == "verification":
-                _cancel_candidate_verification(db, dict(job.payload or {}))
         elif isinstance(exc, BacktestVerificationError):
             job.status = "failed"
             job.error_message = str(exc)[:2000]
             job.progress = _job_progress(job, "failed", percent=None, preserve=True)
-            _fail_candidate_verification(db, dict(job.payload or {}), job.error_message)
-        elif job.attempt < job.max_attempts:
+        elif job.source != "research" and job.attempt < job.max_attempts:
             job.status = "queued"
             job.available_at = datetime.now(UTC) + timedelta(seconds=5)
             job.error_message = str(exc)[:2000]
@@ -808,10 +878,14 @@ def execute_backtest_job(
             job.status = "failed"
             job.error_message = str(exc)[:2000]
             job.progress = _job_progress(job, "failed", percent=None, preserve=True)
+        if job.status == "failed":
+            job.payload = {**job.payload, "failure": {"error_code": getattr(exc, "code", "trial_failed"),
+                "stage": failure_stage}}
         job.claimed_by = None
         job.claimed_at = None
         job.heartbeat_at = None
         job.lease_expires_at = None
+        _sync_verification_terminal(db, job)
         if run is not None and job.status in {"failed", "cancelled"}:
             run.status = job.status
             run.finished_at = datetime.now(UTC)

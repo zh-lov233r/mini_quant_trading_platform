@@ -1,0 +1,4 @@
+.surface1 { padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--danger-bg); color: var(--danger); }
+.surface2 { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.surface3 { padding: 8px 12px; cursor: pointer; }
+.surface4 { color: var(--accent); }

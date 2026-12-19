@@ -394,6 +394,10 @@ def required_recent_bar_lookback_days(recent_bar_count: int) -> int:
     return max(RECENT_BAR_LOOKBACK_DAYS, estimated_calendar_days)
 
 
+def _float_or_none(value: Any) -> float | None:
+    return None if value is None else float(value)
+
+
 def _build_feature_snapshot(row: Dict[str, Any]) -> MarketSnapshot:
     symbol = str(row["symbol"]).upper()
     return {

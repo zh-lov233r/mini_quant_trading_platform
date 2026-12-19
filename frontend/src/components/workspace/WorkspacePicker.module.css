@@ -1,0 +1,2 @@
+.content { z-index:80; width:min(380px,calc(100vw - 24px)); max-height:min(560px,80dvh); overflow:auto; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--raised); color:var(--ink); box-shadow:var(--surface-shadow); }
+.content input { width:100%; }

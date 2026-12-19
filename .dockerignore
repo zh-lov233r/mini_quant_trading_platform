@@ -2,6 +2,10 @@
 .gitignore
 .DS_Store
 .venv
+.env
+.env.*
+**/.env
+**/.env.*
 __pycache__
 *.pyc
 *.pyo

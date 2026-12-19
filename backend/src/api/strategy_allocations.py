@@ -26,9 +26,9 @@ class StrategyAllocationUpsert(BaseModel):
     allocation_pct: float = Field(..., ge=0, le=1, description="该策略占组合的虚拟资金比例")
     capital_base: float | None = Field(default=None, ge=0, description="可选固定虚拟本金")
     allow_fractional: bool = Field(default=True)
-    auto_run_enabled: bool = Field(default=True, description="是否参与每日自动调度")
+    auto_run_enabled: bool = Field(default=False, description="是否参与每日自动调度")
     notes: str | None = Field(default=None, max_length=500)
-    status: str = Field(default="active")
+    status: str = Field(default="draft")
 
 
 class StrategyAllocationOut(BaseModel):
@@ -104,6 +104,9 @@ def list_strategy_allocations(
 
 @router.post("", response_model=StrategyAllocationOut, status_code=status.HTTP_200_OK)
 def upsert_strategy_allocation(payload: StrategyAllocationUpsert, db: Session = Depends(get_db)):
+    from src.research import projects
+    from src.research.service import ResearchError
+    projects.scope_lock(db)
     strategy = db.get(Strategy, payload.strategy_id)
     if strategy is None:
         raise HTTPException(status_code=404, detail="strategy not found")
@@ -112,6 +115,14 @@ def upsert_strategy_allocation(payload: StrategyAllocationUpsert, db: Session = 
     portfolio = get_strategy_portfolio_by_name(db, portfolio_name)
     if portfolio is None:
         raise HTTPException(status_code=404, detail="strategy portfolio not found")
+    if portfolio.project_id is not None:
+        try:
+            projects.require_active(db, portfolio.project_id)
+        except ResearchError as exc:
+            db.rollback()
+            raise HTTPException(exc.status, detail=exc.payload()) from exc
+    if portfolio.status == 'draft' and (payload.status != 'draft' or payload.auto_run_enabled):
+        raise HTTPException(422, detail="Draft portfolios require draft allocations with automatic execution disabled")
     existing = db.execute(
         select(StrategyAllocation)
         .where(StrategyAllocation.strategy_id == payload.strategy_id)

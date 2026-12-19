@@ -1,3 +1,5 @@
+import { useWorkspaceDomId } from "./workspace/WorkspaceTabContext";
+import surface from "./BottomReversalFields.module.css";
 import { useI18n } from "@/i18n/provider";
 import type { StrategyType } from "@/types/strategy";
 import { getPathValue, setPathValue, STRATEGY_GUIDANCE } from "@/utils/strategyCreateGuidance";
@@ -19,6 +21,7 @@ export default function BottomReversalFields({ type, params, onChange }: {
   params: Record<string, unknown>;
   onChange: (params: Record<string, unknown>) => void;
 }) {
+  const domId=useWorkspaceDomId();
   const { locale, messages } = useI18n();
   const copy = messages.strategyCreate;
   const supplemental = supplementalFields[type];
@@ -37,24 +40,24 @@ export default function BottomReversalFields({ type, params, onChange }: {
   }
   const targets = [1, 2, 3].map((stage) => Number(getPathValue(params, `risk.stage_${stage}_target_pct`)));
   if (!(targets[0] < targets[1] && targets[1] < targets[2] && targets[2] === 1)) errors["risk.stage_3_target_pct"] = copy.errors.stageTargets;
-  return <fieldset style={{ border: "1px solid #334155", borderRadius: 12, padding: 18 }}>
+  return <fieldset className={surface.surface1}>
     <legend>{locale === "zh-CN" ? "底部反转量化参数" : "Bottom reversal parameters"}</legend>
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
+    <div className={surface.surface2}>
       {fields.map((field) => {
         const text = copy.fields[field.key as keyof typeof copy.fields];
         const scale = field.kind === "percent" ? 100 : 1;
         const value = getPathValue(params, field.path);
         const error = errors[field.path];
-        const id = `bottom-${field.path}`;
-        return <div key={field.path} style={{ display: "grid", gap: 6, alignContent: "start" }}>
+        const id = domId(`bottom-${field.path}`);
+        return <div key={field.path} className={surface.surface3}>
           <label htmlFor={id}>{text.label}{scale === 100 ? " (%)" : ""}</label>
           <input id={id} type="number" required value={typeof value === "number" ? value * scale : ""}
             min={field.min == null ? undefined : field.min * scale} max={field.max == null ? undefined : field.max * scale}
             step={field.integer ? 1 : "any"} aria-invalid={Boolean(error)} aria-describedby={`${id}-help`}
             ref={(input) => { input?.setCustomValidity(error || ""); }}
             onChange={(event) => onChange(setPathValue(params, field.path, event.target.value === "" ? "" : Number(event.target.value) / scale))}
-            style={{ width: "100%", minWidth: 0, padding: 10, color: "inherit", background: "transparent", border: `1px solid ${error ? "#f87171" : "#475569"}`, borderRadius: 8 }} />
-          <small id={`${id}-help`} style={{ color: error ? "#f87171" : "#94a3b8" }}>{error || text.hint}</small>
+            className={surface.inline1} style={{ border: `1px solid ${error ? "var(--danger)" : "var(--control-line)"}` }} />
+          <small id={`${id}-help`} style={{ color: error ? "var(--danger)" : "var(--muted)" }}>{error || text.hint}</small>
         </div>;
       })}
     </div>

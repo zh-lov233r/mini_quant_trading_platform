@@ -1,5 +1,5 @@
-import Link from 'next/link';
-import { useRouter } from 'next/router';
+import Link from '@/components/workspace/WorkspaceLink';
+import { useWorkspaceRouter as useRouter } from '@/components/workspace/WorkspaceTabContext';
 import { useI18n } from '@/i18n/provider';
 import type { BacktestResearchContext as Context } from '@/types/backtest';
 import { safeExperimentReturn } from '@/utils/researchNavigation';

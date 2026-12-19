@@ -59,7 +59,7 @@ class PaperAccountIsolationServiceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.db.close()
 
-    def test_report_warns_for_recent_external_orders_without_active_conflict(self) -> None:
+    def test_report_blocks_when_local_position_is_missing_at_broker(self) -> None:
         self._add_local_transaction(
             symbol="AAPL",
             side="BUY",
@@ -92,7 +92,8 @@ class PaperAccountIsolationServiceTests(unittest.TestCase):
             ],
         )
 
-        self.assertEqual(report["status"], "warning")
+        self.assertEqual(report["status"], "blocked")
+        self.assertEqual(report["position_mismatch_count"], 1)
         self.assertEqual(report["recent_external_order_count"], 1)
         self.assertEqual(report["active_external_order_count"], 0)
         self.assertFalse(report["active_external_position_count"])

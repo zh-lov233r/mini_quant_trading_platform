@@ -67,6 +67,8 @@ CREATE INDEX IF NOT EXISTS idx_backtest_worker_managers_heartbeat
 CREATE TABLE IF NOT EXISTS market_data_maintenance_state (
     id INTEGER PRIMARY KEY DEFAULT 1,
     status VARCHAR(16) NOT NULL DEFAULT 'ready',
+    validation_scope VARCHAR(16) NOT NULL DEFAULT 'full' CONSTRAINT ck_market_data_validation_scope CHECK (validation_scope IN ('full', 'forward_only')),
+    quality_report JSONB NOT NULL DEFAULT '{}'::jsonb,
     owner_token UUID,
     requested_at TIMESTAMPTZ,
     started_at TIMESTAMPTZ,

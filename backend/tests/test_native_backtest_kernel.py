@@ -743,6 +743,52 @@ class NativeBacktestKernelTests(unittest.TestCase):
         self.assertEqual(result.trades["entry_signal_features_json"][1], "")
         self.assertTrue(all(math.isnan(float(value)) for value in result.trades["stage_target_pct"]))
 
+    def _cash_fill_result(self, cash, mark, *, position_cap=1.0, **costs):
+        days = []
+        for offset in range(2):
+            day = date(2025, 1, 1) + timedelta(days=offset)
+            snapshots = {f"S{i:02d}": self._momentum_snapshot(day, i, signal=True) for i in (1, 2)}
+            for snapshot in snapshots.values():
+                snapshot.update(open=mark, high=max(mark, 12.0), low=min(mark, 8.0))
+            days.append((day, snapshots))
+        runtime = self._runtime()
+        runtime["params"]["risk"].update(max_positions=2, position_size_pct=position_cap)
+        return quant_kernel.run_backtest(self._dataset(days), runtime, {"initial_cash": cash,
+            "commission_bps": 0.0, "commission_min": 0.0, "slippage_bps": 0.0, **costs})
+
+    def test_cash_exhaustion_never_creates_roundoff_positions(self) -> None:
+        # Both signs of one-ulp settlement error, including percentage/minimum fees.
+        for cash, mark, bps, minimum, slippage in (
+            (1000.0, 3.14, 0.0, 0.0, 0.0),
+            (1000.0, 49.73, 0.0, 0.0, 0.0),
+            (1000.0, 119.01, 1.0, 0.0, 5.0),
+            (1000.0, 49.73, 1.0, 0.0, 5.0),
+            (100.0, 11.1, 1.0, 1.0, 10.0),
+            (1000.0, 7.4, 1.0, 1.0, 10.0),
+        ):
+            with self.subTest(cash=cash, mark=mark, costs=(bps, minimum, slippage)):
+                result = self._cash_fill_result(cash, mark, commission_bps=bps,
+                    commission_min=minimum, slippage_bps=slippage)
+                self.assertEqual(result.trades["instrument_id"].tolist(), [1])
+                self.assertEqual(result.trades["session_index"].tolist(), [1])
+                self.assertEqual(result.trades["signal_session_index"].tolist(), [0])
+                self.assertEqual(result.equity["cash"][-1], 0.0)
+                self.assertEqual(result.equity["holdings_count"][-1], 1)
+                self.assertEqual(result.positions["instrument_id"].tolist(), [1])
+                self.assertAlmostEqual(float(result.trades["gross_notional"][0]
+                    + result.trades["fee"][0]), cash, delta=4 * math.ulp(cash))
+
+    def test_real_small_cash_and_high_price_fractional_positions_are_preserved(self) -> None:
+        for cash, mark in ((1e-12, 119.01), (100.0, 1e15)):
+            with self.subTest(cash=cash, mark=mark):
+                result = self._cash_fill_result(cash, mark, position_cap=0.5)
+                self.assertEqual(result.trades["instrument_id"].tolist(), [1, 2])
+                self.assertEqual(result.equity["holdings_count"][-1], 2)
+                self.assertTrue(np.all(result.trades["quantity"] > 0.0))
+                self.assertTrue(np.all(result.trades["quantity"] < 1e-10))
+                np.testing.assert_allclose(result.trades["quantity"], [cash * 0.5 / mark] * 2,
+                    rtol=1e-15, atol=0.0)
+
     def test_delisted_missing_position_is_written_off(self) -> None:
         days = self._market_days()
         days[0][1]["AAA"]["delisted_at"] = date(2025, 1, 2)
@@ -1526,6 +1572,31 @@ class NativeBacktestKernelTests(unittest.TestCase):
             first_signal["support_resistance"]["selected_setup"],
             "support_bounce",
         )
+
+        # SR resizes after the generic estimate; its final cash debit must obey
+        # the same settlement rule or a second eligible symbol acquires dust.
+        two_symbol_days = copy.deepcopy(days)
+        for _, snapshots in two_symbol_days:
+            snapshots["OTHER"] = {**copy.deepcopy(snapshots["TEST"]),
+                "instrument_id": 2, "symbol": "OTHER"}
+        hydration = dataset.sidecar["support_resistance_hydration"]["1"]
+        fully_invested = copy.deepcopy(runtime)
+        fully_invested["params"]["universe"]["symbols"] = ["TEST", "OTHER"]
+        fully_invested["params"]["risk"].update(
+            max_positions=2, position_size_pct=1.0, risk_per_trade_pct=0.05)
+        for execution_open in (101.06, 102.1):
+            with self.subTest(execution_open=execution_open):
+                for values in two_symbol_days[-1][1].values():
+                    values["open"] = execution_open
+                two_symbols = self._dataset(two_symbol_days)
+                two_symbols.sidecar["support_resistance_hydration"] = {
+                    "1": copy.deepcopy(hydration), "2": copy.deepcopy(hydration)}
+                settled = quant_kernel.run_backtest(two_symbols, fully_invested, {
+                    "initial_cash": 1000.0, "commission_bps": 1.0, "commission_min": 0.0,
+                    "slippage_bps": 5.0, "start_date": date(2025, 1, 2), "end_date": date(2025, 1, 3)})
+                self.assertEqual(settled.trades["instrument_id"].tolist(), [1])
+                self.assertEqual(settled.equity["cash"][-1], 0.0)
+                self.assertEqual(settled.equity["holdings_count"][-1], 1)
 
 
 if __name__ == "__main__":

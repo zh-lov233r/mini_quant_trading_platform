@@ -1,4 +1,5 @@
-import { useRouter } from "next/router";
+import surface from "./edit.module.css";
+import { useWorkspaceRouter as useRouter } from "@/components/workspace/WorkspaceTabContext";
 import { useEffect, useState } from "react";
 
 import { getStrategy } from "@/api/strategies";
@@ -7,7 +8,7 @@ import StrategyForm from "@/components/StrategyForm";
 import { DialogGroup as ContextGroup, DialogLink as ContextLink, DialogLinks as ContextLinks, DialogNote as ContextNote, DialogStack as ContextStack, DialogStat as ContextStat, DialogStats as ContextStats, WorkspaceDialog } from "@/components/workspace/WorkspaceDialog";
 import { useI18n } from "@/i18n/provider";
 import type { StrategyOut } from "@/types/strategy";
-
+import { strategyLibraryMessages } from "@/i18n/messages/strategy-library";
 
 export default function EditStrategyPage() {
   const router = useRouter();
@@ -52,11 +53,11 @@ export default function EditStrategyPage() {
 
   return (
     <AppShell
-      title={isZh ? "编辑策略参数" : "Edit Strategy Parameters"}
+      title={isZh ? "创建策略新版本" : "Create Strategy Version"}
       subtitle={
         isZh
-          ? "直接修改策这条策略的参数、说明和状态。保存后，回测和后续执行会读取这份更新后的配置"
-          : "Update the persisted parameters, description, and status for this strategy. Once saved, backtests and future execution reads will use the refreshed configuration"
+          ? "修改参数并保存为同一策略的新草稿版本；原版和已有运行引用保持不变。"
+          : "Save changed parameters as a new draft version in the same family. The original and existing run references remain unchanged."
       }
       actions={
         <>
@@ -68,7 +69,7 @@ export default function EditStrategyPage() {
             <WorkspaceDialog triggerLabel={isZh ? "策略摘要" : "Strategy Summary"} title={isZh ? "策略上下文" : "Strategy Context"}>
               <ContextStack>
                 <ContextGroup title={strategy.name}><ContextStats><ContextStat label={isZh ? "技术类型" : "Technical type"} value={strategy.strategy_type} /><ContextStat label={isZh ? "版本" : "Version"} value={`v${strategy.version}`} /><ContextStat label={isZh ? "状态" : "Status"} value={strategy.status} /></ContextStats></ContextGroup>
-                <ContextGroup title={isZh ? "保存影响" : "Save Impact"}><ContextNote>{isZh ? "保存后，新回测和后续执行会读取更新后的配置；既有历史回测保持不变。" : "New backtests and future execution use the updated configuration; existing historical runs remain unchanged."}</ContextNote></ContextGroup>
+                <ContextGroup title={isZh ? "保存影响" : "Save Impact"}><ContextNote>{isZh ? "新版本不会自动设为当前，也不会替换已有回测、信号或 Paper 配置。" : "The new version does not automatically become current or replace existing backtest, signal or Paper configurations."}</ContextNote></ContextGroup>
                 <ContextGroup title={isZh ? "快速入口" : "Quick Links"}><ContextLinks><ContextLink href={`/strategies/${encodeURIComponent(strategy.id)}`}>{isZh ? "策略详情" : "Strategy detail"}</ContextLink><ContextLink href="/backtests">{isZh ? "回测工作台" : "Backtest workspace"}</ContextLink></ContextLinks></ContextGroup>
               </ContextStack>
             </WorkspaceDialog>
@@ -77,9 +78,9 @@ export default function EditStrategyPage() {
       }
     >
       {loading ? <p>{isZh ? "加载中..." : "Loading..."}</p> : null}
-      {error ? <p style={{ color: "#fda4af" }}>{error}</p> : null}
+      {error ? <p className={surface.surface1}>{error}</p> : null}
       {!loading && !error && strategy ? (
-        <StrategyForm mode="edit" initialStrategy={strategy} />
+        strategy.execution_unavailable_reason ? <p role="alert">{strategy.execution_unavailable_reason === "algorithm_revision_unknown" ? strategyLibraryMessages[locale].unknownExplanation : strategyLibraryMessages[locale].unavailableExplanation}</p> : <StrategyForm mode="edit" initialStrategy={strategy} />
       ) : null}
     </AppShell>
   );

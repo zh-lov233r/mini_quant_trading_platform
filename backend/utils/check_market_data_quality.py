@@ -3,8 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from statistics import median
 from typing import Any, Iterable
@@ -14,6 +15,9 @@ from dotenv import load_dotenv
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+from src.services.corporate_action_service import inspect_corporate_actions, inspect_forward_adjusted_actions
 MIN_COMPLETE_RATIO = 0.90
 MAX_DAILY_COUNT_CHANGE = 0.05
 
@@ -28,6 +32,20 @@ CRITICAL_COUNT_QUERIES = {
         SELECT count(*) FROM eod_bars
         WHERE open_fa IS NULL OR high_fa IS NULL OR low_fa IS NULL OR close_fa IS NULL
            OR open_ba IS NULL OR high_ba IS NULL OR low_ba IS NULL OR close_ba IS NULL
+           OR fwd_factor IS NULL OR bwd_factor IS NULL
+    """,
+    "invalid_adjusted_prices": """
+        SELECT count(*) FROM eod_bars
+        WHERE NOT (open_fa > 0 AND open_fa < 'Infinity'::float8
+           AND high_fa > 0 AND high_fa < 'Infinity'::float8
+           AND low_fa > 0 AND low_fa < 'Infinity'::float8
+           AND close_fa > 0 AND close_fa < 'Infinity'::float8
+           AND open_ba > 0 AND open_ba < 'Infinity'::float8
+           AND high_ba > 0 AND high_ba < 'Infinity'::float8
+           AND low_ba > 0 AND low_ba < 'Infinity'::float8
+           AND close_ba > 0 AND close_ba < 'Infinity'::float8
+           AND fwd_factor > 0 AND fwd_factor < 'Infinity'::float8
+           AND bwd_factor > 0 AND bwd_factor < 'Infinity'::float8)
     """,
     "invalid_ohlcv_rows": """
         SELECT count(*) FROM eod_bars
@@ -113,6 +131,16 @@ CRITICAL_COUNT_QUERIES = {
     """,
 }
 
+FORWARD_PRICE_QUERIES = {
+    'missing_adjusted_prices': """SELECT count(*) FROM eod_bars
+        WHERE open_fa IS NULL OR high_fa IS NULL OR low_fa IS NULL OR close_fa IS NULL OR fwd_factor IS NULL""",
+    'invalid_adjusted_prices': """SELECT count(*) FROM eod_bars
+        WHERE NOT (open_fa>0 AND open_fa<'Infinity'::float8 AND high_fa>0 AND high_fa<'Infinity'::float8
+          AND low_fa>0 AND low_fa<'Infinity'::float8 AND close_fa>0 AND close_fa<'Infinity'::float8
+          AND fwd_factor>0 AND fwd_factor<'Infinity'::float8)
+          OR high_fa<GREATEST(open_fa,close_fa,low_fa) OR low_fa>LEAST(open_fa,close_fa,high_fa)""",
+}
+
 
 @dataclass(frozen=True)
 class DailyCount:
@@ -134,6 +162,8 @@ def parse_args() -> argparse.Namespace:
         help="Only assess data through this YYYY-MM-DD date.",
     )
     parser.add_argument("--market", choices=("US", "CN"), help="Scope coverage checks to one market; structural checks remain global.")
+    parser.add_argument('--validation-scope', choices=('full', 'forward_only'), default='full',
+        help='Select the readiness contract; a forward-only report still includes the unchanged global full result.')
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     parser.add_argument(
         "--strict",
@@ -207,7 +237,10 @@ def load_market_counts(conn, currency: str, as_of_date: date | None) -> list[Dai
     return counts
 
 
-def run_checks(conn: psycopg.Connection, *, as_of_date: date | None, market: str | None = None) -> dict[str, Any]:
+def run_checks(conn: psycopg.Connection, *, as_of_date: date | None, market: str | None = None,
+        validation_scope: str = 'full') -> dict[str, Any]:
+    if validation_scope not in {'full', 'forward_only'}:
+        raise ValueError('validation_scope must be full or forward_only')
     totals = {
         "eod_bars": scalar(conn, "SELECT count(*) FROM eod_bars"),
         "daily_features": scalar(conn, "SELECT count(*) FROM daily_features"),
@@ -218,6 +251,8 @@ def run_checks(conn: psycopg.Connection, *, as_of_date: date | None, market: str
     critical_counts = {
         name: scalar(conn, query) for name, query in CRITICAL_COUNT_QUERIES.items()
     }
+    action_report = inspect_corporate_actions(conn)
+    critical_counts["corporate_action_resolution_issues"] = len(action_report["issues"])
 
     warnings = []
     market_results = {}
@@ -323,20 +358,44 @@ def run_checks(conn: psycopg.Connection, *, as_of_date: date | None, market: str
                 }
             )
 
+    full_failures = [name for name, count in critical_counts.items() if count]
+    full_status = "FAIL" if full_failures else ("WARN" if warnings else "PASS")
+    global_full = dict(status=full_status, critical_counts=dict(critical_counts),
+        corporate_action_issues=action_report['issues'],
+        unsupported_legacy=action_report.get('unsupported_legacy', []), failures=full_failures)
+    excluded = dict(count=0, items=[], source_fingerprint=None)
+    if validation_scope == 'forward_only':
+        critical_counts.update({name: scalar(conn, query) for name, query in FORWARD_PRICE_QUERIES.items()})
+        ids = [row[0] for row in conn.execute('SELECT DISTINCT instrument_id FROM corporate_actions ORDER BY instrument_id')]
+        action_report = inspect_forward_adjusted_actions(conn, ids, position_instrument_ids=(),
+            position_start=None, position_end=None)
+        critical_counts['corporate_action_resolution_issues'] = len(action_report['issues'])
+        excluded = dict(count=len(action_report['excluded_non_dependency']),
+            items=action_report['excluded_non_dependency'], source_fingerprint=action_report['source_fingerprint'])
     failures = [name for name, count in critical_counts.items() if count]
     status = "FAIL" if failures else ("WARN" if warnings else "PASS")
     return {
+        'checked_at': datetime.now(UTC).isoformat(),
+        'validation_scope': validation_scope,
+        'global_full': global_full,
+        'excluded_non_dependency': excluded,
         "status": status,
         "totals": totals,
         "markets": market_results,
         "critical_counts": critical_counts,
+        "corporate_action_issues": action_report["issues"],
+        "unsupported_legacy": action_report.get("unsupported_legacy", []),
         "warnings": warnings,
         "failures": failures,
     }
 
 
 def print_text(result: dict[str, Any]) -> None:
-    print(f"Market data quality: {result['status']}")
+    print(f"Market data quality: {result['status']} scope={result['validation_scope']} global_full={result['global_full']['status']}")
+    if result.get('unsupported_legacy'):
+        print(f"Reviewed listed-share scope: {len(result['unsupported_legacy'])} prelisting group(s); legacy multiclass holdings remain unsupported.")
+    if result['excluded_non_dependency']['count']:
+        print(f"Forward-only non-dependencies: {result['excluded_non_dependency']['count']} source rows; original sources remain fingerprinted; BA is not certified.")
     print(
         "Totals: "
         f"eod_bars={result['totals']['eod_bars']} "
@@ -373,7 +432,7 @@ def main() -> None:
 
     with psycopg.connect(normalize_dsn(database_url)) as conn:
         conn.execute("SET TRANSACTION READ ONLY")
-        result = run_checks(conn, as_of_date=args.as_of_date, market=args.market)
+        result = run_checks(conn, as_of_date=args.as_of_date, market=args.market, validation_scope=args.validation_scope)
 
     if args.json:
         print(json.dumps(result, default=str, ensure_ascii=False, indent=2))

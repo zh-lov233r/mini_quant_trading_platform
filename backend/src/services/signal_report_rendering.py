@@ -19,6 +19,48 @@ def report_link(doc):
     return doc["report_url"]
 
 
+def buy_counts(doc):
+    if "buy_signal_count" in doc["summary"]:
+        return doc["summary"]["buy_signal_count"], doc["summary"]["buy_stock_count"]
+    # Previously published documents stay immutable; derive their buy summary on read.
+    buying=[o for o in doc["observations"] if o["direction"]=="bullish" and o["passes_signal_filters"]]
+    return len(buying),len({o["instrument_id"] for o in buying})
+
+
+def result_label(doc):
+    zh=doc["language"]=="zh-CN"
+    status=doc["summary"]["status"]
+    if status=="failed":return "计算失败" if zh else "Scan failed"
+    if status=="cancelled":return "扫描已取消" if zh else "Scan cancelled"
+    if any(s["status"]=="failed" for s in doc["strategy_sections"]):
+        return "部分策略失败，覆盖不完整" if zh else "Partial strategy failure; incomplete coverage"
+    if status!="completed" or any(s["coverage"].get("not_evaluated",0)>0 for s in doc["strategy_sections"]):
+        return "覆盖不完整" if zh else "Incomplete coverage"
+    if buy_counts(doc)[0]==0:return "当日无买入信号" if zh else "No buy signals for this session"
+    return "买入信号" if zh else "Buy signals"
+
+
+def strategy_line(section, zh):
+    coverage=section["coverage"]
+    line=f"{section['name'] or section['strategy_type']} · v{section['version']} · {section['status']} · "
+    line+=("覆盖：" if zh else "Coverage: ")+f"{coverage.get('evaluated',0)}/{coverage.get('expected',0)}"
+    if coverage.get("not_evaluated"):
+        line+=("；未覆盖：" if zh else "; not evaluated: ")+str(coverage["not_evaluated"])
+    if coverage.get("reasons"):line+=" · "+str(coverage["reasons"])
+    if section.get("error"):line+=" · "+section["error"]
+    return line
+
+
+def summary_lines(doc):
+    zh=doc["language"]=="zh-CN"
+    signals,stocks=buy_counts(doc)
+    lines=[f"{doc['market']} · {doc['session_date']} · {result_label(doc)}",
+           ("有效买入信号 / 去重股票：" if zh else "Buy signals / distinct stocks: ")+f"{signals} / {stocks}",
+           ("通过筛选的观察 / 股票：" if zh else "Passing observations / instruments: ")+f"{doc['summary']['observation_count']} / {doc['summary']['instrument_count']}"]
+    lines.append(("到期时间：" if zh else "Expires: ")+(doc.get("expires_at") or ("等待可信交易日历" if zh else "Waiting for a trusted market calendar") if doc.get("retention_sessions") else ("手动报告，无自动到期" if zh else "Manual report; no automatic expiry")))
+    return lines
+
+
 def snapshot_drawing(doc, observation):
     from reportlab.graphics.shapes import Drawing,Line,Rect,String,Circle
     from reportlab.lib.colors import HexColor
@@ -65,15 +107,12 @@ def render(doc,fmt,*,summary_only=False):
             writer.writerow(values)
         return output.getvalue().encode("utf-8-sig")
     title=("信号观察报告" if zh else "Signal observation report")+" · "+doc["name"]
-    lines=[f"{doc['market']} · {doc['session_date']} · {doc['summary']['status']}",
-           ("信号 / 股票：" if zh else "Observations / instruments: ")+f"{doc['summary']['observation_count']} / {doc['summary']['instrument_count']}"]
-    retention=("到期时间：" if zh else "Expires: ")+(doc.get("expires_at") or ("等待可信交易日历" if zh else "Waiting for a trusted market calendar") if doc.get("retention_sessions") else ("手动报告，无自动到期" if zh else "Manual report; no automatic expiry"))
-    lines.append(retention)
+    lines=summary_lines(doc)
     if fmt=="html":
         details=""
         if not summary_only:
             details="".join("<section><h2>"+escape(o["symbol_as_of"]+" · "+o["strategy_name"]+" · "+o["event_type"])+"</h2><pre style='white-space:pre-wrap;overflow-wrap:anywhere'>"+escape(json.dumps(o["evidence"],ensure_ascii=False,indent=2))+"</pre></section>" for o in doc["observations"])
-        sections="".join(f"<li>{escape(s['name'] or s['strategy_type'])}: {escape(s['status'])} · {escape(str(s['coverage']))}</li>" for s in doc["strategy_sections"])
+        sections="".join(f"<li>{escape(strategy_line(s,zh))}</li>" for s in doc["strategy_sections"])
         return (f'<!doctype html><html lang="{doc["language"]}"><meta charset="utf-8"><title>{escape(title)}</title><body>'
             f'<h1>{escape(title)}</h1>'+"".join(f"<p>{escape(line)}</p>" for line in lines)+f"<ul>{sections}</ul>{details}"
             f'<p><a href="{escape(report_link(doc),quote=True)}">'+("查看报告与 K 线" if zh else "Open report and charts")+"</a></p>"
@@ -96,8 +135,7 @@ def render(doc,fmt,*,summary_only=False):
         story.append(Paragraph(escape(report_link(doc)),styles["BodyText"]))
         for section in doc["strategy_sections"]:
             heading=Paragraph(escape(section["name"] or section["strategy_type"]),styles["Heading2"])
-            coverage=section["coverage"]
-            detail=f"{section['status']} · {coverage.get('evaluated',0)}/{coverage.get('expected',0)} · {coverage.get('reasons',{})}"
+            detail=strategy_line(section,zh)
             story += [Spacer(1,12),KeepTogether([heading,Paragraph(escape(detail),styles["BodyText"])])]
             for o in doc["observations"]:
                 if o["strategy_run_id"]!=section["id"]:continue

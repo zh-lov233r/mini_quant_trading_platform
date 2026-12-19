@@ -228,55 +228,20 @@ class StrategyDeleteFlowTests(unittest.TestCase):
             str(client.submissions[0]["client_order_id"]).startswith("paper-cleanup-")
         )
 
-    def test_delete_strategy_requires_confirmation_when_positions_exist(self) -> None:
-        broker_position = StrategyDeleteBrokerPosition(
-            paper_account_id=self.account.id,
-            paper_account_name=self.account.name,
-            symbol="AAPL",
-            portfolio_names=(self.portfolio.name,),
-            strategy_qty=5.0,
-            broker_qty=5.0,
-            close_qty=5.0,
-            close_side="sell",
-        )
-
-        with patch(
-            "src.api.strategies.inspect_strategy_delete_broker_positions",
-            return_value=[broker_position],
-        ):
-            with self.assertRaises(HTTPException) as captured:
-                delete_strategy(self.strategy.id, close_positions=False, db=self.db)
-
-        self.assertEqual(captured.exception.status_code, 409)
-        self.assertIn(STRATEGY_DELETE_CLOSE_REQUIRED_PREFIX, str(captured.exception.detail))
-        self.assertIsNotNone(self.db.get(Strategy, self.strategy.id))
-
-    def test_delete_strategy_closes_positions_then_deletes_when_confirmed(self) -> None:
-        broker_position = StrategyDeleteBrokerPosition(
-            paper_account_id=self.account.id,
-            paper_account_name=self.account.name,
-            symbol="AAPL",
-            portfolio_names=(self.portfolio.name,),
-            strategy_qty=5.0,
-            broker_qty=5.0,
-            close_qty=5.0,
-            close_side="sell",
-        )
-
-        with patch(
-            "src.api.strategies.inspect_strategy_delete_broker_positions",
-            return_value=[broker_position],
-        ), patch(
-            "src.api.strategies.close_strategy_delete_broker_positions",
-            return_value=[{"id": "cleanup-order-1"}],
-        ) as mock_close:
-            result = delete_strategy(self.strategy.id, close_positions=True, db=self.db)
-
-        self.assertEqual(result.strategy_id, self.strategy.id)
-        self.assertEqual(result.deleted_transactions, 1)
-        self.assertEqual(result.deleted_allocations, 1)
-        self.assertIsNone(self.db.get(Strategy, self.strategy.id))
-        mock_close.assert_called_once()
+    def test_referenced_strategy_cannot_be_deleted_even_with_close_permission(self) -> None:
+        for close_positions in (False, True):
+            with self.subTest(close_positions=close_positions), patch(
+                "src.api.strategies.inspect_strategy_delete_broker_positions"
+            ) as inspect_positions, patch(
+                "src.api.strategies.close_strategy_delete_broker_positions"
+            ) as close:
+                with self.assertRaises(HTTPException) as captured:
+                    delete_strategy(self.strategy.id, close_positions=close_positions, db=self.db)
+                self.assertEqual(captured.exception.status_code, 409)
+                self.assertIn('strategy_version_referenced', captured.exception.detail)
+                self.assertIsNotNone(self.db.get(Strategy, self.strategy.id))
+                inspect_positions.assert_not_called()
+                close.assert_not_called()
 
 
 if __name__ == "__main__":

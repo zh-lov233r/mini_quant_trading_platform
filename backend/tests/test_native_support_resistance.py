@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
 import math
+import sys
 import unittest
 
 import quant_kernel
@@ -39,8 +40,7 @@ def _oracle_fit_pivot_line(
     signal_cfg: dict[str, object],
 ) -> tuple[list[Pivot], float, float, float, float] | None:
     minimum = int(signal_cfg["min_line_pivots"])
-    minimum_span = int(signal_cfg["min_line_span_sessions"])
-    if len(pivots) < minimum or pivots[-1].session_index - pivots[0].session_index < minimum_span:
+    if len(pivots) < minimum:
         return None
     half_life = int(signal_cfg["decay_half_life"])
     weights = {
@@ -56,7 +56,7 @@ def _oracle_fit_pivot_line(
             )
             for left_index, left in enumerate(items)
             for right in items[left_index + 1 :]
-            if right.session_index - left.session_index >= minimum_span
+            if right.session_index != left.session_index
         ]
         if not slopes:
             return None
@@ -80,7 +80,7 @@ def _oracle_fit_pivot_line(
         if abs(pivot.price - (initial_intercept + initial_slope * pivot.session_index))
         <= tolerance * pivot.atr
     ]
-    if len(inliers) < minimum or inliers[-1].session_index - inliers[0].session_index < minimum_span:
+    if len(inliers) < minimum:
         return None
     refined = fit(inliers)
     if refined is None:
@@ -264,7 +264,6 @@ class NativeSupportResistanceParityTests(unittest.TestCase):
             "pivot_right_bars",
             "detection_window",
             "min_line_pivots",
-            "min_line_span_sessions",
             "max_zones_per_kind",
             "pivot_tolerance_atr",
             "line_inlier_tolerance_atr",
@@ -273,19 +272,35 @@ class NativeSupportResistanceParityTests(unittest.TestCase):
             "decay_half_life",
         )
         expected = {
-            "implementation_revision": 14,
+            "implementation_revision": 15,
             "regime_logic_revision": 4,
             **{key: self.signal[key] for key in keys},
         }
         actual = self.native.normalized_detector_params({"signal": self.signal})
 
-        self.assertEqual(self.native.DETECTOR_IMPLEMENTATION_REVISION, 14)
+        self.assertEqual(self.native.DETECTOR_IMPLEMENTATION_REVISION, 15)
         self.assertEqual(self.native.REGIME_LOGIC_REVISION, 4)
         self.assertEqual(
             self.native.ENTRY_CHANNEL_SEMANTICS,
             "support_upper_to_resistance_lower_v1",
         )
         self.assertEqual(actual, expected)
+        with self.assertRaisesRegex(ValueError, "min_line_span_sessions"):
+            normalize_strategy_params("support_resistance", {"signal": {"min_line_span_sessions": 10}})
+
+    def test_stored_price_rounding_boundaries_and_signed_zero(self) -> None:
+        edges = (0., 5e-11, 1.5e-10, 1.23456789015, 99999.99999999995, 1e5)
+        for edge in edges:
+            for neighbor in (math.nextafter(edge, -math.inf), edge, math.nextafter(edge, math.inf)):
+                for value in (neighbor, -neighbor):
+                    with self.subTest(value=value):
+                        self.assertEqual(self.native.stored_zone_price(value).hex(),
+                                         _oracle_stored_zone_price(value).hex())
+        for value in (sys.float_info.max, -sys.float_info.max):
+            self.assertEqual(self.native.stored_zone_price(value), value)
+        for value in (math.inf, -math.inf, math.nan):
+            with self.assertRaisesRegex(ValueError, "finite"):
+                self.native.stored_zone_price(value)
 
     def test_numeric_24_10_half_up_and_geometry_match_python(self) -> None:
         for value in (
@@ -415,20 +430,35 @@ class NativeSupportResistanceParityTests(unittest.TestCase):
                 "total_weight": total_weight,
             },
         )
-        two_pivot_fit = self.native.fit_pivot_line(
-            [asdict(self._pivot(0, 100.0)), asdict(self._pivot(10, 101.0))],
-            20,
-            self.signal,
-        )
-        self.assertIsNotNone(two_pivot_fit)
-        three_pivot_signal = {**self.signal, "min_line_pivots": 3}
-        self.assertIsNone(
-            self.native.fit_pivot_line(
-                [asdict(self._pivot(0, 100.0)), asdict(self._pivot(10, 101.0))],
-                20,
-                three_pivot_signal,
-            )
-        )
+    def test_two_distinct_sessions_define_a_line(self) -> None:
+        first = asdict(self._pivot(1, 100.0))
+        second = asdict(self._pivot(2, 100.125))
+        line = self.native.fit_pivot_line([first, second], 4, self.signal)
+        self.assertEqual(line["slope"], 0.125)
+        self.assertEqual(line["center"], 100.375)
+        self.assertIsNone(self.native.fit_pivot_line([first, first], 4, self.signal))
+        self.assertIsNone(self.native.fit_pivot_line([first, second], 4, {**self.signal, "min_line_pivots": 3}))
+
+    def test_short_zone_forms_only_on_right_pivot_confirmation(self) -> None:
+        state = SupportResistanceSymbolState()
+        signal = {**self.signal, "pivot_left_bars": 3, "pivot_right_bars": 4}
+        first_day = date(2025, 3, 3)
+        dates = [first_day + timedelta(days=i) for i in range(18)
+                 if (first_day + timedelta(days=i)).weekday() < 5]
+        for i, day in enumerate(dates):
+            bar = {**self._bar(i, close=103.0), "dt_ny": day, "high": 104.0,
+                   "low": {3: 99.0, 8: 99.5, 12: 100.2, 13: 100.3}.get(i, 102.0)}
+            advance_symbol(state, bar, signal, self.risk)
+            if i < 12:
+                self.assertFalse(state.zones)
+            elif i == 12:
+                zone, = state.zones.values()
+                self.assertEqual((zone.first_pivot_date, zone.last_pivot_date), (dates[3], dates[8]))
+                self.assertEqual((zone.valid_from, zone.center, zone.touch_count), (day, 99.9, 0))
+        zone, = state.zones.values()
+        self.assertEqual(zone.touch_count, 1)
+        self.assertEqual([event["event_date"] for event in state.events if event["event_type"] == "touch"],
+                         [dates[13].isoformat()])
 
     def test_entry_channel_selection_projection_and_gate_match_python(self) -> None:
         far_support = self._zone("far-support", "support", 95.0)

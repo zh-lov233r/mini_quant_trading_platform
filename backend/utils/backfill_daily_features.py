@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import date
@@ -636,6 +637,20 @@ def backfill_daily_features(
     end_bound = date.fromisoformat(end_date) if end_date else None
 
     with psycopg.connect(_psycopg_dsn(database_url)) as read_conn, psycopg.connect(_psycopg_dsn(database_url)) as write_conn:
+        started = time.perf_counter()
+        expected = read_conn.execute("""WITH scope AS (
+            SELECT instrument_id, count(*) AS input_rows,
+                   count(*) FILTER (WHERE (%s::date IS NULL OR dt_ny >= %s)) AS output_rows
+            FROM eod_bars
+            WHERE (%s::date IS NULL OR dt_ny <= %s)
+              AND (%s::bigint[] IS NULL OR instrument_id=ANY(%s))
+            GROUP BY instrument_id ORDER BY instrument_id LIMIT %s
+        ) SELECT count(*),coalesce(sum(input_rows),0),coalesce(sum(output_rows),0) FROM scope""",
+            (start_bound, start_bound, end_bound, end_bound,
+             instrument_ids or None, instrument_ids or None, instrument_limit)).fetchone()
+        print(f"[features:input_validation] expected_instruments={expected[0]} "
+              f"expected_input_rows={expected[1]} expected_output_rows={expected[2]} "
+              f"elapsed_seconds={time.perf_counter() - started:.3f}", flush=True)
         with write_conn.cursor() as cur:
             cur.execute(CREATE_STAGE_SQL)
         write_conn.commit()
@@ -643,6 +658,7 @@ def backfill_daily_features(
         staged_rows: list[tuple] = []
         processed_instruments = 0
         upserted_rows = 0
+        reading_seconds = computation_seconds = persistence_seconds = 0.0
 
         bar_groups = _group_by_instrument(
             _iter_bars(
@@ -652,21 +668,28 @@ def backfill_daily_features(
                 instrument_ids,
             )
         )
-        for bars in bar_groups:
-            if instrument_limit is not None and processed_instruments >= instrument_limit:
+        while instrument_limit is None or processed_instruments < instrument_limit:
+            phase_started = time.perf_counter()
+            bars = next(bar_groups, None)
+            reading_seconds += time.perf_counter() - phase_started
+            if bars is None:
                 break
             processed_instruments += 1
 
+            phase_started = time.perf_counter()
             feature_rows = _compute_features_for_instrument(
                 bars=bars,
                 start_date=start_bound,
                 end_date=end_bound,
             )
+            computation_seconds += time.perf_counter() - phase_started
             staged_rows.extend(feature_rows)
             upserted_rows += len(feature_rows)
 
             if len(staged_rows) >= batch_rows:
+                phase_started = time.perf_counter()
                 _flush_stage(write_conn, staged_rows)
+                persistence_seconds += time.perf_counter() - phase_started
                 staged_rows.clear()
                 print(
                     f"Processed instruments={processed_instruments} upserted_rows={upserted_rows}",
@@ -674,11 +697,17 @@ def backfill_daily_features(
                 )
 
         if staged_rows:
+            phase_started = time.perf_counter()
             _flush_stage(write_conn, staged_rows)
+            persistence_seconds += time.perf_counter() - phase_started
             print(
                 f"Processed instruments={processed_instruments} upserted_rows={upserted_rows}",
                 flush=True,
             )
+        print(f"[features:completed] instruments={processed_instruments} committed_rows={upserted_rows} "
+              f"input_loading_seconds={reading_seconds:.3f} computation_seconds={computation_seconds:.3f} "
+              f"persistence_seconds={persistence_seconds:.3f} elapsed_seconds={time.perf_counter() - started:.3f}",
+              flush=True)
 
     return processed_instruments, upserted_rows
 

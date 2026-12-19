@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { BacktestTransactionOut } from "@/types/backtest";
 import {
   BacktestTransactionPageError,
+  formatBacktestQuantity,
+  matchBacktestPositionLifecycles,
   mergeBacktestTransactions,
   nextVisibleItemCount,
   streamBacktestTransactionPages,
@@ -71,5 +73,75 @@ describe("backtest transaction pagination", () => {
   it("advances visible windows without exceeding the total", () => {
     expect(nextVisibleItemCount(10, 25, 10)).toBe(20);
     expect(nextVisibleItemCount(20, 25, 10)).toBe(25);
+  });
+});
+
+describe("continuous fractional lifecycle matching", () => {
+  function fill(id: string, side: "BUY" | "SELL", qty: number, day: number, fee = 0): BacktestTransactionOut {
+    return { id, ts: `2025-01-${String(day).padStart(2, "0")}T14:30:00Z`, symbol: "MSI", side, qty, price: side === "BUY" ? 100 : 110, fee };
+  }
+
+  it("closes the real MSI tiny buy/sell instead of leaving a phantom open lot", () => {
+    const qty = 2.835704595607984e-15;
+    const rows = matchBacktestPositionLifecycles([fill("sell", "SELL", qty, 2), fill("buy", "BUY", qty, 1)]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ qty, entry: { id: "buy" }, exit: { id: "sell" } });
+  });
+
+  it("keeps FIFO quantities and proportional fees for normal partial fills", () => {
+    const transactions = [fill("buy1", "BUY", 10, 1, 1), fill("buy2", "BUY", 5, 2, 0.5), fill("sell", "SELL", 12, 3, 1.2)];
+    const original = structuredClone(transactions);
+    const rows = matchBacktestPositionLifecycles(transactions);
+    expect(rows.map(row => [row.entry.id, row.exit?.id || null, row.qty])).toEqual([
+      ["buy1", "sell", 10], ["buy2", "sell", 2], ["buy2", null, 3],
+    ]);
+    expect(rows.map(row => row.entryFee)).toEqual([1, 0.2, 0.3]);
+    expect(rows[0].exitFee).toBeCloseTo(1, 14);
+    expect(rows[1].exitFee).toBeCloseTo(0.2, 14);
+    expect(transactions).toEqual(original);
+  });
+
+  it("does not create open lots from ordinary floating subtraction tails", () => {
+    for (const transactions of [
+      [fill("buy", "BUY", 0.3, 1), fill("sell1", "SELL", 0.1, 2), fill("sell2", "SELL", 0.2, 3)],
+      [fill("buy1", "BUY", 0.1, 1), fill("buy2", "BUY", 0.2, 2), fill("sell", "SELL", 0.3, 3)],
+    ]) {
+      const rows = matchBacktestPositionLifecycles(transactions);
+      expect(rows).toHaveLength(2);
+      expect(rows.every(row => row.exit !== null)).toBe(true);
+      expect(rows.reduce((total, row) => total + row.qty, 0)).toBeCloseTo(0.3, 15);
+    }
+  });
+
+  it("preserves an independent tiny lot beside a rounded normal fill", () => {
+    const qty = 2.835704595607984e-15;
+    const transactions = [fill("buy1", "BUY", 0.1, 1), fill("buy2", "BUY", 0.2, 2), fill("tiny", "BUY", qty, 3), fill("normal-sell", "SELL", 0.3, 4)];
+    const open = matchBacktestPositionLifecycles(transactions).filter(row => row.exit === null);
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({ qty, entry: { id: "tiny" } });
+    const closed = matchBacktestPositionLifecycles([...transactions, fill("tiny-sell", "SELL", qty, 5)]);
+    expect(closed).toHaveLength(3);
+    expect(closed.every(row => row.exit !== null)).toBe(true);
+    expect(closed[2]).toMatchObject({ qty, entry: { id: "tiny" }, exit: { id: "tiny-sell" } });
+  });
+
+  it("retains a genuine small partial position without an absolute share cutoff", () => {
+    const rows = matchBacktestPositionLifecycles([fill("buy", "BUY", 1e-12, 1), fill("sell", "SELL", 4e-13, 2)]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].qty).toBe(4e-13);
+    expect(rows[1].exit).toBeNull();
+    expect(rows[1].qty).toBeCloseTo(6e-13, 27);
+  });
+
+  it("displays nonzero tiny quantities with round-trip significant digits in both locales", () => {
+    const qty = 2.835704595607984e-15;
+    for (const locale of ["zh-CN", "en-US"]) {
+      const text = formatBacktestQuantity(qty, locale);
+      expect(text).toMatch(/E-15$/);
+      expect(Number(text)).toBe(qty);
+      expect(formatBacktestQuantity(1000.125, locale)).toBe("1,000.125");
+      expect(formatBacktestQuantity(0, locale)).toBe("0");
+      expect(formatBacktestQuantity(null, locale)).toBe("-");
+    }
   });
 });

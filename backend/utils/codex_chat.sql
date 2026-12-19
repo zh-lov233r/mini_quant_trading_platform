@@ -1,7 +1,14 @@
+CREATE TABLE IF NOT EXISTS knowledge_workspaces (
+	id VARCHAR(64) NOT NULL,
+	created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+	PRIMARY KEY (id)
+);
+
 CREATE TABLE IF NOT EXISTS codex_conversations (
 	id VARCHAR(64) NOT NULL,
 	topic_id VARCHAR(64),
 	project_id VARCHAR(64),
+	knowledge_id VARCHAR(64),
 	context_fingerprint VARCHAR(64),
 	thread_id VARCHAR(128),
 	driver VARCHAR(24) NOT NULL,
@@ -13,11 +20,13 @@ CREATE TABLE IF NOT EXISTS codex_conversations (
 	block_reason VARCHAR(80),
 	created_at TIMESTAMP WITH TIME ZONE NOT NULL,
 	PRIMARY KEY (id),
-	CONSTRAINT ck_codex_conversation_owner CHECK ((topic_id IS NOT NULL AND project_id IS NULL AND id = topic_id) OR (project_id IS NOT NULL AND topic_id IS NULL AND id = project_id)),
+	CONSTRAINT ck_codex_conversation_owner CHECK ((topic_id IS NOT NULL AND project_id IS NULL AND knowledge_id IS NULL AND id = topic_id) OR (project_id IS NOT NULL AND topic_id IS NULL AND knowledge_id IS NULL AND id = project_id) OR (knowledge_id IS NOT NULL AND topic_id IS NULL AND project_id IS NULL AND id = knowledge_id)),
 	UNIQUE (topic_id),
 	FOREIGN KEY(topic_id) REFERENCES research_topics (id),
 	UNIQUE (project_id),
 	FOREIGN KEY(project_id) REFERENCES research_projects (id),
+	UNIQUE (knowledge_id),
+	FOREIGN KEY(knowledge_id) REFERENCES knowledge_workspaces (id),
 	UNIQUE (thread_id),
 	FOREIGN KEY(approved_plan_id) REFERENCES research_plans (id)
 );
@@ -29,10 +38,12 @@ CREATE TABLE IF NOT EXISTS codex_configurations (
 	model VARCHAR(128) NOT NULL,
 	effort VARCHAR(24) NOT NULL,
 	max_auto_turns INTEGER NOT NULL,
-	timeout_seconds INTEGER NOT NULL,
+	max_auto_tokens BIGINT,
+	timeout_seconds INTEGER,
 	created_at TIMESTAMP WITH TIME ZONE NOT NULL,
 	PRIMARY KEY (id),
 	CONSTRAINT uq_codex_config_revision UNIQUE (conversation_id, revision),
+	CONSTRAINT ck_codex_auto_tokens_positive CHECK (max_auto_tokens IS NULL OR max_auto_tokens > 0),
 	FOREIGN KEY(conversation_id) REFERENCES codex_conversations (id)
 );
 
@@ -103,3 +114,17 @@ CREATE TABLE IF NOT EXISTS codex_commands (
 	created_at TIMESTAMP WITH TIME ZONE NOT NULL,
 	PRIMARY KEY (id)
 );
+
+ALTER TABLE codex_configurations ADD COLUMN IF NOT EXISTS max_auto_tokens BIGINT;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'codex_configurations'::regclass
+          AND conname = 'ck_codex_auto_tokens_positive'
+    ) THEN
+        ALTER TABLE codex_configurations ADD CONSTRAINT ck_codex_auto_tokens_positive
+            CHECK (max_auto_tokens IS NULL OR max_auto_tokens > 0);
+    END IF;
+END $$;

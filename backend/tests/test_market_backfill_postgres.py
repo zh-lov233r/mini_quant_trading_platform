@@ -40,6 +40,34 @@ class MarketBackfillPostgresTests(TestCase):
         self.assertEqual(baseline,100)
         self.assertEqual(load_market_counts(self.conn,'CNY',date(2026,9,4))[0].rows,1)
 
+    def test_forward_repair_uses_first_bar_dependency_rule_and_preserves_ba(self):
+        from backend.utils import backfill_adjusted_prices as adjusted
+        from src.services.corporate_action_service import CorporateActionResolutionError
+        for name in ('corporate_actions', 'corporate_action_resolutions'):
+            self.conn.execute(f'CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING ALL)')
+        self.conn.execute("""INSERT INTO eod_bars(instrument_id,ts_utc,open_u,high_u,low_u,close_u,
+            open_ba,high_ba,low_ba,close_ba,bwd_factor)
+            VALUES (1,'2024-01-02 21:00Z',100,100,100,100,200,200,200,200,2),
+                   (1,'2024-01-03 21:00Z',50,50,50,50,200,200,200,200,4)""")
+        self.conn.execute("""INSERT INTO corporate_actions(instrument_id,action_type,ex_date,split_from,split_to)
+            VALUES (1,'split','2024-01-02',1,4),(1,'reverse_split','2024-01-02',9.72,1),
+                   (1,'split','2024-01-03',1,2)""")
+        with self.assertRaises(CorporateActionResolutionError):
+            adjusted._fetch_actions(self.conn, 1)
+        events = adjusted._fetch_actions(self.conn, 1, validation_scope='forward_only')
+        self.assertEqual([event.ex_date for event in events], [date(2024, 1, 3)])
+        before = self.conn.execute('SELECT dt_ny,bwd_factor,open_ba,high_ba,low_ba,close_ba FROM eod_bars ORDER BY dt_ny').fetchall()
+        rows = adjusted._compute_adjusted_rows(1, adjusted._fetch_bars(self.conn, 1), events, validation_scope='forward_only')
+        self.conn.execute(adjusted.CREATE_FORWARD_STAGE_SQL)
+        adjusted._flush_stage(self.conn, rows, validation_scope='forward_only')
+        self.assertEqual(self.conn.execute('SELECT close_fa FROM eod_bars ORDER BY dt_ny').fetchall(), [(50.0,), (50.0,)])
+        self.assertEqual(before, self.conn.execute('SELECT dt_ny,bwd_factor,open_ba,high_ba,low_ba,close_ba FROM eod_bars ORDER BY dt_ny').fetchall())
+        stored = {row[0]: row[1:] for row in self.conn.execute(adjusted.STORED_FORWARD_SQL, {'instrument_id': 1})}
+        self.assertEqual(adjusted.changed_adjustment_rows(rows, stored), [])
+        self.conn.execute("INSERT INTO eod_bars(instrument_id,ts_utc,close_u) VALUES (1,'2024-01-01 21:00Z',100)")
+        with self.assertRaises(CorporateActionResolutionError):
+            adjusted._fetch_actions(self.conn, 1, validation_scope='forward_only')
+
     def test_partial_session_blocked_then_weekend_revalidates_previous_day(self):
         self.bars(date(2026,9,3),100)
         self.bars(date(2026,9,4),1)

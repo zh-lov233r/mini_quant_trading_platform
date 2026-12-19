@@ -273,6 +273,7 @@ struct DatasetView {
     std::vector<std::int32_t> history_sessions;
     std::map<std::int64_t, std::map<std::int64_t, double>> split_adjustments;
     py::dict support_resistance_hydration;
+    py::object frozen_geometry = py::none();
     support_resistance::RiskContext support_risk_context;
 };
 
@@ -395,6 +396,16 @@ struct SignalRecord {
     support_resistance::JsonObject support_metadata;
     std::optional<support_resistance::EntryChannel> support_entry_channel;
     std::optional<support_resistance::Setup> support_setup_kind;
+    std::string event_risk_json;
+    bool event_risk_blocked = false;
+    bool event_risk_exit = false;
+};
+
+struct EventRiskGate {
+    bool block_entry;
+    bool exit_position;
+    std::vector<std::pair<std::int64_t, std::int64_t>> ranges;
+    std::string metadata_json;
 };
 
 struct SupportAuditRecord {
@@ -410,6 +421,9 @@ struct SupportAuditRecord {
 };
 
 struct KernelResult {
+    bool event_risk_enabled = false;
+    std::int64_t event_risk_blocked_entries = 0;
+    std::int64_t event_risk_exit_signals = 0;
     double initial_cash = 0.0;
     double final_equity = 0.0;
     double total_return = 0.0;
@@ -796,6 +810,7 @@ DatasetView parse_dataset(const py::object& dataset) {
             sidecar["support_resistance_hydration"]
         );
     }
+    if (sidecar.contains("frozen_sr_geometry")) view.frozen_geometry = sidecar["frozen_sr_geometry"];
     if (sidecar.contains("support_risk_context")) {
         view.support_risk_context = parse_support_risk_context(py::cast<py::dict>(sidecar["support_risk_context"]));
     }
@@ -2013,6 +2028,15 @@ struct BuyEstimate {
     double notional;
 };
 
+double cash_after_debit(double cash, double debit) {
+    const double remaining = cash - debit;
+    // Division, notional and fee rounding can leave either sign of cash dust.
+    // Scale to this debit, so genuine small balances and fractional lots survive.
+    const double tolerance = 4.0 * std::numeric_limits<double>::epsilon()
+        * std::max(std::abs(cash), std::abs(debit));
+    return std::abs(remaining) <= tolerance ? 0.0 : remaining;
+}
+
 BuyEstimate estimate_buy(double cash, double mark, const CostConfig& costs) {
     const double price = mark * (1.0 + costs.slippage_bps / 10'000.0);
     if (cash <= 0.0 || price <= 0.0) return {0.0, price, 0.0, 0.0};
@@ -2031,7 +2055,9 @@ BuyEstimate estimate_buy(double cash, double mark, const CostConfig& costs) {
     const double quantity = cash / (price * (1.0 + costs.commission_bps / 10'000.0));
     const double notional = quantity * price;
     const double fee = commission(notional, costs);
-    if (notional > 0.0 && fee >= costs.commission_min) return {quantity, price, fee, notional};
+    if (notional > 0.0 && notional * costs.commission_bps / 10'000.0 >= costs.commission_min) {
+        return {quantity, price, fee, notional};
+    }
     if (cash <= costs.commission_min) return {0.0, price, 0.0, 0.0};
     double minimum_quantity = (cash - costs.commission_min) / price;
     double minimum_notional = std::max(minimum_quantity, 0.0) * price;
@@ -2123,6 +2149,8 @@ double gross_exposure(
 }
 
 struct BacktestState {
+    std::map<std::pair<std::int64_t, std::int64_t>, EventRiskGate> event_risk;
+    std::set<std::int64_t> event_risk_sessions;
     StrategyConfig strategy;
     std::optional<UniversePolicy> universe_policy;
     double initial_cash;
@@ -2261,7 +2289,10 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
             const std::string instrument_key = std::to_string(instrument);
             const std::int64_t symbol_id = dataset.integers.at(row, kSymbolId);
             const std::string symbol = dataset.symbols.at(static_cast<std::size_t>(symbol_id));
-            if (dataset.support_resistance_hydration.contains(py::str(instrument_key))) {
+            if (!dataset.frozen_geometry.is_none()) {
+                hydrate_support_resistance_symbol_state(state,
+                    dataset.frozen_geometry(instrument).cast<py::dict>());
+            } else if (dataset.support_resistance_hydration.contains(py::str(instrument_key))) {
                 hydrate_support_resistance_symbol_state(
                     state,
                     py::cast<py::dict>(
@@ -2329,6 +2360,9 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
         result->warmup_ms += elapsed_milliseconds(warmup_started);
         for (std::size_t day = 0; day < sessions.size(); ++day) {
             const SessionRange& session = sessions[day];
+            if (result->event_risk_enabled && !state.event_risk_sessions.contains(session.date_ordinal)) {
+                throw std::invalid_argument("event risk calendar does not cover a backtest session");
+            }
             std::map<std::int64_t, py::ssize_t> rows;
             for (py::ssize_t row = session.begin; row < session.end; ++row) {
                 rows.emplace(dataset.integers.at(row, kInstrumentId), row);
@@ -2435,6 +2469,14 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
             });
             for (const SignalRecord* signal : buys) {
                 if (!signal->passes_threshold) continue;
+                const auto event_gate = state.event_risk.find({signal->date_ordinal, signal->instrument_id});
+                if (event_gate != state.event_risk.end() && std::any_of(
+                        event_gate->second.ranges.begin(), event_gate->second.ranges.end(),
+                        [&](const auto& window) { return window.first <= session.date_ordinal
+                            && session.date_ordinal < window.second; })) {
+                    ++result->event_risk_blocked_entries;
+                    continue;
+                }
                 auto position = positions.find(signal->instrument_id);
                 if (position != positions.end()) {
                     if (!signal->pattern_setup || !position->second.pattern_setup
@@ -2455,7 +2497,7 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 const double target = std::min(cash, incremental);
                 BuyEstimate order = estimate_buy(target, *mark, costs);
                 double cash_out = order.notional + order.fee;
-                if (order.quantity <= 0.0 || cash_out <= 0.0 || cash_out > cash) continue;
+                if (order.quantity <= 0.0 || cash_out <= 0.0 || cash_after_debit(cash, cash_out) < 0.0) continue;
                 if (strategy.kind == StrategyKind::SupportResistance) {
                     const double projected_lower = signal->entry_channel_lower
                         + signal->entry_channel_lower_slope;
@@ -2505,7 +2547,9 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                         continue;
                     }
                 }
-                cash -= cash_out;
+                const double remaining_cash = cash_after_debit(cash, cash_out);
+                if (remaining_cash < 0.0) continue;
+                cash = remaining_cash;
                 const double slippage = order.quantity * std::max(order.price - *mark, 0.0);
                 const double new_quantity = current_quantity + order.quantity;
                 const double current_average = position == positions.end()
@@ -2619,6 +2663,33 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                             session.session_index
                         );
                     }
+                    const auto event_gate = state.event_risk.find({session.date_ordinal,
+                        dataset.integers.at(row, kInstrumentId)});
+                    if (event_gate != state.event_risk.end()) {
+                        const auto& gate = event_gate->second;
+                        if (position_views[offset] && gate.exit_position
+                                && (!decision || decision->action != Action::Sell)) {
+                            decision = SignalRecord{session.session_index,
+                                dataset.integers.at(row, kInstrumentId), dataset.integers.at(row, kTimestampUs),
+                                static_cast<std::int32_t>(dataset.integers.at(row, kSymbolId)), Action::Sell,
+                                std::numeric_limits<double>::quiet_NaN(),
+                                std::numeric_limits<double>::quiet_NaN(), 0, true, "event_risk_exit"};
+                            decision->dataset_row = row;
+                            decision->date_ordinal = session.date_ordinal;
+                            decision->position = position_views[offset]->quantity;
+                            decision->average_entry_price = position_views[offset]->average_entry_price;
+                            decision->metadata_json = "{}";
+                            decision->event_risk_exit = true;
+                        }
+                        if (decision) {
+                            decision->event_risk_json = gate.metadata_json;
+                            if (decision->action == Action::Buy && gate.block_entry) {
+                                decision->event_risk_blocked = decision->passes_threshold;
+                                decision->passes_threshold = false;
+                                decision->reason = "event_risk_entry_blocked: " + decision->reason;
+                            }
+                        }
+                    }
                     if (!decision) return;
                     if (decision->action == Action::Buy && universe_policy
                         && universe_exclusions[offset] != UniverseExclusion::None) {
@@ -2635,6 +2706,8 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
             }
             std::vector<SignalRecord*> entries;
             for (SignalRecord& signal : current) {
+                result->event_risk_blocked_entries += signal.event_risk_blocked;
+                result->event_risk_exit_signals += signal.event_risk_exit;
                 if (signal.action == Action::Buy) entries.push_back(&signal);
             }
             std::sort(entries.begin(), entries.end(), [&dataset](const SignalRecord* left, const SignalRecord* right) {
@@ -2661,6 +2734,11 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                     signal.metadata_json = build_signal_metadata_json(
                         dataset, signal, strategy, strength_json
                     );
+                }
+                if (!signal.event_risk_json.empty()) {
+                    signal.metadata_json.pop_back();
+                    if (signal.metadata_json != "{") signal.metadata_json += ",";
+                    signal.metadata_json += "\"event_risk\":" + signal.event_risk_json + "}";
                 }
                 if (signal.action == Action::Buy) {
                     signal.entry_signal_features_json = build_entry_signal_features_json(
@@ -2855,11 +2933,42 @@ std::shared_ptr<BacktestState> create_backtest_state(
     const std::int64_t expected_sessions = expected_sessions_override > 0
         ? expected_sessions_override
         : static_cast<std::int64_t>(integer_or(options, "expected_sessions", 0));
-    return std::make_shared<BacktestState>(
+    auto state = std::make_shared<BacktestState>(
         std::move(config), std::move(universe_policy), initial_cash, costs,
         start, end, thread_count, expected_sessions,
         control_callback, finalizing_callback
     );
+    if (options.contains("event_risk")) {
+        const py::dict context = options["event_risk"].cast<py::dict>();
+        const py::dict policy = context["policy"].cast<py::dict>();
+        if (policy["version"].cast<std::string>() != "event-risk-v1") {
+            throw std::invalid_argument("unsupported event risk policy");
+        }
+        const auto dumps = py::module_::import("json").attr("dumps");
+        state->result->event_risk_enabled = true;
+        for (const auto item : context["sessions"].cast<py::list>()) {
+            const py::dict calendar = item.cast<py::dict>();
+            const auto value = py::module_::import("datetime").attr("date").attr("fromisoformat")(calendar["date"]);
+            state->event_risk_sessions.insert(value.attr("toordinal")().cast<std::int64_t>());
+        }
+        for (const auto item : context["gates"].cast<py::list>()) {
+            const py::dict row = item.cast<py::dict>();
+            EventRiskGate gate{row["block_entry"].cast<bool>(), row["exit_position"].cast<bool>(), {},
+                dumps(row["events"]).cast<std::string>()};
+            for (const auto range : row["ranges"].cast<py::list>()) {
+                const auto values = range.cast<std::vector<std::int64_t>>();
+                if (values.size() != 2 || values[0] >= values[1]) {
+                    throw std::invalid_argument("invalid event risk interval");
+                }
+                gate.ranges.emplace_back(values[0], values[1]);
+            }
+            const auto key = std::pair(row["date_ordinal"].cast<std::int64_t>(), row["instrument_id"].cast<std::int64_t>());
+            if (!state->event_risk.emplace(key, std::move(gate)).second) {
+                throw std::invalid_argument("duplicate event risk gate");
+            }
+        }
+    }
+    return state;
 }
 
 void consume_backtest_binding(
@@ -2929,6 +3038,7 @@ struct JsonColumn {
 }  // namespace
 
 void bind_backtest(py::module_& module) {
+    module.attr("EVENT_RISK_POLICY_VERSION") = "event-risk-v1";
     py::register_exception<BacktestCancelled>(module, "BacktestCancelledError");
     py::class_<JsonColumn>(module, "JsonColumn")
         .def("__len__", [](const JsonColumn& column) { return column.values->size(); })
@@ -2956,6 +3066,10 @@ void bind_backtest(py::module_& module) {
             result["total_slippage"] = value.total_slippage;
             result["trading_days"] = value.trading_days;
             result["delisting_zero_write_off"] = value.delisting_zero_write_off;
+            if (value.event_risk_enabled) {
+                result["event_risk_blocked_entries"] = value.event_risk_blocked_entries;
+                result["event_risk_exit_signals"] = value.event_risk_exit_signals;
+            }
             return result;
         })
         .def_property_readonly("performance", [](const KernelResult& value) {

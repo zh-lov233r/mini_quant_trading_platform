@@ -31,7 +31,7 @@ from src.core.db import SessionLocal
 from src.models.tables import PaperTradingAccount, StrategyPortfolio, StrategyRun
 from src.services.paper_trading_service import (
     PAPER_TRADING_TRIGGER_SCHEDULER,
-    process_pending_support_resistance_entries,
+    process_pending_paper_orders,
     run_multi_strategy_paper_trading,
 )
 from src.services.paper_portfolio_activation_service import (
@@ -58,15 +58,17 @@ class PaperTradingSchedulerConfig:
     poll_seconds: float
     submit_orders: bool
     continue_on_error: bool
+    reconcile_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> "PaperTradingSchedulerConfig":
         """Build scheduler config from environment variables."""
         return cls(
-            enabled=_env_bool("PAPER_TRADING_SCHEDULER_ENABLED", default=True),
+            reconcile_enabled=_env_bool("PAPER_TRADING_RECONCILIATION_ENABLED", default=False),
+            enabled=_env_bool("PAPER_TRADING_SCHEDULER_ENABLED", default=False),
             run_time_ny=_env_time("PAPER_TRADING_SCHEDULER_RUN_TIME_NY", default=time(hour=23, minute=30)),
             poll_seconds=_env_float("PAPER_TRADING_SCHEDULER_POLL_SECONDS", default=60.0, minimum=5.0),
-            submit_orders=_env_bool("PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS", default=True),
+            submit_orders=_env_bool("PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS", default=False),
             continue_on_error=_env_bool("PAPER_TRADING_SCHEDULER_CONTINUE_ON_ERROR", default=True),
         )
 
@@ -106,7 +108,7 @@ class PaperTradingDailyScheduler:
 
     async def start(self) -> None:
         """Start the background polling task if the scheduler is enabled."""
-        if not self.config.enabled:
+        if not self.config.enabled and not self.config.reconcile_enabled:
             log.info("Paper trading daily scheduler disabled")
             return
         if self._task is not None and not self._task.done():
@@ -168,9 +170,21 @@ class PaperTradingDailyScheduler:
         - it skips portfolios already run by the scheduler for that trade date
         """
         now_ny = datetime.now(NEW_YORK)
-        if self.config.submit_orders and time(hour=9, minute=30) <= now_ny.time():
+        if self.config.reconcile_enabled:
+            from src.services.paper_execution_service import reconcile_account
             with SessionLocal() as db:
-                process_pending_support_resistance_entries(db, now=now_ny)
+                account_ids = list(db.scalars(select(PaperTradingAccount.id)))
+            for account_id in account_ids:
+                try:
+                    with SessionLocal() as db:
+                        reconcile_account(db, account_id, apply=True)
+                except Exception:
+                    log.exception("Paper reconciliation failed for account=%s", account_id)
+        if not self.config.enabled:
+            return
+        if self.config.submit_orders:
+            with SessionLocal() as db:
+                process_pending_paper_orders(db, now=now_ny)
         latest_ready_trade_date = _latest_ready_daily_features_trade_date(now_ny.date())
         if latest_ready_trade_date is None:
             if self._last_no_data_log_date != now_ny.date():
@@ -205,9 +219,6 @@ class PaperTradingDailyScheduler:
         failed = 0
 
         for target in targets:
-            if _has_scheduler_run_for_trade_date(target.portfolio_name, trade_date):
-                skipped += 1
-                continue
 
             try:
                 with SessionLocal() as db:
@@ -220,7 +231,8 @@ class PaperTradingDailyScheduler:
                         auto_run_only=True,
                         trigger=PAPER_TRADING_TRIGGER_SCHEDULER,
                     )
-                completed += 1
+                completed += int(result.failed_runs == 0)
+                failed += int(result.failed_runs > 0)
                 log.info(
                     "Scheduled paper trading run completed for account=%s portfolio=%s on %s (%s/%s strategies completed, submit_orders=%s)",
                     target.account_name,
@@ -297,33 +309,6 @@ def _latest_ready_daily_features_trade_date(max_trade_date: date) -> date | None
             db,
             max_trade_date=max_trade_date,
         )
-
-
-def _has_scheduler_run_for_trade_date(portfolio_name: str, trade_date: date) -> bool:
-    """Check whether a portfolio already has a scheduler-triggered run that day.
-
-    This dedupes repeated polls so the scheduler can wake up many times without
-    submitting duplicate orders for the same portfolio and trade date.
-    """
-    normalized_portfolio = normalize_portfolio_name(portfolio_name)
-    with SessionLocal() as db:
-        runs = db.execute(
-            select(StrategyRun)
-            .where(StrategyRun.mode == "paper")
-            .where(StrategyRun.window_start == trade_date)
-            .order_by(StrategyRun.requested_at.desc())
-        ).scalars().all()
-
-    for run in runs:
-        paper_cfg = (run.config_snapshot or {}).get("paper_trading")
-        if not isinstance(paper_cfg, dict):
-            continue
-        run_portfolio = normalize_portfolio_name(paper_cfg.get("portfolio_name"))
-        if run_portfolio != normalized_portfolio:
-            continue
-        if str(paper_cfg.get("trigger") or "").strip() == PAPER_TRADING_TRIGGER_SCHEDULER:
-            return True
-    return False
 
 
 def _env_bool(name: str, *, default: bool) -> bool:

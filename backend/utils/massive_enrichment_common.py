@@ -5,6 +5,7 @@ import time
 import asyncio
 import aiohttp
 from datetime import date, datetime, timezone
+from http.client import IncompleteRead
 from urllib import error, parse, request
 
 
@@ -68,7 +69,7 @@ def fetch_json(
             if exc.code not in RETRYABLE_HTTP_STATUSES:
                 raise RuntimeError(f"Massive HTTP {exc.code}") from None
             failure = f"HTTP {exc.code}"
-        except (error.URLError, TimeoutError, ConnectionError) as exc:
+        except (error.URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
             failure = type(exc).__name__
         if attempt + 1 == MAX_FETCH_ATTEMPTS:
             raise RuntimeError(f"Massive request failed after {MAX_FETCH_ATTEMPTS} attempts ({failure})") from None

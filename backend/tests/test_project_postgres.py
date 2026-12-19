@@ -29,7 +29,8 @@ class ProjectPostgresTests(TestCase):
         self.key=uuid4().hex
         with Session(self.engine,expire_on_commit=False) as db:
             self.project=p.create(db,ProjectInput(name='Concurrency '+self.key,goal='Fixture'),self.key)['id']
-            self.topic=r.create_topic(db,TopicCreate(question='Fixture '+self.key),'topic'+self.key)['id'];db.commit()
+            self.other=p.create(db,ProjectInput(name='Target '+self.key,goal='Fixture'),'other'+self.key)['id']
+            self.topic=r.create_topic(db,TopicCreate(project_id=self.project, research_kind='new_strategy',question='Fixture '+self.key),'topic'+self.key)['id'];db.commit()
     def parallel(self,fn):
         def run(i):
             with Session(self.engine,expire_on_commit=False) as db:
@@ -37,7 +38,7 @@ class ProjectPostgresTests(TestCase):
                 except r.ResearchError as e:db.rollback();return e.code
         with ThreadPoolExecutor(max_workers=4) as pool:return list(pool.map(run,range(4)))
     def test_membership_compare_and_set_is_atomic(self):
-        results=self.parallel(lambda db,i:p.assign(db,self.topic,MembershipInput(project_id=self.project,previous_project_id=None),self.key+str(i)))
+        results=self.parallel(lambda db,i:p.assign(db,self.topic,MembershipInput(project_id=self.other,previous_project_id=self.project),self.key+str(i)))
         self.assertEqual(sum(isinstance(item,dict) for item in results),1)
         self.assertEqual(results.count('membership_changed'),3)
     def test_message_idempotency_and_scope_edit_conflict(self):
@@ -48,7 +49,7 @@ class ProjectPostgresTests(TestCase):
         self.assertEqual(len({item['id'] for item in results}),1)
         with Session(self.engine) as db:
             with self.assertRaisesRegex(r.ResearchError,'pending'):
-                p.assign(db,self.topic,MembershipInput(project_id=self.project,previous_project_id=None),'busy'+self.key)
+                p.assign(db,self.topic,MembershipInput(project_id=self.other,previous_project_id=self.project),'busy'+self.key)
             db.rollback()
             # This test's single queued message is never dispatched to a real model.
             item=db.get(CodexTurn,results[0]['id']);item.status='cancelled';db.commit()

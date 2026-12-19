@@ -11,6 +11,42 @@ from backend.utils.market_data_maintenance_guard import require_market_data_main
 
 
 class DailyMarketBackfillRunnerTests(unittest.TestCase):
+    def test_forward_pipeline_passes_scope_and_does_not_publish_signal_readiness(self) -> None:
+        report = {'validation_scope': 'forward_only', 'status': 'WARN', 'global_full': {'status': 'FAIL'}}
+        coverage = run_daily_market_backfill.CoverageWindow(date(2024, 1, 5), date(2024, 1, 5))
+        with patch('sys.argv', ['runner', '--database-url', 'postgresql://local/isolated',
+                '--start-date', '2024-01-02', '--end-date', '2024-01-05', '--validation-scope', 'forward_only']), \
+                patch.object(run_daily_market_backfill, 'load_dotenv'), \
+                patch.object(run_daily_market_backfill, '_load_latest_coverage', return_value=coverage), \
+                patch.object(run_daily_market_backfill, '_run_step') as child, \
+                patch.object(run_daily_market_backfill, '_run_quality_check', return_value=report) as quality, \
+                patch.object(run_daily_market_backfill, 'MaintenanceWindow') as maintenance, \
+                patch('backend.utils.signal_market_state.sync_us_calendar'), \
+                patch('backend.utils.signal_market_state.publish_ready') as publish:
+            run_daily_market_backfill.main()
+        quality.assert_called_once_with('postgresql://local/isolated', date(2024, 1, 5), strict=False, validation_scope='forward_only')
+        maintenance.return_value.succeed.assert_called_once_with(validation_scope='forward_only', quality_report=report)
+        publish.assert_not_called()
+        self.assertNotIn('check-corporate-action-resolutions', [call.args[0] for call in child.call_args_list])
+        refresh = next(call for call in child.call_args_list if call.args[0] == 'refresh-adjusted-prices')
+        self.assertEqual(refresh.args[2][-2:], ['--validation-scope', 'forward_only'])
+
+    def test_maintenance_completion_persists_scope_and_global_failure_report(self) -> None:
+        window = run_daily_market_backfill.MaintenanceWindow('unused', market='US', validation_scope='forward_only')
+        connection = MagicMock(); window.conn = connection
+        cursor = connection.cursor.return_value.__enter__.return_value; cursor.rowcount = 1
+        report = {'validation_scope': 'forward_only', 'status': 'PASS', 'global_full': {'status': 'FAIL'},
+            'excluded_non_dependency': {'count': 30, 'items': [{'source_id': i} for i in range(30)], 'source_fingerprint': 'original-source'}}
+        window.succeed(validation_scope='forward_only', quality_report=report)
+        query, arguments = cursor.execute.call_args.args
+        self.assertIn('validation_scope = %s, quality_report = %s', query)
+        self.assertEqual(arguments[0], 'forward_only')
+        self.assertEqual(arguments[1].obj['global_full']['status'], 'FAIL')
+        self.assertEqual(len(arguments[1].obj['excluded_non_dependency']['items']), 20)
+        self.assertEqual(arguments[1].obj['truncated']['excluded_non_dependency'], 10)
+        self.assertEqual(len(report['excluded_non_dependency']['items']), 30)
+        self.assertTrue(window.closed)
+
     def test_write_child_requires_parent_maintenance_token(self) -> None:
         with patch.dict("os.environ", {}, clear=True):
             with self.assertRaisesRegex(SystemExit, "run_daily_market_backfill.py"):
@@ -83,6 +119,7 @@ class DailyMarketBackfillRunnerTests(unittest.TestCase):
             dry_run=True,
             skip_quality_check=False,
             strict_quality_check=False,
+            validation_scope='full',
         )
         coverage = run_daily_market_backfill.CoverageWindow(
             date(2026, 8, 26), date(2026, 8, 26)
@@ -130,6 +167,7 @@ class DailyMarketBackfillRunnerTests(unittest.TestCase):
             dry_run=False,
             skip_quality_check=False,
             strict_quality_check=False,
+            validation_scope='full',
         )
         coverage = run_daily_market_backfill.CoverageWindow(
             date(2026, 8, 26), date(2026, 8, 26)
@@ -138,7 +176,7 @@ class DailyMarketBackfillRunnerTests(unittest.TestCase):
         with patch.object(run_daily_market_backfill, "parse_args", return_value=args), patch.object(
             run_daily_market_backfill, "_load_latest_coverage", return_value=coverage
         ), patch.object(run_daily_market_backfill, "_run_script"), patch.object(
-            run_daily_market_backfill, "_run_quality_check"
+            run_daily_market_backfill, "_run_quality_check", return_value={'validation_scope': 'full', 'status': 'PASS', 'global_full': {'status': 'PASS'}}
         ) as quality_check, patch.object(
             run_daily_market_backfill, "MaintenanceWindow"
         ) as maintenance_class, patch.object(run_daily_market_backfill, "load_dotenv"), patch("backend.utils.signal_market_state.sync_us_calendar"), patch("backend.utils.signal_market_state.publish_ready") as publish:
@@ -147,5 +185,5 @@ class DailyMarketBackfillRunnerTests(unittest.TestCase):
         maintenance = maintenance_class.return_value
         maintenance.start.assert_called_once_with()
         quality_check.assert_called_once()
-        maintenance.succeed.assert_called_once_with()
+        maintenance.succeed.assert_called_once_with(validation_scope='full', quality_report=quality_check.return_value)
         publish.assert_not_called()

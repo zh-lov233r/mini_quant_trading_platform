@@ -1,20 +1,29 @@
-"""Signal Center trust boundary. Strategies are selected by immutable instance IDs."""
+"""Signal Center trust boundary for fixed instances and current strategy families."""
 from datetime import date
 from typing import Literal
 from uuid import UUID
 import re
 from email.headerregistry import Address
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 Market = Literal["US", "CN"]
 Language = Literal["zh-CN", "en-US"]
 
 class ScanCreate(BaseModel):
-    basket_id: UUID
+    universe_mode: Literal["market","basket"] = "basket"
+    basket_id: UUID | None = None
     strategy_ids: list[UUID] = Field(min_length=1, max_length=50)
     market: Market
     session_date: date | None = None
     name: str = Field(default="Signal scan", min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def universe(self):
+        if self.universe_mode == "basket" and self.basket_id is None:
+            raise ValueError("basket_id is required for basket scans")
+        if self.universe_mode == "market" and self.basket_id is not None:
+            raise ValueError("market scans do not accept basket_id")
+        return self
 
     @field_validator("strategy_ids")
     @classmethod
@@ -24,9 +33,24 @@ class ScanCreate(BaseModel):
         return values
 
 class PlanCreate(ScanCreate):
+    universe_mode: Literal["market","basket"] = "market"
+    strategy_ids: list[UUID] = Field(default_factory=list, max_length=50)
+    strategy_keys: list[str] = Field(default_factory=list, max_length=50)
+    version_policy: Literal["fixed","current"] = "current"
+
+    @model_validator(mode="after")
+    def selection(self):
+        if self.version_policy == "current":
+            if not self.strategy_keys or self.strategy_ids:
+                raise ValueError("current plans require strategy_keys and no strategy_ids")
+            if len(set(self.strategy_keys)) != len(self.strategy_keys) or any(not key.strip() or len(key)>128 for key in self.strategy_keys):
+                raise ValueError("invalid or duplicate strategy family")
+        elif not self.strategy_ids or self.strategy_keys:
+            raise ValueError("fixed plans require strategy_ids and no strategy_keys")
+        return self
     language: Language = "zh-CN"
     recipients: list[str] = Field(default_factory=list, max_length=20)
-    retention_sessions: int = Field(default=3, ge=1, le=365)
+    retention_sessions: int = Field(default=20, ge=1, le=365)
     enabled: bool = False
 
     @field_validator("recipients")
@@ -83,7 +107,14 @@ class PlanOut(BaseModel):
     id: UUID
     name: str
     market: Market
-    basket_id: UUID
+    basket_id: UUID | None
+    universe_mode: Literal["market","basket"]
+    version_policy: Literal["fixed","current"]
+    strategy_keys: list[str]
+    runtime_status: Literal["disabled","waiting_data","blocked","queued","running","published","partial","failed"]
+    runtime_reason: str | None
+    last_scan_id: UUID | None
+    last_session_date: date | None
     strategies: list[dict[str,JsonValue]]
     language: Language
     recipients: list[str]
@@ -95,6 +126,9 @@ class PlanOut(BaseModel):
 class PlanPage(BaseModel):
     items: list[PlanOut]
     total: int
+
+class SignalRecipientChoices(BaseModel):
+    items: list[str]
 
 class ObservationOut(BaseModel):
     id: UUID
@@ -217,3 +251,23 @@ class DeliveryOut(BaseModel):
 
 class QueuedOut(BaseModel):
     status: Literal["queued"]
+
+class StockStrategyOut(BaseModel):
+    strategy_run_id: UUID
+    strategy_id: UUID
+    name: str
+    strategy_type: str
+    version: int
+    signal_count: int
+    signal_id: UUID
+
+class SignalStockOut(BaseModel):
+    instrument_id: int
+    symbol: str
+    name: str | None
+    signal_count: int
+    strategies: list[StockStrategyOut]
+
+class SignalStockPage(BaseModel):
+    items: list[SignalStockOut]
+    total: int

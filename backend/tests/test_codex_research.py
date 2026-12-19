@@ -1,3 +1,4 @@
+from backend.tests.research_fixtures import create_project
 import asyncio
 from datetime import UTC, datetime
 import os
@@ -16,10 +17,10 @@ from src.research.schemas import TopicCreate
 from src.codex import service as s
 from src.codex.schemas import ConfigurationInput, MessageInput, ControlInput
 from src.codex.scope import actor, check_operation
-from src.codex.mcp_scope import guard
+from src.codex.mcp_scope import guard, PLATFORM_TOOLS, PROJECT_TOOLS
 from src.codex.security import require_browser, open_session
 from src.codex.app_server import AppServer, safe_environment, profile_config
-from src.workers.codex_worker import check_thread
+from src.workers.codex_worker import check_thread, thread_parameters
 
 MODELS=[{'id':'a','model':'a','displayName':'A','isDefault':True,'defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':'low','description':'Low'},{'reasoningEffort':'high','description':'High'}]}, {'id':'b','model':'b','displayName':'B','isDefault':False,'defaultReasoningEffort':'medium','supportedReasoningEfforts':[{'reasoningEffort':'medium','description':'Medium'}]}]
 
@@ -29,11 +30,25 @@ class ChatTests(TestCase):
         self.engine=create_engine('sqlite://');Base.metadata.create_all(self.engine)
         self.db=Session(self.engine,expire_on_commit=False)
         self.db.add(CodexRuntime(id=1,updated_at=s.now(),snapshot={'models':MODELS,'authenticated':True}));self.db.commit()
-        self.topic=r.create_topic(self.db,TopicCreate(question='Test research'),'topic')['id'];self.db.commit()
+        self.project_id = create_project(self.db)
+        self.topic=r.create_topic(self.db,TopicCreate(project_id=self.project_id, research_kind='new_strategy',question='Test research'),'topic')['id'];self.db.commit()
         self.config=s.configure(self.db,self.topic,ConfigurationInput(model='a',effort='low'),'config');self.db.commit()
     def tearDown(self):self.db.close();self.engine.dispose()
     def message(self,text='Hello',key='message'):
         result=s.enqueue_message(self.db,self.topic,MessageInput(text=text,config_id=self.config['id']),key);self.db.commit();return self.db.get(CodexTurn,result['id'])
+    def test_runtime_staleness_reports_time_without_changing_queued_identity(self):
+        from datetime import timedelta
+        from src.codex.schemas import RuntimeOut, ChatState
+        turn = self.message()
+        heartbeat = self.db.get(CodexRuntime, 1)
+        heartbeat.updated_at = s.now() - timedelta(seconds=31); self.db.commit()
+        status = RuntimeOut.model_validate(s.runtime(self.db))
+        self.assertEqual(status.worker_state, 'offline'); self.assertFalse(status.available)
+        self.assertIsNotNone(status.heartbeat_at)
+        state = ChatState.model_validate(s.state(self.db, self.topic))
+        self.assertEqual(state.current_turn.id, turn.id); self.assertEqual(turn.status, 'queued')
+        heartbeat.updated_at = s.now(); heartbeat.snapshot = {**heartbeat.snapshot, 'app_server_running': False}; self.db.commit()
+        self.assertEqual(s.runtime(self.db)['worker_state'], 'online')
     def test_model_and_effort_boundary(self):
         for model,effort in [('missing','low'),('a','medium')]:
             with self.assertRaises(r.ResearchError):s.validate_model(self.db,model,effort)
@@ -54,6 +69,16 @@ class ChatTests(TestCase):
         self.assertIsNone(s.claim(self.db))
         with self.assertRaisesRegex(r.ResearchError,'Resolve'):
             s.control(self.db,self.topic,ControlInput(action='resume',config_id=self.config['id']),'resume')
+    def test_busy_scope_defers_queue_and_claim_without_changing_turn(self):
+        turn = self.message()
+        with patch('src.research.projects.scope_lock', return_value=False) as scope:
+            s.queue_analyses(self.db)
+            self.assertIsNone(s.claim(self.db))
+            self.assertEqual(scope.call_count, 2)
+            self.assertTrue(all(call.kwargs == {'wait': False} for call in scope.call_args_list))
+        self.db.commit()
+        self.assertEqual(turn.status, 'queued'); self.assertIsNone(turn.started_at)
+        self.assertEqual(s.claim(self.db).id, turn.id)
     def test_model_removed_after_queue_blocks_without_substitution(self):
         turn=self.message();runtime=self.db.get(CodexRuntime,1);runtime.snapshot={'models':[MODELS[1]]};self.db.commit()
         self.assertIsNone(s.claim(self.db));self.assertEqual(turn.status,'failed');self.assertEqual(turn.error_code,'model_unavailable')
@@ -99,13 +124,30 @@ class ChatTests(TestCase):
         self.assertEqual(s.state(self.db,self.topic)['current_turn']['status'],'queued')
         second.status='failed';second.error_code='codex_turn_failed';self.db.commit()
         self.assertEqual(s.state(self.db,self.topic)['current_turn'],
-            {'id':second.id,'status':'failed','error_code':'codex_turn_failed'})
+            {'id':second.id,'status':'failed','error_code':'codex_turn_failed','created_at':second.created_at.replace(tzinfo=UTC).isoformat()})
     def test_cancelled_topic_cannot_dispatch(self):
         turn=self.message();self.db.get(ResearchTopic,self.topic).status='cancelled';self.db.commit()
         self.assertIsNone(s.claim(self.db));self.assertEqual(turn.status,'cancelled')
 
 
 class BrowserSecurityTests(TestCase):
+    def test_thread_preapproves_only_its_scoped_mcp_allowlist(self):
+        server = SimpleNamespace(cwd='/tmp/quant-test')
+        turn = SimpleNamespace(conversation_id='conversation', id='turn', generation=1)
+        config = SimpleNamespace(model='a', effort='low')
+        for kind, allowed in [('topic', PLATFORM_TOOLS), ('project', PROJECT_TOOLS)]:
+            with self.subTest(kind=kind):
+                with patch.dict(os.environ, {'QUANT_ENGINEERING_ROOT': '/tmp/quant-custom-engineering'}):
+                    params = thread_parameters(server, turn, config, kind)
+                quant = params['config']['mcp_servers']['quant']
+                self.assertEqual(quant['env']['QUANT_ENGINEERING_ROOT'], os.path.realpath('/tmp/quant-custom-engineering'))
+                self.assertEqual(quant['enabled_tools'], sorted(allowed))
+                self.assertEqual(quant['tools'], {name: {'approval_mode': 'approve'} for name in allowed})
+                self.assertFalse(params['config']['features']['shell_tool'])
+                self.assertEqual(params['approvalPolicy'], 'never')
+                self.assertIn('at most one key clarification question directly in the chat message body', params['developerInstructions'])
+                self.assertIn('Never invoke request_user_input or request_user_input_async', params['developerInstructions'])
+
     def test_origin_cookie_csrf_and_local_peer(self):
         app=FastAPI();app.post('/api/research/browser-session')(open_session)
         @app.post('/api/research/approve',dependencies=[Depends(require_browser)])
@@ -205,7 +247,7 @@ class RecoveryTests(IsolatedAsyncioTestCase):
         from src.workers.codex_worker import Worker
         engine=create_engine('sqlite://');Base.metadata.create_all(engine)
         with Session(engine) as db:
-            topic=r.create_topic(db,TopicCreate(question='Recover'),'recover')['id'];db.commit()
+            topic=r.create_topic(db,TopicCreate(project_id=create_project(db), research_kind='new_strategy',question='Recover'),'recover')['id'];db.commit()
             db.add(CodexConversation(id=topic,topic_id=topic,thread_id='thread-1',config_id='config'))
             db.add(CodexConfiguration(id='config',conversation_id=topic,revision=1,model='a',effort='low',max_auto_turns=3))
             turn=CodexTurn(conversation_id=topic,config_id='config',generation=1,user_text='Question',status='running',remote_turn_id='remote-1')
@@ -224,7 +266,7 @@ class RecoveryTests(IsolatedAsyncioTestCase):
         from src.workers.codex_worker import Worker
         engine=create_engine('sqlite://');Base.metadata.create_all(engine)
         with Session(engine) as db:
-            topic=r.create_topic(db,TopicCreate(question='Unknown'),'unknown')['id'];db.commit()
+            topic=r.create_topic(db,TopicCreate(project_id=create_project(db), research_kind='new_strategy',question='Unknown'),'unknown')['id'];db.commit()
             db.add(CodexConversation(id=topic,topic_id=topic,config_id='config'))
             db.add(CodexConfiguration(id='config',conversation_id=topic,revision=1,model='a',effort='low',max_auto_turns=3))
             turn=CodexTurn(conversation_id=topic,config_id='config',generation=1,user_text='Question',status='dispatching')
@@ -240,7 +282,7 @@ class RecoveryTests(IsolatedAsyncioTestCase):
         from src.workers.codex_worker import Worker
         engine=create_engine('sqlite://');Base.metadata.create_all(engine)
         with Session(engine) as db:
-            topic=r.create_topic(db,TopicCreate(question='Stop unknown'),'stop-unknown')['id'];db.commit()
+            topic=r.create_topic(db,TopicCreate(project_id=create_project(db), research_kind='new_strategy',question='Stop unknown'),'stop-unknown')['id'];db.commit()
             db.add(CodexConversation(id=topic,topic_id=topic,config_id='config'))
             db.add(CodexConfiguration(id='config',conversation_id=topic,revision=1,model='a',effort='low',max_auto_turns=3))
             turn=CodexTurn(conversation_id=topic,config_id='config',generation=1,user_text='Question',status='uncertain',interrupt_requested=True)

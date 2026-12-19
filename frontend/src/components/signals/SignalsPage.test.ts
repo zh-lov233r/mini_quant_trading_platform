@@ -7,10 +7,15 @@ vi.mock("@/components/AppShell", () => ({ default: ({ children }: { children: Re
 import SignalsPage from "@/pages/signals";
 
 describe("signal center page", () => {
-  it("keeps manual submission while omitting the scan history module", () => {
+  it("defaults to manual scans and exposes an unchecked scheduling control", () => {
     const markup = renderToStaticMarkup(createElement(SignalsPage));
+    expect(markup).toContain("Manual scan");
+    expect(markup).toContain("Create scheduled task");
+    expect(markup).not.toContain('type="checkbox" checked');
     expect(markup).toContain("Start scan");
-    expect(markup).toContain("this page does not show scan history, progress, or results");
+    expect(markup).toContain("Strategy type");
+    expect(markup).toContain("All ordinary shares");
+    expect(markup).not.toContain('value="20"');
     expect(markup).toContain("Signal reports");
     expect(markup).not.toContain(">Scans<");
     expect(markup).not.toContain("Generate report");

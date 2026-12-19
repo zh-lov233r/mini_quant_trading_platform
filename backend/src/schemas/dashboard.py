@@ -1,6 +1,6 @@
 """Read-only dashboard contract. No broker-derived financial values."""
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -19,6 +19,8 @@ class DashboardSystemItem(BaseModel):
     capacity: int | None = None
     queued: int | None = None
     last_run_status: str | None = None
+    validation_scope: Literal['full', 'forward_only'] | None = None
+    quality_report: dict[str, Any] | None = None
 
 
 class DashboardKpis(BaseModel):

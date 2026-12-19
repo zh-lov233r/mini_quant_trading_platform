@@ -25,8 +25,9 @@ CREATE TABLE IF NOT EXISTS eod_bars (
   low_fa   DOUBLE PRECISION,
   close_fa DOUBLE PRECISION,
 
-  -- 后复权（以“最早股本口径”为锚；未来价格会变大）
-  bwd_factor DOUBLE PRECISION,   -- = cum(dt)
+  -- 后复权：美股以首条已存除权后报价为锚；补入更早行情后须重建完整历史。
+  -- US BA anchors at the first stored ex-action quote; Tushare retains its vendor basis.
+  bwd_factor DOUBLE PRECISION,
   open_ba  DOUBLE PRECISION,
   high_ba  DOUBLE PRECISION,
   low_ba   DOUBLE PRECISION,
