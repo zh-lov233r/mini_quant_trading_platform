@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import zipfile
 from types import SimpleNamespace
+from backend.tests.link_fixture import link_fixture
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
@@ -57,7 +58,7 @@ class EngineeringBoundaryTests(TestCase):
         for relative in ("../.env", "/tmp/outside", "backend/src/main.py", "backend/native/src/../../.env", "backend/native/setup.py"):
             with self.assertRaises(ResearchError):
                 service.write_file(run, relative, "forbidden")
-        (path / "backend/native/src/link").symlink_to(self.root, target_is_directory=True)
+        link_fixture(path / "backend/native/src/link", self.root)
         with self.assertRaisesRegex(ResearchError, "Symlinks"):
             service.write_file(run, "backend/native/src/link/leak.cpp", "forbidden")
 
@@ -146,7 +147,7 @@ class EngineeringBoundaryTests(TestCase):
         for path in ("../.env", "backend/native/src/.env.local", "backend/src/core/db.py"):
             with self.assertRaises(ResearchError):
                 service.search(run, "secret", path)
-        (root / "backend/native/src/link.cpp").symlink_to(self.root / "outside.cpp")
+        link_fixture(root / "backend/native/src/link.cpp", self.root / "outside.cpp")
         with self.assertRaisesRegex(ResearchError, "Symlinks"):
             service.search(run, "secret")
 
@@ -172,7 +173,15 @@ class EngineeringBoundaryTests(TestCase):
         with tempfile.TemporaryDirectory() as output:
             secret = self.root / "host-only"; secret.write_text("HOST_SECRET_MUST_NOT_LEAK")
             def replace_log(*args, **kwargs):
-                log = Path(output, "execution.log"); log.unlink(); log.symlink_to(secret)
+                log = Path(output, "execution.log")
+                if os.name == "nt":
+                    # Windows denies replacement of the open log. Reject a linked sibling too.
+                    with self.assertRaises(PermissionError):
+                        log.unlink()
+                    link_fixture(Path(output, "linked"), secret)
+                else:
+                    log.unlink()
+                    log.symlink_to(secret)
                 return Process()
             with patch.object(runtime.subprocess, "Popen", side_effect=replace_log):
                 with self.assertRaises(ResearchError) as caught:
@@ -182,12 +191,20 @@ class EngineeringBoundaryTests(TestCase):
 
     def test_container_results_reject_fifo_before_any_blocking_read(self):
         with tempfile.TemporaryDirectory() as output:
-            fifo = Path(output, "manifest.json"); os.mkfifo(fifo)
+            fifo = Path(output, "manifest.json")
+            if os.name == "nt":
+                link_fixture(fifo, self.root)
+            else:
+                os.mkfifo(fifo)
             with self.assertRaises(ResearchError):
                 runtime.check_outputs(output)
             with self.assertRaises(ResearchError):
                 runtime.read_json_output(fifo)
-            fifo.unlink(); fifo.symlink_to(self.root / "missing-host-file")
+            if os.name == "nt":
+                fifo.rmdir()
+            else:
+                fifo.unlink()
+                fifo.symlink_to(self.root / "missing-host-file")
             with self.assertRaises(ResearchError):
                 runtime.read_json_output(fifo)
 
@@ -346,7 +363,9 @@ class EngineeringBoundaryTests(TestCase):
         directory = self.root / "datasets" / str(uuid4()); chunk = directory / "0"; chunk.mkdir(parents=True)
         np.save(chunk / "integers.npy", dataset.integers, allow_pickle=False)
         np.save(chunk / "floats.npy", dataset.floats, allow_pickle=False)
-        (chunk / "sidecar.json").write_text(json.dumps(dataset.sidecar | {"corporate_actions": [["2025-01-03", 1, 2.0]]}))
+        (chunk / "sidecar.json").write_text(json.dumps(dataset.sidecar | {"corporate_actions": [["2025-01-03", 1, 2.0]],
+            "merger_settlements": [{"date": "2025-01-02", "price": 15.0},
+                                   {"date": "2025-01-03", "price": 30.0}]}))
         hashes = {"0/" + filename: runtime.digest(chunk / filename) for filename in ("integers.npy", "floats.npy", "sidecar.json")}
         context_file = directory / "support-market.json"
         context_file.write_text(json.dumps({"SPY": {"market": {str(date(2025, 1, day).toordinal()): [100, 90] for day in (1, 2, 3)}}}))
@@ -369,6 +388,7 @@ class EngineeringBoundaryTests(TestCase):
         self.assertEqual(pipeline.loaded_symbols, {'AAA', 'BBB'})
         self.assertLessEqual(int(pieces[0].dataset.integers[:, 3].max()), date(2025, 1, 2).toordinal())
         self.assertEqual(pieces[0].dataset.sidecar["corporate_actions"], [])
+        self.assertEqual(pieces[0].dataset.sidecar["merger_settlements"], [{"date": "2025-01-02", "price": 15.0}])
         context = pipeline.support_risk_context({"market_filter_enabled": True, "market_filter_symbol": "SPY"})
         self.assertEqual(set(context["market"]), {str(date(2025, 1, day).toordinal()) for day in (1, 2)})
         with self.assertRaisesRegex(ResearchError, "outside"):
@@ -434,7 +454,7 @@ class EngineeringBoundaryTests(TestCase):
             folder = directory / str(index); folder.mkdir(parents=True)
             np.save(folder / 'integers.npy', np.asfortranarray(dataset.integers[selected]), allow_pickle=False)
             np.save(folder / 'floats.npy', np.asfortranarray(dataset.floats[selected]), allow_pickle=False)
-            (folder / 'sidecar.json').write_text(json.dumps(dataset.sidecar))
+            (folder / 'sidecar.json').write_text(json.dumps(dataset.sidecar | {'merger_settlements': []}))
             for filename in ('integers.npy', 'floats.npy', 'sidecar.json'):
                 hashes[f'{index}/{filename}'] = runtime.digest(folder / filename)
         manifest = {'requested_date_range': ['2025-01-01', '2025-01-03'], 'research_warmup_days': 0}

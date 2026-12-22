@@ -293,8 +293,23 @@ def run_checks(conn: psycopg.Connection, *, as_of_date: date | None, market: str
             GROUP BY i.id HAVING max(e.dt_ny) IS NULL OR max(e.dt_ny)<%s::date-10
             ORDER BY max(e.dt_ny) NULLS FIRST,i.ticker_canonical""", (currency,latest_complete.trade_date,latest_complete.trade_date)).fetchall()
         if stale_rows:
-            warnings.append(dict(name="stale_active_common_stocks",market=market_name,count=len(stale_rows),
-                sample=[dict(instrument_id=r[0],ticker=r[1],last_bar=r[2]) for r in stale_rows[:20]]))
+            reviewed = {}
+            for identity, kind, since, source in conn.execute("""
+                    SELECT r.instrument_id, r.kind, r.starts_on, r.evidence
+                    FROM market_lifecycle_reviews r JOIN instruments i ON i.id=r.instrument_id
+                    WHERE r.instrument_id=ANY(%s) AND r.kind<>'rename'
+                      AND r.share_class_figi=i.share_class_figi
+                      AND r.starts_on<=%s AND (r.ends_on IS NULL OR r.ends_on>=%s)
+                      AND NOT EXISTS (SELECT FROM eod_bars b WHERE b.instrument_id=r.instrument_id
+                          AND b.dt_ny>r.starts_on AND b.dt_ny<=%s)
+                    ORDER BY r.instrument_id,r.starts_on,r.kind""",
+                    ([row[0] for row in stale_rows], latest_complete.trade_date,
+                     latest_complete.trade_date, latest_complete.trade_date)):
+                reviewed.setdefault(identity, []).append(dict(kind=kind, since=since, evidence=source))
+            warnings.append(dict(name="stale_active_common_stocks", market=market_name,
+                count=len(stale_rows), unclassified=len(stale_rows)-len(reviewed),
+                sample=[dict(instrument_id=i, ticker=symbol, last_bar=last, reviews=reviewed.get(i, []))
+                        for i, symbol, last in stale_rows[:20]]))
 
     if market != "CN":
         vwap_entitlement_start = date(2016, 8, 29)

@@ -125,10 +125,16 @@ class CodexSupervisionTests(TestCase):
                 'echo started >> "$WORKER_TEST_COUNTER"\nexit 7\n')
             worker.chmod(0o700)
             with tempfile.TemporaryFile() as log:
-                process = subprocess.Popen(['make', 'codex-worker', f'PYTHON={worker}',
-                    f'ROOT_DIR={folder}', f'BACKEND_DIR={ROOT / "backend"}'],
-                    cwd=ROOT, env={**os.environ, 'WORKER_TEST_COUNTER': str(counter)},
-                    stdout=log, stderr=log, start_new_session=True)
+                windows = os.name == 'nt'
+                if windows:
+                    import win32job
+                    job = win32job.CreateJobObject(None, '')
+                process = subprocess.Popen(['make', 'codex-worker', *(['SHELL=sh'] if windows else []), f'PYTHON={worker.as_posix()}',
+                    f'ROOT_DIR={Path(folder).as_posix()}', f'BACKEND_DIR={(ROOT / "backend").as_posix()}'],
+                    cwd=ROOT, env={**os.environ, 'WORKER_TEST_COUNTER': counter.as_posix()},
+                    stdout=log, stderr=log, start_new_session=not windows)
+                if windows:
+                    win32job.AssignProcessToJobObject(job, int(process._handle))
                 try:
                     deadline = time.monotonic() + 8
                     while time.monotonic() < deadline:
@@ -142,5 +148,9 @@ class CodexSupervisionTests(TestCase):
                     self.assertIn('Codex worker exited (code 7); restarting in 2 seconds.',
                         (Path(folder) / 'logs' / 'codex-worker.log').read_text())
                 finally:
-                    os.killpg(process.pid, signal.SIGTERM)
+                    if windows:
+                        win32job.TerminateJobObject(job, 1)
+                        job.Close()
+                    else:
+                        os.killpg(process.pid, signal.SIGTERM)
                     process.wait(timeout=5)

@@ -262,6 +262,15 @@ struct MatrixView {
     }
 };
 
+struct MergerSettlement {
+    std::int64_t date;
+    std::string symbol;
+    bool stock;
+    double price;
+
+    bool operator==(const MergerSettlement&) const = default;
+};
+
 struct DatasetView {
     py::array integers_owner;
     py::array floats_owner;
@@ -272,6 +281,7 @@ struct DatasetView {
     std::vector<std::string> exchanges;
     std::vector<std::int32_t> history_sessions;
     std::map<std::int64_t, std::map<std::int64_t, double>> split_adjustments;
+    std::map<std::int64_t, MergerSettlement> mergers;
     py::dict support_resistance_hydration;
     py::object frozen_geometry = py::none();
     support_resistance::RiskContext support_risk_context;
@@ -802,6 +812,40 @@ DatasetView parse_dataset(const py::object& dataset) {
             }
             double& combined = view.split_adjustments[day][instrument_id];
             combined = combined == 0.0 ? factor : combined * factor;
+        }
+    }
+    if (sidecar.contains("merger_settlements")) {
+        if (!py::isinstance<py::list>(sidecar["merger_settlements"])) {
+            throw std::invalid_argument("merger_settlements must be a list");
+        }
+        for (const py::handle raw : py::cast<py::list>(sidecar["merger_settlements"])) {
+            if (!py::isinstance<py::dict>(raw)) {
+                throw std::invalid_argument("merger settlement must be an object");
+            }
+            const auto item = py::reinterpret_borrow<py::dict>(raw);
+            if (!item.contains("date") || !py::isinstance<py::str>(item["date"])
+                || !item.contains("instrument_id") || !py::isinstance<py::int_>(item["instrument_id"])
+                || py::isinstance<py::bool_>(item["instrument_id"])
+                || !item.contains("symbol") || !py::isinstance<py::str>(item["symbol"])
+                || !item.contains("kind") || !py::isinstance<py::str>(item["kind"])
+                || !item.contains("price") || py::isinstance<py::bool_>(item["price"])
+                || !(py::isinstance<py::float_>(item["price"]) || py::isinstance<py::int_>(item["price"]))) {
+                throw std::invalid_argument("invalid merger settlement fields");
+            }
+            const auto day = py::cast<std::string>(item["date"]);
+            const auto instrument = py::cast<std::int64_t>(item["instrument_id"]);
+            const auto symbol = py::cast<std::string>(item["symbol"]);
+            const auto kind = py::cast<std::string>(item["kind"]);
+            const double price = py::cast<double>(item["price"]);
+            if (day.size() != 10 || day[4] != '-' || day[7] != '-' || instrument <= 0
+                || symbol.empty() || symbol != upper_trimmed(symbol)
+                || (kind != "cash" && kind != "stock") || !std::isfinite(price) || price <= 0.0) {
+                throw std::invalid_argument("invalid merger settlement terms");
+            }
+            const MergerSettlement merger{ordinal_value(item["date"]), symbol, kind == "stock", price};
+            if (!view.mergers.emplace(instrument, merger).second) {
+                throw std::invalid_argument("duplicate merger settlement for one instrument");
+            }
         }
     }
     if (sidecar.contains("support_resistance_hydration")
@@ -2166,6 +2210,7 @@ struct BacktestState {
     std::map<std::int64_t, Position> positions;
     std::map<std::int64_t, double> last_marks;
     std::map<std::int64_t, std::int64_t> delisted_ordinals;
+    std::map<std::int64_t, MergerSettlement> mergers;
     std::map<std::int64_t, PatternState> pattern_states;
     std::map<std::int64_t, support_resistance::SymbolState> support_states;
     std::map<std::int64_t, std::vector<SupportAuditRecord>> support_events;
@@ -2207,8 +2252,37 @@ struct BacktestState {
     }
 };
 
+double close_position(
+    BacktestState& state, const SessionRange& session, const SignalRecord& signal,
+    std::int32_t symbol_id, double mark, std::int64_t timestamp_us, const CostConfig& costs
+) {
+    const double quantity = state.positions.at(signal.instrument_id).quantity;
+    const double price = mark * (1.0 - costs.slippage_bps / 10'000.0);
+    const double notional = quantity * price;
+    const double fee = commission(notional, costs);
+    const double proceeds = std::max(notional - fee, 0.0);
+    const double slippage = quantity * std::max(mark - price, 0.0);
+    state.result->total_fees += fee;
+    state.result->total_slippage += slippage;
+    append_trade(
+        *state.result, session, signal, symbol_id, quantity, price, fee, mark, slippage, timestamp_us,
+        quantity, 0.0, std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::quiet_NaN(), costs.slippage_bps, notional, proceeds, "", "", 0, ""
+    );
+    state.positions.erase(signal.instrument_id);
+    state.last_marks.erase(signal.instrument_id);
+    return proceeds;
+}
+
 void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
     if (state.finished) throw std::runtime_error("backtest session is already finished");
+    for (const auto& [instrument, merger] : dataset.mergers) {
+        if (merger.date < state.start_ordinal || merger.date > state.end_ordinal) continue;
+        const auto [it, inserted] = state.mergers.emplace(instrument, merger);
+        if (!inserted && it->second != merger) {
+            throw std::invalid_argument("merger settlement differs across backtest chunks");
+        }
+    }
     std::vector<SessionRange> all_sessions = session_ranges(
         dataset, std::numeric_limits<std::int64_t>::min(), state.end_ordinal
     );
@@ -2386,10 +2460,40 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 }
             }
 
+            // Corporate actions retire the original security, independently of T+1 signals.
+            // Cash consideration is a receivable at the open and spendable only after close.
+            double cash_due_at_close = 0.0;
+            for (const auto& [instrument, merger] : state.mergers) {
+                if (session.date_ordinal < merger.date) continue;
+                if (rows.contains(instrument)) {
+                    throw std::invalid_argument("old security has a bar on or after merger settlement");
+                }
+                const auto position = positions.find(instrument);
+                if (position == positions.end()) continue;
+                if (session.date_ordinal != merger.date) {
+                    throw std::invalid_argument("missing merger settlement session for " + merger.symbol);
+                }
+                const auto symbol_id = position->second.symbol_id;
+                if (dataset.symbols.at(symbol_id) != merger.symbol) {
+                    throw std::invalid_argument("merger settlement symbol differs from held security");
+                }
+                const SignalRecord settlement{
+                    -1, instrument, session.timestamp_us, symbol_id, Action::Sell,
+                    std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
+                    0, true, merger.stock ? "merger_stock_liquidation" : "merger_cash_settlement"
+                };
+                const double proceeds = close_position(
+                    state, session, settlement, symbol_id, merger.price, session.timestamp_us,
+                    merger.stock ? costs : CostConfig{0.0, 0.0, 0.0}
+                );
+                if (merger.stock) cash += proceeds;
+                else cash_due_at_close += proceeds;
+            }
+
             for (auto iterator = positions.begin(); iterator != positions.end();) {
                 const auto delisted = delisted_ordinals.find(iterator->first);
                 if (rows.contains(iterator->first) || delisted == delisted_ordinals.end()
-                    || session.date_ordinal <= delisted->second) {
+                    || session.date_ordinal <= delisted->second || state.mergers.contains(iterator->first)) {
                     ++iterator;
                     continue;
                 }
@@ -2414,30 +2518,15 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 if (position == positions.end() || row == rows.end()) continue;
                 const std::optional<double> mark = finite(dataset.floats.at(row->second, kOpen));
                 if (!mark) continue;
-                const double price = *mark * (1.0 - costs.slippage_bps / 10'000.0);
-                const double notional = position->second.quantity * price;
-                const double fee = commission(notional, costs);
-                const double proceeds = std::max(notional - fee, 0.0);
-                const double slippage = position->second.quantity * std::max(*mark - price, 0.0);
-                cash += proceeds;
-                result->total_fees += fee;
-                result->total_slippage += slippage;
-                append_trade(
-                    *result, session, signal,
+                cash += close_position(
+                    state, session, signal,
                     static_cast<std::int32_t>(dataset.integers.at(row->second, kSymbolId)),
-                    position->second.quantity, price, fee, *mark, slippage,
-                    dataset.integers.at(row->second, kTimestampUs),
-                    position->second.quantity, 0.0,
-                    std::numeric_limits<double>::quiet_NaN(),
-                    std::numeric_limits<double>::quiet_NaN(),
-                    costs.slippage_bps, notional, proceeds, "", "", 0, ""
+                    *mark, dataset.integers.at(row->second, kTimestampUs), costs
                 );
-                positions.erase(position);
-                last_marks.erase(signal.instrument_id);
                 execution_marks.erase(signal.instrument_id);
             }
 
-            const double equity_before = cash + gross_exposure(positions, execution_marks);
+            const double equity_before = cash + cash_due_at_close + gross_exposure(positions, execution_marks);
             std::vector<const SignalRecord*> buys;
             std::map<std::pair<std::int64_t, std::string>, const SignalRecord*> staged_buys;
             for (const SignalRecord& signal : pending) {
@@ -2762,6 +2851,7 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                     }
                 }
             }
+            cash += cash_due_at_close;
             const double exposure = gross_exposure(positions, last_marks);
             const double equity = cash + exposure;
             peak_equity = std::max(peak_equity, equity);
@@ -2813,6 +2903,11 @@ std::shared_ptr<KernelResult> finish_native_backtest(BacktestState& state) {
     if (state.finished) throw std::runtime_error("backtest session is already finished");
     if (!state.consumed || state.formal_session_count == 0) {
         throw std::invalid_argument("prepared dataset has no rows inside the backtest window");
+    }
+    for (const auto& [instrument, merger] : state.mergers) {
+        if (state.positions.contains(instrument)) {
+            throw std::invalid_argument("missing merger settlement session for " + merger.symbol);
+        }
     }
     state.finished = true;
     auto& result = state.result;

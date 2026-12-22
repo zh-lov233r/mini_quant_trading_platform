@@ -15,7 +15,7 @@ def profile_home():
 
 
 def safe_environment(home):
-    allowed = ("PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "DATABASE_URL")
+    allowed = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "COMSPEC", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "DATABASE_URL")
     return {**{k: os.environ[k] for k in allowed if k in os.environ}, "CODEX_HOME": str(home)}
 
 

@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from datetime import date, timedelta
 from hashlib import sha256
-import fcntl
+import portalocker
 import json
 import os
 from pathlib import Path
@@ -87,7 +87,7 @@ def prepared_for_experiment(db, experiment):
     dataset_id = f'comparison-{comparison_id}' if comparison_id else str(experiment.id)
     target = root / dataset_id
     with (root / (dataset_id + ".lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        portalocker.lock(lock, portalocker.LOCK_EX)
         try:
             if not target.exists():
                 if experiment.run_manifest.get('frozenReplay'):
@@ -211,7 +211,7 @@ def prepared_for_experiment(db, experiment):
             experiment.run_manifest = {**experiment.run_manifest, 'preparedDataset': prepared}
             return prepared
         finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            portalocker.unlock(lock)
 
 
 class FrozenPipeline:
@@ -281,6 +281,12 @@ class FrozenPipeline:
             sidecar.update(canonicalize_rows(dataset, compact_dictionaries=False), **dataset.mapping_sidecar())
             self.loaded_symbols.update(sidecar['symbols'][int(value)] for value in
                 np.unique(integer_slice[:, PREPARED_INTEGER_INDEX['symbol_id']]))
+            if "merger_settlements" not in sidecar:
+                raise ResearchError("dataset_identity_mismatch", "Re-freeze inputs with reviewed merger terms")
+            sidecar["merger_settlements"] = [
+                event for event in sidecar["merger_settlements"]
+                if self.trial_start.isoformat() <= event["date"] <= self.end.isoformat()
+            ]
             sidecar["corporate_actions"] = [item for item in sidecar.get("corporate_actions", [])
                 if self.start.isoformat() <= str(item[0]) <= self.end.isoformat()]
             integer_slice.flags.writeable = False; float_slice.flags.writeable = False

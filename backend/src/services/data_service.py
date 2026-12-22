@@ -276,6 +276,7 @@ def get_historical_data(
         LEFT JOIN symbol_history sh
           ON sh.instrument_id = instr.id
          AND sh.symbol IN :symbols
+         AND sh.source IS DISTINCT FROM 'superseded_estimate'
          AND sh.valid_from <= e.dt_ny
          AND (sh.valid_to IS NULL OR sh.valid_to >= e.dt_ny)
         WHERE e.dt_ny BETWEEN :start_date AND :end_date

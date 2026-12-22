@@ -147,7 +147,7 @@ TOOLS={
     "get_backtest_status":(JobId,"Read durable job status and bounded progress; disconnecting does not cancel the job.",lambda db,a:backtests.status(db,str(a.job_id)),False),
     "get_backtest_summary":(RunId,"Read bounded stored backtest metrics and evidence references; sealed windows are forbidden.",lambda db,a:backtests.summary(db,str(a.run_id)),False),
     "compare_results":(Compare,"Quant computes differences between completed stored runs. Includes sample sizes and explicit unavailable metrics.",lambda db,a:backtests.compare(db,[str(x) for x in a.run_ids],a.metrics),False),
-    "create_research_topic":(NewTopic,"Create a durable research question, optionally sourced from a strategy or backtest. Does not start computation.",lambda db,a:s.create_topic(db,TopicCreate.model_validate(a.model_dump(exclude={"idempotency_key"})),a.idempotency_key),True),
+    "create_research_topic":(NewTopic,"Create a durable research question, optionally sourced from a strategy or backtest. Does not start computation.",lambda db,a:s.create_topic(db,TopicCreate.model_validate(a.model_dump(exclude={"idempotency_key"})),a.idempotency_key,origin="codex"),True),
     "list_research_topics":(TopicPage,"Find recent topics in one project, including those awaiting AI or user approval.",lambda db,a:s.list_topics(db,str(a.project_id),a.limit,a.offset,a.status),False),
     "get_research_topic":(TopicId,"Read the current plan, steps, experiments, AI tasks, evidence and conclusion.",lambda db,a:s.topic_detail(db,str(a.topic_id)),False),
     "validate_research_plan":(PlanArgs,"Validate parameters, explicit universe, dates and a bounded budget without saving or approving.",validate,False),

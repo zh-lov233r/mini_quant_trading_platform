@@ -74,7 +74,7 @@ def thread_parameters(server, turn, config, kind='topic'):
     scoped["model_reasoning_effort"] = config.effort
     enabled_tools = sorted(KNOWLEDGE_TOOLS if kind == 'knowledge' else PROJECT_TOOLS if kind == "project" else PLATFORM_TOOLS)
     bound_id = turn.context_manifest['project']['id'] if kind == 'project' else turn.conversation_id
-    scoped["mcp_servers"] = {"quant": {"command": str(root / '.venv/bin/python'),
+    scoped["mcp_servers"] = {"quant": {"command": sys.executable,
         "args": ["-m", "src.mcp.server"], "cwd": str(root / 'backend'), "required": True,
         "env_vars": ["DATABASE_URL"], "env": {"QUANT_ENGINEERING_ROOT": str(storage_root()),
         "RESEARCH_CONTEXT_FILES_DIR": str(context_storage_root()),

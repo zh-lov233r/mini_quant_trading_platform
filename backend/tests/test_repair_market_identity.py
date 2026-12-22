@@ -164,7 +164,25 @@ class MarketIdentityRepairPostgresTests(MarketIdentityRepairFixture, TestCase):
         with patch.object(repair, 'require_market_data_maintenance_owner'):
             result = repair.apply_repair(conn, manifest, backup, expected_database=self.target['database'])
         self.assertEqual((result['counts']['symbol_deleted'], result['counts']['raw_updated']), (1, 1))
-        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        if os.name == "nt":
+            # Windows reports synthetic POSIX modes. Check actual allowed principals.
+            import win32api
+            import win32security as security
+            token = security.OpenProcessToken(win32api.GetCurrentProcess(), security.TOKEN_QUERY)
+            owner = security.GetTokenInformation(token, security.TokenUser)[0]
+            descriptor = security.GetFileSecurity(
+                str(backup), security.DACL_SECURITY_INFORMATION | security.OWNER_SECURITY_INFORMATION)
+            self.assertEqual(descriptor.GetSecurityDescriptorOwner(), owner)
+            acl = descriptor.GetSecurityDescriptorDacl()
+            readers = {security.ConvertSidToStringSid(sid) for (kind, flags), access, sid in
+                       (acl.GetAce(i) for i in range(acl.GetAceCount()))
+                       if kind == security.ACCESS_ALLOWED_ACE_TYPE and access & 1}
+            user = security.ConvertSidToStringSid(owner)
+            # OWNER RIGHTS refers to the verified file owner.
+            self.assertTrue(readers & {user, "S-1-3-4"})
+            self.assertLessEqual(readers, {user, "S-1-3-4", "S-1-5-18", "S-1-5-32-544"})
+        else:
+            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
         self.assertEqual(conn.execute('SELECT id,symbol,is_primary FROM symbol_history').fetchall(), [(5611, 'RIGHT', True)])
         self.assertEqual(conn.execute('SELECT close_u,close_fa,fwd_factor FROM eod_bars').fetchone(), (11, None, None))
         self.assertEqual({table: conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0]

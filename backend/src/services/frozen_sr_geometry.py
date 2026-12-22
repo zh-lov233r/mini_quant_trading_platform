@@ -1,7 +1,7 @@
 """Immutable, process-shared geometry derived only from verified frozen research inputs."""
 from __future__ import annotations
 
-import fcntl
+from contextlib import closing
 import hashlib
 import json
 import logging
@@ -51,8 +51,71 @@ def _checksum(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _lock(root, key):
-    return os.fdopen(os.open(root / (key + ".lock"), os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), "rb+")
+if os.name == "nt":
+    import stat
+
+    import pywintypes
+    import win32con
+    import win32file
+    import winerror
+
+    def _is_link(path):
+        # Windows directory junctions and other reparse points can redirect cache access.
+        try:
+            return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        except FileNotFoundError:
+            return False
+
+    def _lock(root, key):
+        # Open the reparse point itself. Deny replacement for the life of this handle.
+        handle = win32file.CreateFile(
+            str(root / (key + ".lock")), win32file.GENERIC_READ | win32file.GENERIC_WRITE,
+            win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE, None, win32file.OPEN_ALWAYS,
+            win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
+        )
+        try:
+            info = win32file.GetFileInformationByHandle(handle)
+            if (win32file.GetFileType(handle) != win32file.FILE_TYPE_DISK or info[7] != 1
+                    or info[0] & (stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_DIRECTORY)):
+                raise OSError("frozen SR cache lock must be a regular disk file with a single link")
+            return handle
+        except BaseException:
+            handle.close()
+            raise
+
+    def _try_lock(lock, *, exclusive):
+        flags = win32con.LOCKFILE_FAIL_IMMEDIATELY
+        if exclusive:
+            flags |= win32con.LOCKFILE_EXCLUSIVE_LOCK
+        try:
+            # Every process locks the same byte, even on a newly created empty file.
+            win32file.LockFileEx(lock, flags, 1, 0, pywintypes.OVERLAPPED())
+        except pywintypes.error as exc:
+            if exc.winerror == winerror.ERROR_LOCK_VIOLATION:
+                return False
+            raise
+        return True
+
+    def _unlock(lock):
+        win32file.UnlockFileEx(lock, 1, 0, pywintypes.OVERLAPPED())
+else:
+    import fcntl
+
+    def _is_link(path):
+        return path.is_symlink()
+
+    def _lock(root, key):
+        return os.fdopen(os.open(root / (key + ".lock"), os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), "rb+")
+
+    def _try_lock(lock, *, exclusive):
+        try:
+            fcntl.flock(lock, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+    def _unlock(lock):
+        fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 class FrozenGeometry:
@@ -70,16 +133,14 @@ class FrozenGeometry:
 
     def acquire(self, check_cancel, verify_access=lambda: None):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if self.root.is_symlink():
+        if _is_link(self.root):
             raise ValueError("frozen SR cache root must be a local directory")
         self.lock = _lock(self.root, self.key)
         started = perf_counter()
         try:
             while True:
                 check_cancel()
-                try:
-                    fcntl.flock(self.lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                except BlockingIOError:
+                if not _try_lock(self.lock, exclusive=False):
                     sleep(0.05)
                     continue
                 candidates = sorted(self.root.glob(self.key + ".*.sqlite"))
@@ -87,21 +148,19 @@ class FrozenGeometry:
                     verify_access()
                     path = candidates[0]
                     read_started = perf_counter()
-                    if (len(candidates) == 1 and not path.is_symlink() and path.is_file()
+                    if (len(candidates) == 1 and not _is_link(path) and path.is_file()
                             and _checksum(path) == path.name.split(".")[1]):
                         self.connection = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
                         self.metrics.update(status="hit", bytes=path.stat().st_size,
                             read_ms=(perf_counter() - read_started) * 1000)
                         break
-                fcntl.flock(self.lock, fcntl.LOCK_UN)
-                try:
-                    fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
+                _unlock(self.lock)
+                if not _try_lock(self.lock, exclusive=True):
                     sleep(0.05)
                     continue
                 # A builder may have published while we changed from shared to exclusive.
                 if sorted(self.root.glob(self.key + ".*.sqlite")) != candidates:
-                    fcntl.flock(self.lock, fcntl.LOCK_UN)
+                    _unlock(self.lock)
                     continue
                 verify_access()
                 for path in candidates:
@@ -185,24 +244,26 @@ class FrozenGeometry:
             self.connection.close()
             self.connection = None
         if self.lock is not None:
-            if self.writer:
-                self.staged.unlink(missing_ok=True)
-            self.lock.close()
-            self.lock = None
+            try:
+                if self.writer:
+                    self.staged.unlink(missing_ok=True)
+            finally:
+                self.lock.close()
+                self.lock = None
 
 
 def cleanup_frozen_geometry(root: Path, *, max_bytes: int, apply=False) -> dict:
     """Preview or evict the oldest generated timelines, skipping live readers/builders."""
     if max_bytes < 0:
         raise ValueError("max_bytes must be nonnegative")
-    if root.is_symlink():
+    if _is_link(root):
         raise ValueError("frozen SR cache root must be a local directory")
     entries = []
     for path in root.glob("*"):
         partial = bool(re.fullmatch(r"[0-9a-f]{64}\.partial", path.name))
         if not partial and not re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f]{64}\.sqlite", path.name):
             continue
-        if path.is_symlink():
+        if _is_link(path):
             continue
         try:
             stat = path.stat()
@@ -215,10 +276,8 @@ def cleanup_frozen_geometry(root: Path, *, max_bytes: int, apply=False) -> dict:
     for complete, _, path, size in sorted(entries):
         if complete and total <= max_bytes:
             break
-        with _lock(root, path.name.split(".")[0]) as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+        with closing(_lock(root, path.name.split(".")[0])) as lock:
+            if not _try_lock(lock, exclusive=True):
                 report["pinned_bytes"] += size
                 continue
             if path.exists():

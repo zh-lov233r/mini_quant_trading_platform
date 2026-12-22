@@ -13,7 +13,7 @@
 .errorPanel { padding: 16px; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--danger-bg); color: var(--danger); box-shadow: none; }
 .surface4 { display: grid; gap: 16px; }
 .metricGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
-.detailGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+.detailGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; align-items: start; }
 .bodyText { margin: 0; color: var(--ink); line-height: 1.7; font-family: var(--font-ui); }
 .tableMeta { margin-bottom: 12px; color: var(--muted); font-size: var(--font-body); line-height: 1.6; font-family: var(--font-ui); }
 .emptyState { padding: 16px; border-radius: var(--radius-panel); border: 1px dashed var(--line); color: var(--ink); font-family: var(--font-ui); }

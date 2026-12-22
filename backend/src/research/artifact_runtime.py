@@ -33,7 +33,27 @@ def digest(path):
 def open_regular(path, *, max_size=None):
     """Open untrusted output without following links or blocking on special files."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        if os.name == "nt":
+            import msvcrt, win32file, pywintypes
+            # Open the reparse point itself. Keep the verified handle through the read.
+            try:
+                handle = win32file.CreateFile(str(path), win32file.GENERIC_READ,
+                    win32file.FILE_SHARE_READ, None, win32file.OPEN_EXISTING,
+                    win32file.FILE_FLAG_OPEN_REPARSE_POINT, None)
+            except pywintypes.error as exc:
+                raise OSError("Research input is not accessible") from exc
+            try:
+                if (win32file.GetFileType(handle) != win32file.FILE_TYPE_DISK or
+                        win32file.GetFileInformationByHandle(handle)[0] &
+                        (stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_DIRECTORY)):
+                    raise OSError("Research input must be a regular disk file")
+                descriptor = msvcrt.open_osfhandle(int(handle), os.O_RDONLY | os.O_BINARY)
+                handle.Detach()
+            finally:
+                if handle:
+                    handle.Close()
+        else:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         raise ResearchError("invalid_runtime_output", "Runtime output must be an accessible regular file") from exc
     info = os.fstat(descriptor)
@@ -50,7 +70,7 @@ def read_json_output(path, *, max_size=128 * 1024):
 
 def docker_environment():
     # Docker transport selection is inherited, never application/database credentials.
-    keys = ("PATH", "HOME", "USER", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")
+    keys = ("SYSTEMROOT", "WINDIR", "TMP", "TEMP", "PATH", "HOME", "USER", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")
     return {key: os.environ[key] for key in keys if key in os.environ}
 
 
@@ -78,7 +98,7 @@ def check_outputs(directory):
     for folder, directories, files in os.walk(directory, followlinks=False, onerror=inaccessible):
         for name in directories + files:
             path = Path(folder, name); info = path.lstat(); count += 1
-            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)) or count > 200 or len(path.relative_to(directory).parts) > 4:
+            if (os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT) or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)) or count > 200 or len(path.relative_to(directory).parts) > 4:
                 raise ResearchError("invalid_runtime_output", "Container output must be bounded regular artifacts")
             if stat.S_ISREG(info.st_mode):
                 total += info.st_size
@@ -96,7 +116,7 @@ def run_container(*, image, operation, mounts, output, request, timeout=600, can
         Path(temporary, "request.json").write_text(json.dumps(request, allow_nan=False), encoding="utf-8")
         command = ["docker", "run", "--rm", "--pull=never", "--name", identity,
             "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "--pids-limit=128", "--memory=4g", "--cpus=2", "--user", f"{os.getuid()}:{os.getgid()}",
+            "--pids-limit=128", "--memory=4g", "--cpus=2", "--user", "65534:65534" if os.name == "nt" else f"{os.getuid()}:{os.getgid()}",
             "--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=2g", "--env", "HOME=/tmp",
             "--env", "PAPER_TRADING_SCHEDULER_ENABLED=false", "--env", "PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS=false"]
         for host, target in [(Path(temporary), "/request"), *mounts]:
@@ -105,7 +125,7 @@ def run_container(*, image, operation, mounts, output, request, timeout=600, can
         command += ["--mount", f"type=bind,source={output},target=/output", image,
             "python", "/opt/quant/backend/src/research/engineering_container.py", operation]
         log_path = output / "execution.log"
-        descriptor = os.open(log_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        descriptor = os.open(log_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(descriptor, "w+b") as log:
             process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=docker_environment())
             deadline = time.monotonic() + timeout

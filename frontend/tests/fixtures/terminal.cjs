@@ -38,6 +38,7 @@ function strategyUsage(row) {
 }
 function response(url) {
  const p=url.pathname;
+ if(p==='/api/event-risk/events')return {items:[],total:0,offset:0,limit:20};
  if(p==='/api/dashboard/overview')return dashboard;
  if(p==='/api/strategies/catalog')return [{strategy_type:strategy.strategy_type,label:'Mean reversion',defaults:params,parameter_schema:{},algorithm_revision:1,required_features:[],history_length:20}];
  if(p==='/api/strategies/feature-support')return {trend:{ema_windows:[5,10,20,50,200],sma_windows:[5,10,20,50,200]}};
@@ -81,13 +82,13 @@ function response(url) {
  if(p.endsWith('/engineering'))return {items:[],preparation:{base_commit:'a'.repeat(40),allowed_paths:[],supported_features:[],candidate_test_path:''}};
  if(p.endsWith('/outcomes'))return [];
  if(p==='/api/research/topics')return page([topic]);
- if(p===`/api/research/topics/${topic.id}`){const {baseline_snapshot,creation_context,...identity}=topic;return {topic:identity,summary,source,plan:{id:plan.id,revision:plan.revision,approved_at:plan.approved_at},steps:[],intake:null,cumulative_budget:summary.cumulative_budget};}
+ if(p===`/api/research/topics/${topic.id}`){const {baseline_snapshot,creation_context,...identity}=topic;return {topic:identity,summary:{...summary,creation_origin:'direct'},source,plan:{id:plan.id,revision:plan.revision,approved_at:plan.approved_at},steps:[],intake:null,cumulative_budget:summary.cumulative_budget};}
  if(p==='/api/research/conversations'){
   const ids=url.searchParams.getAll('entry_ids'),owner=url.searchParams.get('project_id');
   if((owner&&owner!==project.id)||url.searchParams.get('independent_only')==='true'||(ids.length&&!ids.includes(`topic:${topic.id}`)))return page([]);
-  return page([{current_project_id:project.id,project_name:project.name,intake_project_id:null,archived:false,snippet:null,entry_id:`topic:${topic.id}`,topic_id:topic.id,draft_id:null,project_id:project.id,kind:'topic',title:topic.title,stage:summary.guide.stage,notice:summary.guide.notice,ai_state:summary.ai_state,needs_attention:summary.needs_attention,progressing:summary.progressing,last_activity_at:now}]);
+  return page([{current_project_id:project.id,project_name:project.name,intake_project_id:null,archived:false,snippet:null,creation_origin:'direct',entry_id:`topic:${topic.id}`,topic_id:topic.id,draft_id:null,project_id:project.id,kind:'topic',title:topic.title,stage:summary.guide.stage,notice:summary.guide.notice,ai_state:summary.ai_state,needs_attention:summary.needs_attention,progressing:summary.progressing,last_activity_at:now}]);
  }
- if(p.startsWith(`/api/research/topics/${topic.id}/panels/`)){const panel=p.split('/').at(-1);return {panel,topic:panel==='overview'?topic:null,steps:[],ai_tasks:[],activity:[],events:[],experiments:panel==='evidence'?[experiment]:[],evidence:[],studies:[],conclusion:null,latest_analysis:panel==='evidence'?analysis:null,conclusion_unavailable_reason:null,total:0,offset:0,limit:10,text_offset:0,text_total:0,next_text_offset:null};}
+ if(/^\/api\/research\/topics\/[^/]+\/panels\//.test(p)){const panel=p.split('/').at(-1);return {panel,topic:panel==='overview'?topic:null,steps:[],ai_tasks:[],activity:[],events:[],experiments:panel==='evidence'?[experiment]:[],evidence:[],studies:[],conclusion:null,latest_analysis:panel==='evidence'?analysis:null,conclusion_unavailable_reason:null,total:0,offset:0,limit:10,text_offset:0,text_total:0,next_text_offset:null};}
  if(p.endsWith('/plans'))return {...page([plan]),previous_approved:null};
  if(/^\/api\/research\/context\/(draft|topic)\/[^/]+$/.test(p))return {scope_kind:p.split('/')[4],scope_id:p.split('/')[5],revision:0,items:[],documents:[]};
  if(p==='/api/research/codex/status')return codexStatus;

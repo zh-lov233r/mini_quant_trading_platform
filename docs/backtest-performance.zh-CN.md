@@ -8,6 +8,21 @@
 
 系统不再提供运行时引擎选择、job 级 engine version 或 Python 执行回退。新回测摘要写入 `kernel.version=cpp-v1`、ABI、build ID、PreparedDataset schema `v5` 和策略算法 revision；历史记录继续可读。运维回滚是重新部署上一个已验证的应用/wheel 构建，不是在当前进程内选择旧引擎。
 
+### 回测中已核定的并购结算
+
+原生账本在并购生效交易日处理待执行的策略订单前，一次性结清被收购方持仓。[已核定条款](../backend/src/services/merger_settlement_service.py)按历史主交易代码、股份类别 FIGI 和美元计价币种核验证券身份。收购方可以在策略股票池之外。将每股对价乘以被收购方最后交易日的 `close_fa / close_u`，即可换算为原持仓价格口径。缺少前复权收盘价时系数取 1。
+
+| 被收购方与对价 | 生效日的回测处理 |
+| --- | --- |
+| [HMSY，每股 37 美元](https://nasdaqtrader.com/TraderNews.aspx?id=ECA2021-50) | 2021-04-01 开盘时确认应收款，立即计入权益，收盘后才可用于买入。现金结算不收佣金、不计滑点，也不计入换手。 |
+| [RPAI，每股换 0.623 股 KRG](https://www.sec.gov/Archives/edgar/data/1222840/000110465921128999/tm2130475d5_8k.htm) | 2021-10-22 按 KRG 当日未复权开盘价（`open_u`）模拟卖出全部换得股份，包含碎股，并按本次回测设置扣除滑点和佣金。卖出计入换手，净款可用于当日买入。 |
+
+两种退出都计入 `trade_count`，净款归入原证券的损益。使用 `trades` 或 `full` 持久化时，原证券的等效 `SELL` 记录标记为 `source=corporate_action`、`signal_ts=null`，原因为 `merger_cash_settlement` 或 `merger_stock_liquidation`。这些记录不产生策略信号或券商订单。券商实际到账日期和碎股折现价格可能与模拟值不同。
+
+仅处理生效日落在请求回测区间内（含首尾日）的并购，预热期不触发结算。供应商标记的 `merger` 未经核定、证券身份冲突、缺少必要价格，或原证券在生效日及以后仍有行情时，回测会阻断。若仍持有原证券却缺少结算交易日，即使行情缺口一直延伸到窗口末尾，回测也会中止。对于没有并购证据的其他退市证券，若持仓在退市日期之后缺少行情，仍按零值冲销。
+
+研究预检将 `merger_settlements` 纳入范围指纹。冻结数据块的附属文件保存条款和价格，并参与哈希校验。重放时仅使用试验窗口内的事件。旧快照若缺少该字段，即使没有适用的并购，也需重新审批并冻结新输入。保留原快照和报告。后端和重新构建的原生 wheel 需配套部署，再重跑回测以评估后续现金、持仓和收益变化。此改动无需迁移数据库，历史结果保持原样。
+
 ## 持久化级别
 
 - `summary`：精确指标和最多 600 个确定性 min/max bucket 权益快照及其持仓数量等汇总计数；不保存 run signals、transactions 或每日逐股 positions。
@@ -64,9 +79,11 @@ make backtest-worker-manager
 
 API 在同一事务创建 `strategy_runs` 与 `backtest_jobs`，即使自动执行不可用也返回 HTTP 201。轻量 manager 常驻，每 2 秒轮询并恢复过期 lease；它持有 PostgreSQL advisory lock，保证只有一个 leader 能启动 worker 组。存在 eligible queued 任务时，leader 启动 `backtest_worker --once --concurrency N`；worker 协调进程通过 multiprocessing `spawn` 上下文创建 `ProcessPoolExecutor`，连续清空队列、等待全部 active job 后退出。每个子进程都会重新导入应用并创建自己的 SQLAlchemy engine/session 状态，不继承协调进程的数据库连接。普通任务异常只影响对应 job；进程池损坏会让 worker 非零退出，再由 manager 现有的 1/2/5/10/30 秒封顶退避和过期 lease 恢复接管。
 
-`BACKTEST_WORKER_CONCURRENCY` 默认为 `2`，只接受 `1` 或 `2`。`BACKTEST_INTRA_RUN_THREADS` 默认为 `4`，接受 `1` 到 `16`；设为 `1` 可立即回退单 run 串行。有效线程数为 `min(配置线程数, max(1, 可用 CPU 数 / worker 进程数))`。Linux 优先使用 affinity/cgroup 可见 CPU 集，其他平台回退到 `os.cpu_count()`。非整数或越界值会让启动明确失败。Docker Compose 会把两个设置同时注入 backend 与 manager，Make 目标继承当前 shell 环境变量。配置只在进程启动时读取，不支持热更新，因此修改后必须同时重启 backend 和 manager。状态接口除进程容量外，还返回 `intra_run_execution_model=thread`、配置线程数和有效线程数。
+`BACKTEST_WORKER_CONCURRENCY` 接受 `1` 至 `4` 的整数，默认 `2`。手动指定 worker 的 `--concurrency` 时，子进程也会按此值计算线程预算。设为 `1` 或 `2` 时，worker 直接使用配置的容量。设为 `3` 或 `4` 时，worker 在领取任务前读取 `psutil.virtual_memory().available` 返回的可用内存，按 `min(配置并发数, max(1, floor((可用 GiB - 8) / 8)))` 估算容量。估算时为系统留出 8 GiB，每场回测按 8 GiB 计算，同时至少允许一场回测执行。该估算仅限制新任务的领取，不强制限制内存占用。即使容量下降，运行中的任务仍占用槽位并可继续完成。`GET /api/backtests/worker-status` 返回的 `available_slots` 为扣除运行中任务后的可用槽位，最低为 `0`。例如，配置并发数为 `4`、可用内存为 24 GiB、已有一场回测运行时，还能领取一场。
 
-每个回测统一占用一个进程槽。单个 run 内交易日之间保持串行，但原生内核通过一个可复用的 C++20 固定线程池并行评估同日不同标的。公司行动、退市、上一日信号成交、SELL-first、共享现金、持仓上限、确定性 BUY 排名、审计序列化和权益计算仍为串行。当日少于 `64 × 有效线程数` 行时自动串行；如果 warmup 与正式交易日都未达到阈值，则完全不创建工作线程。两个全市场或长周期任务可能接近单任务两倍的内存压力；若 CPU 限额配置不准确，“进程数 × run 内线程数”还可能导致过度并行。应观测 peak RSS 与 CPU 饱和度：需要单 run 回退时先降低 `BACKTEST_INTRA_RUN_THREADS`，内存紧张时再把进程并发降到 `1`。全局只应由 advisory-lock leader manager 启动这一组 worker；自动 manager 运行时不要额外执行 `make backtest-worker` 或其他诊断 worker，否则会突破配置的全局槽位数。
+`BACKTEST_INTRA_RUN_THREADS` 接受 `1` 至 `16` 的整数，默认 `4`。设为 `2` 可试用每场两线程，设为 `1` 则单场串行。有效线程数为 `min(配置线程数, max(1, 可用 CPU 数 // 配置并发数))`。Linux 优先使用 affinity/cgroup 可见 CPU 集，其他平台回退到 `os.cpu_count()`。非整数或越界值会让启动明确失败。Docker Compose 会把两个设置同时注入 backend 与 manager，Make 目标继承当前 shell 环境变量。配置只在进程启动时读取，不支持热更新，因此修改后必须同时重启 backend 和 manager。状态接口除进程容量外，还返回 `intra_run_execution_model=thread`、配置线程数和有效线程数。
+
+每个回测统一占用一个进程槽。单个 run 内交易日之间保持串行，但原生内核通过一个可复用的 C++20 固定线程池并行评估同日不同标的。公司行动、退市、上一日信号成交、SELL-first、共享现金、持仓上限、确定性 BUY 排名、审计序列化和权益计算仍为串行。当日少于 `64 × 有效线程数` 行时自动串行；如果 warmup 与正式交易日都未达到阈值，则完全不创建工作线程。全市场或长周期回测的内存占用可能超过 8 GiB 估算值。应观测峰值 RSS 与 CPU 饱和度。CPU 繁忙时可降低 `BACKTEST_INTRA_RUN_THREADS`，内存紧张时可把进程并发数降到 `1`。全局只应由 advisory-lock leader manager 启动这一组 worker；自动 manager 运行时不要额外执行 `make backtest-worker` 或其他诊断 worker，否则会突破配置的全局槽位数。
 
 `backtest_worker_managers` 中的 manager 每 5 秒心跳。leader 心跳超过 15 秒即视为自动执行不可用。空队列时，只要 manager 健康，即使没有 worker 子进程，平台仍为 ready。`make dev`、`make dev-agent-safe` 和 `make backtest-worker-manager` 会监管 manager，并在意外退出 2 秒后自动重启；`make dev-agent-all` 与 Docker Compose 使用各自的进程监管。所有完整启动路径都会强制关闭两项 paper scheduler 配置。`make dev-backend`、`make dev-frontend` 和直接运行 `uvicorn` 属于部分启动方式，不保证自动消费队列。`make backtest-worker` 仍保留为显式诊断/运维命令。
 
@@ -146,7 +163,7 @@ SR 止损/目标仅标注已保存的入场、离场信号决策时点。两点�
 | `native_warmup_ms` | 请求日期之前的策略状态预热；也包含在 `native_kernel_ms` 内，不可重复相加。 |
 | `universe_resolution_ms` | 股票池标准化和稳定 instrument identity 解析；独立于上述取数阶段。 |
 
-直接命中最终缓存时加载/拼装阶段为零，`shard_load_ms` 和分片计数可以缺省。股票池解析、锁等待和部分最终元数据工作仍不在上述阶段内；端到端比较以独立墙钟及 `engine_total_ms` 为准。分片数量通过 `shards_hit` / `shards_built` 返回。既有结果不会补写计时字段。原生计算线程、执行时序、成本、P&L 和持久化级别不变。
+直接命中最终缓存时跳过行情数组的构建和拼装，`shard_load_ms` 和分片计数可以缺省。行情流水线仍会解析请求窗口内的并购条款和价格。股票池解析、锁等待和部分最终元数据工作仍不在上述阶段内；端到端比较以独立墙钟及 `engine_total_ms` 为准。分片数量通过 `shards_hit` / `shards_built` 返回。既有结果不会补写计时字段。原生计算线程、执行时序、成本、P&L 和持久化级别不变。
 
 区间价格沿用十位小数的 half-up 舍入。绝对值不超过 100,000 的有限价格，若缩放误差界足以排除半值边界，内核直接按整数舍入。接近半值的价格和更大的数值走最短十进制转换，两条路径都保留零的正负号。
 
@@ -154,13 +171,15 @@ SR 止损/目标仅标注已保存的入场、离场信号决策时点。两点�
 
 回测 worker 默认启用冻结几何复用。设置 `BACKTEST_FROZEN_SR_GEOMETRY_CACHE_ENABLED=false` 并重启 worker，可让每项试验独立计算。已批准的原生 SR 试验可以读取相同冻结输入的区间确认和市场状态转换。每个候选仍独立计算信号、订单、成交、费用、止损、持仓和净值。回放在原生生命周期里按原交易日应用状态变化，重现触碰、阶段变动和失效事件。回放保留各有效交易日的日期和收盘价，以及上一根完整日线，供入场、离场、投影止损和保本止损使用。
 
+原生 SR 内核按需复制行情阶段证据，复用区域投影，仅为有效区域计算标识哈希。内核在一次遍历中选出入场通道的最优支撑和压力，并直接在 C++ 中格式化审计记录的数字和日期。交易规则和策略修订号保持不变。原生二进制变更会改变缓存键，下次符合条件的回测会重建时间线。无需迁移数据库或缓存。
+
 读取前，worker 核对运行中试验与回测 UUID 的绑定、课题当前批准的方案、冻结行情、参数、试验窗口和封存窗口。缓存键包含冻结清单与内容指纹、回测与预热日期、归一化检测参数、算法修订号、原生二进制和格式版本。共享审计物化也记录该缓存键。两个课题分别获准使用相同输入后，可跨进程复用。手动回测和 Paper 沿用各自的计算流程。
 
 在回测概览中展开**支撑 / 压力区域缓存**，可查看 `summary_metrics.performance.sr_geometry_cache`。状态为 `built`（本次构建）、`hit`（已复用）或 `bypassed`（旁路）。`wait_ms`、`build_ms`、`read_ms` 和 `bytes` 分别表示等锁时间、时间线序列化时间、校验与读取时间、压缩文件大小。原生检测耗时计入内核指标。较早的报告可能没有该字段。
 
 Compose 中 API、研究 worker 和回测管理器通过现有的 `./data` 挂载共享 `/app/data/engineering`。如果原部署在容器内保存了冻结研究资料，请在重建容器前备份工程目录，将所需数据集复制到共享目录。调整 Compose 环境中的复用开关后，重建 worker 使配置生效。
 
-worker 使用独占构建锁、内容校验和原子重命名，将文件发布到 `QUANT_ENGINEERING_ROOT/frozen-sr-geometry`。读取者持有共享锁，中断或损坏后可从批准的快照重建。使用与 worker 相同的工程根目录配置，在仓库根目录运行以下命令，可预览将派生几何文件收至 1 GiB 预算的清理范围。
+worker 使用独占构建锁、内容校验和原子重命名，将文件发布到 `QUANT_ENGINEERING_ROOT/frozen-sr-geometry`。读取者持有共享锁。Windows 通过 `pywin32` 打开并验证锁文件，拒绝重解析点，并用 `LockFileEx` 实现共享锁和排他锁。Linux 使用 `flock`。中断或损坏后可从批准的快照重建。使用与 worker 相同的工程根目录配置，在仓库根目录运行以下命令，可预览将派生几何文件收至 1 GiB 预算的清理范围。
 
 ```bash
 PYTHONPATH=backend .venv/bin/python -m src.services.frozen_sr_geometry --max-bytes 1073741824
@@ -170,11 +189,11 @@ PYTHONPATH=backend .venv/bin/python -m src.services.frozen_sr_geometry --max-byt
 
 ## 列式读取与分片缓存
 
-手动、研究和验证回测共用单一 COPY 读取实现，输出原生 ABI 3 接受的 v5 Fortran-order int64/float64 数据块。manifest 使用 `read_path_revision=binary-shards-3`，旧缓存不匹配新请求，也不会自动删除。完整的前复权 OHLC 已包含拆股类公司行动，因此账本不会再次调整股数；全程未复权的序列仍由原生账本调整股数和平均成本。若公司行动前混用复权与未复权 OHLC，数据准备会失败，因为两种账本处理都无法保持单一价格口径。
+手动、研究和验证回测共用单一 COPY 读取实现，输出原生 ABI 3 接受的 v5 Fortran-order int64/float64 数据块。manifest 使用 `read_path_revision=binary-shards-4`，旧缓存不匹配新请求，也不会自动删除。完整的前复权 OHLC 已包含拆股类公司行动，因此账本不会再次调整股数；全程未复权的序列仍由原生账本调整股数和平均成本。若公司行动前混用复权与未复权 OHLC，数据准备会失败，因为两种账本处理都无法保持单一价格口径。 加载器在释放数据时会区分内存映射和普通数组。若历史主代码和当前规范代码都缺失，会用证券 ID 生成独立标签，避免不同证券共用同一空代码。
 
 生产者按裁剪后的日历年为完整解析 instrument 集合生成数据块，并送入深度为 1 的队列。首个非空块就绪后消费者立即开始原生计算，同时生产者准备下一块。所有冷块导入同一个 PostgreSQL 导出快照，并继续持有现有行情维护读锁。完成的数据块原子发布并可复用；失败或取消时删除尚未发布的临时目录。空年份不送入原生会话。每块计算后立即解除大数组映射；支撑/压力仅保留持久化校验所需的 instrument、symbol 与 session 日期紧凑列。
 
-读取按稳定的 `instrument_id // 256` 桶和完整日历年分片；分片键含实际 instrument 集合、年份、schema 和读取修订，不含策略或精确请求日期。增加一只股票只改变所属桶各年份的键，同年移动结束日期可直接复用分片。完整年份可能多读窗口外行情，但只按原 coverage 范围拼装输入；每个 instrument 的 LAG 精确补入年初之前最后一条 feature，且在关联 bars 之前计算，缺失 bar 不会跳过 feature 前值。所有价格仍优先前复权，缺失浮点为 NaN，符号区间使用包含边界和 valid_from/id 的原有优先级。
+读取按稳定的 `instrument_id // 256` 桶和完整日历年分片；分片键含实际 instrument 集合、年份、schema 和读取修订，不含策略或精确请求日期。增加一只股票只改变所属桶各年份的键，同年移动结束日期可直接复用分片。完整年份可能多读窗口外行情，但只按原 coverage 范围拼装输入；每个 instrument 的 LAG 精确补入年初之前最后一条 feature，且在关联 bars 之前计算，缺失 bar 不会跳过 feature 前值。策略日线价格仍优先前复权，缺失浮点为 NaN，符号区间使用包含边界和 valid_from/id 的原有优先级。
 
 COPY 使用固定 int8/float8 列，显式校验二进制头、列数、长度和结束标记。流式写入临时文件后按实际行数一次分配数组，不执行 COUNT 预飞，不预填全量 NaN，也不截断已分配的 Fortran 数组。NumPy 批量解码后物理重排为 session/instrument 顺序并校验同日身份冲突，再交给未修改的 C++ 内核；date_offsets 只作元数据。
 
@@ -201,7 +220,7 @@ make explain-feature-query
 
 原生包使用 C++20、`pybind11==3.1.0`、`-O3`、`-DNDEBUG` 和平台标准线程编译/链接参数构建，并明确禁用 fast-math。ABI 要求为 `3`，`KERNEL_VERSION` 仍为 `cpp-v1`，因为并行执行没有改变交易算法或结果语义。本地开发执行 `.venv/bin/pip install -e backend/native`；Docker 在 Linux builder stage 生成 wheel，runtime stage 只安装该 wheel。应用启动时会拒绝 ABI 不匹配的 wheel。
 
-原生 `run_backtest(dataset, strategy, options, control_callback)` 覆盖 Trend、Mean Reversion、Momentum Breakout、Island Reversal、Double Bottom、Head-and-Shoulders Bottom、Rounded Bottom、V Reversal 和 Support/Resistance。内部 `options.thread_count` 对直接原生调用方默认 `1`。单次调用只是有状态 `BacktestSession` 的单块包装；`consume(chunk)` 跨块保留现金、持仓、最后价格、下一有效交易日待执行信号、历史计数、形态与支撑/压力状态及全局 session index，`finish()` 统一输出最终账本。它零拷贝读取 PreparedDataset v5 NumPy buffer，在 warmup 与正式 session 复用同一个固定线程池，并在日期之间设置 barrier；每个正式 session 只调用一次 Python control callback；`start_date` 之前的行只预热有界历史、形态/支撑压力状态和动态股票池计数，不生成 signal、trade、equity 行或回调。Pattern 与 Support/Resistance 状态在线程启动前按 instrument 初始化，每个线程只修改自己标的的状态并写入独立结果槽；多行异常按最低输入行确定性重抛。typed `KernelResult` 为 signals、trades、equity/positions、universe diagnostics 和支撑/压力审计 vector 提供只读 NumPy view 与 canonical JSON 列，并提供只读线程/session/耗时性能数据。共享原生账本保留 T 日收盘/T+1 开盘、SELL-first、共享现金、确定性强度排序与阈值、仓位上限、分阶段目标、最低佣金、不利滑点、公司行动、稳定 identity、缺失开盘、动态股票池 exit-only 和退市归零。
+原生 `run_backtest(dataset, strategy, options, control_callback)` 覆盖 Trend、Mean Reversion、Momentum Breakout、Island Reversal、Double Bottom、Head-and-Shoulders Bottom、Rounded Bottom、V Reversal 和 Support/Resistance。内部 `options.thread_count` 对直接原生调用方默认 `1`。单次调用只是有状态 `BacktestSession` 的单块包装；`consume(chunk)` 跨块保留现金、持仓、最后价格、下一有效交易日待执行信号、历史计数、形态与支撑/压力状态及全局 session index，`finish()` 统一输出最终账本。它零拷贝读取 PreparedDataset v5 NumPy buffer，在 warmup 与正式 session 复用同一个固定线程池，并在日期之间设置 barrier；每个正式 session 只调用一次 Python control callback；`start_date` 之前的行只预热有界历史、形态/支撑压力状态和动态股票池计数，不生成 signal、trade、equity 行或回调。Pattern 与 Support/Resistance 状态在线程启动前按 instrument 初始化，每个线程只修改自己标的的状态并写入独立结果槽；多行异常按最低输入行确定性重抛。typed `KernelResult` 为 signals、trades、equity/positions、universe diagnostics 和支撑/压力审计 vector 提供只读 NumPy view 与 canonical JSON 列，并提供只读线程/session/耗时性能数据。共享原生账本保留 T 日收盘/T+1 开盘、SELL-first、共享现金、确定性强度排序与阈值、仓位上限、分阶段目标、最低佣金、不利滑点、公司行动、稳定 identity、缺失开盘、动态股票池 exit-only、已核定并购结算及其他退市冲销。
 
 Paper 日信号会把有界历史和当前组合状态转换为内存 v5 列式视图，再调用 `evaluate_day(dataset_day, strategy, portfolio_state)`。回归测试要求其 action、顺序、reason、score 和 canonical metadata 与对应原生回测 session 完全一致。
 
@@ -229,6 +248,6 @@ screening 覆盖九策略 `500 symbols × 1 year` warm `summary`，要求原生�
 
 不能凭单元测试或 synthetic smoke 宣称通过性能门槛。只有另行授权的数据库规模矩阵全部达标，候选才可部署。索引或 SQL 查询改动仍必须有真实 `EXPLAIN ANALYZE` 证据，不能从 synthetic 测试推断改善。
 
-当前不依赖 Numba。外层进程并发保持 `1|2`，run 内线程限制为 `1..16` 并受可用 CPU 自动限额。把外层并发提高到 `2` 以上、SQL/索引、ring buffer 和更多 pattern 优化都必须先满足本文的真实观测门槛并另立改动。
+当前内核无需 Numba。把进程并发数提高到 `4` 以上、修改 SQL 或索引、引入环形缓冲区及进一步优化形态策略，都需要对照本文门槛提供实测证据并另立改动。
 
 图表发布需记录生产构建的 shared 与回测详情 First Load JS，并确认 Lightweight Charts 使用独立 chunk。固定 fixture 使用 1,500/5,000 个权益点、200 个事件以及 500 根 K 线/100 个 marker；在同一生产 Chromium 连续测量 5 次，要求数据就绪到 chart-ready 中位数不超过 100 ms、平移缩放平均不低于 55 FPS，且图表主线程任务不超过 50 ms。

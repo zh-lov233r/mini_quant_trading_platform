@@ -5,15 +5,13 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <iomanip>
 #include <limits>
-#include <locale>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <tuple>
 
@@ -132,10 +130,12 @@ void append_json(std::string& output, const JsonValue& value) {
         output += std::to_string(*item);
     } else if (const auto* item = std::get_if<double>(&value.value)) {
         if (!std::isfinite(*item)) throw std::invalid_argument("JSON number must be finite");
-        std::ostringstream encoded;
-        encoded.imbue(std::locale::classic());
-        encoded << std::setprecision(std::numeric_limits<double>::max_digits10) << *item;
-        output += encoded.str();
+        // Same general format and precision as the audit stream, including -0.
+        char buffer[32];
+        const auto encoded = std::to_chars(buffer, buffer + sizeof(buffer), *item,
+            std::chars_format::general, std::numeric_limits<double>::max_digits10);
+        if (encoded.ec != std::errc{}) throw std::invalid_argument("cannot encode SR audit number");
+        output.append(buffer, encoded.ptr);
     } else if (const auto* item = std::get_if<std::string>(&value.value)) {
         output += json_string(*item);
     } else if (const auto* item = std::get_if<JsonArray>(&value.value)) {
@@ -226,6 +226,7 @@ struct FitResult {
     std::vector<const Pivot*> inliers;
     double center = 0.0;
     double slope = 0.0;
+    double representative_atr = 0.0;
     double residual_atr = 0.0;
     double total_weight = 0.0;
 };
@@ -280,6 +281,7 @@ std::optional<FitResult> fit_pivot_line(
     FitResult result;
     result.center = intercept + slope * current_index;
     result.slope = slope;
+    result.representative_atr = representative_atr;
     for (const WeightedPivot& pivot : inliers) {
         result.inliers.push_back(pivot.pivot);
         result.total_weight += pivot.weight;
@@ -553,11 +555,10 @@ std::string iso_date(std::int32_t ordinal) {
     using namespace std::chrono;
     const sys_days epoch = year{1970}/January/1;
     const year_month_day date{epoch + days{static_cast<std::int64_t>(ordinal) - 719163}};
-    std::ostringstream output;
-    output << std::setfill('0') << std::setw(4) << static_cast<int>(date.year()) << '-'
-           << std::setw(2) << static_cast<unsigned>(date.month()) << '-'
-           << std::setw(2) << static_cast<unsigned>(date.day());
-    return output.str();
+    char output[16];
+    const int length = std::snprintf(output, sizeof(output), "%04d-%02u-%02u",
+        static_cast<int>(date.year()), static_cast<unsigned>(date.month()), static_cast<unsigned>(date.day()));
+    return std::string(output, length);
 }
 
 std::int32_t date_ordinal(const std::string& value) {
@@ -693,23 +694,24 @@ EntryChannel build_entry_channel(
         }
         return left.zone->zone_key < right.zone->zone_key;
     };
-    std::vector<ChannelCandidate> supports;
-    std::vector<ChannelCandidate> resistances;
+    ChannelCandidate best_support, best_resistance;
     for (const Zone& zone : zones) {
         if (zone.status != ZoneStatus::Active || !valid_zone_values(
                 zone.center, zone.lower, zone.upper, zone.atr, zone.slope_per_session
             )) {
             continue;
         }
-        if (zone.role == ZoneRole::Support && zone.upper <= close)
-            supports.push_back({&zone, close - zone.upper});
-        if (zone.role == ZoneRole::Resistance && zone.lower >= close)
-            resistances.push_back({&zone, zone.lower - close});
+        if (zone.role == ZoneRole::Support && zone.upper <= close) {
+            const ChannelCandidate candidate{&zone, close - zone.upper};
+            if (!best_support.zone || less(candidate, best_support)) best_support = candidate;
+        }
+        if (zone.role == ZoneRole::Resistance && zone.lower >= close) {
+            const ChannelCandidate candidate{&zone, zone.lower - close};
+            if (!best_resistance.zone || less(candidate, best_resistance)) best_resistance = candidate;
+        }
     }
-    std::sort(supports.begin(), supports.end(), less);
-    std::sort(resistances.begin(), resistances.end(), less);
-    const Zone* support = supports.empty() ? nullptr : supports.front().zone;
-    const Zone* resistance = resistances.empty() ? nullptr : resistances.front().zone;
+    const Zone* support = best_support.zone;
+    const Zone* resistance = best_resistance.zone;
     EntryChannel result;
     result.frozen_on_ordinal = trade_date_ordinal;
     result.signal_close = close;
@@ -901,24 +903,13 @@ void record_entry_channel_transition(
     const EntryChannel& channel,
     std::int32_t trade_date_ordinal
 ) {
-    const auto pair_for = [](const std::optional<EntryChannel>& item)
-        -> std::optional<std::pair<std::string, std::string>> {
-        if (!item || !item->valid) return std::nullopt;
-        return std::pair(item->support_zone_key, item->resistance_zone_key);
-    };
-    const std::optional<std::pair<std::string, std::string>> previous_pair = pair_for(
-        state.current_entry_channel
-    );
-    const std::optional<EntryChannel> current_value = channel.valid
-        ? std::optional(channel)
-        : std::nullopt;
-    const std::optional<std::pair<std::string, std::string>> current_pair = pair_for(current_value);
-    if (previous_pair == current_pair) {
-        state.current_entry_channel = current_value;
-        return;
-    }
-    if (previous_pair && state.current_entry_channel) {
+    if (state.current_entry_channel && state.current_entry_channel->valid) {
         const EntryChannel& previous = *state.current_entry_channel;
+        if (channel.valid && previous.support_zone_key == channel.support_zone_key
+            && previous.resistance_zone_key == channel.resistance_zone_key) {
+            state.current_entry_channel = channel;
+            return;
+        }
         state.events.push_back(object({
             {"event_date", iso_date(trade_date_ordinal)},
             {"event_type", "entry_channel_ended"},
@@ -930,7 +921,7 @@ void record_entry_channel_transition(
                 ? JsonValue("entry_channel_pair_changed") : JsonValue(channel.reason_code)},
         }));
     }
-    if (current_pair) {
+    if (channel.valid) {
         state.events.push_back(object({
             {"event_date", iso_date(trade_date_ordinal)},
             {"event_type", "entry_channel_started"},
@@ -940,8 +931,10 @@ void record_entry_channel_transition(
             {"entry_channel", entry_channel_json(channel)},
             {"reason_code", channel.reason_code},
         }));
+        state.current_entry_channel = channel;
+    } else {
+        state.current_entry_channel.reset();
     }
-    state.current_entry_channel = current_value;
 }
 
 void activate_cached_zones(SymbolState& state, std::int32_t trade_date_ordinal) {
@@ -1337,12 +1330,8 @@ std::optional<Decision> resolve_exit(const PositionView& position, const Bar& ba
         : resolve_exit_with_history(position, bar, config, regime, state.history);
 }
 
-void apply_current_bar_zone_state(
-    SymbolState& state, const Bar& bar, int session_index, const Config& config
-) {
-    static_cast<void>(config);
+void apply_current_bar_zone_state(SymbolState& state, const Bar& bar) {
     for (auto& [key, zone] : state.zones) {
-        zone = project_zone(zone, session_index);
         const bool inside = bar.high >= zone.lower && bar.low <= zone.upper;
         if (inside && !zone.last_inside) {
             ++zone.touch_count;
@@ -1489,28 +1478,22 @@ void rebuild_zones(SymbolState& state, const Bar& bar, const Config& config) {
             [&](const auto& item) { return item.second.source_kind == source_kind; }));
         for (const auto& [member_keys, fit] : ordered) {
             if (count >= config.max_zones_per_kind) break;
-            double half_width = config.zone_half_width_atr * bar.atr_14;
+            double half_width = config.zone_half_width_atr * fit.representative_atr;
             for (const Pivot* pivot : fit.inliers) {
                 half_width = std::max(half_width, std::abs(pivot->price - fit.center
                     - fit.slope * (pivot->session_index - current_index)));
             }
             if (!valid_zone_values(fit.center, fit.center - half_width, fit.center + half_width,
-                    bar.atr_14, fit.slope)) continue;
-            std::vector<std::string> keys = member_keys;
-            std::sort(keys.begin(), keys.end());
+                    fit.representative_atr, fit.slope)) continue;
             Zone zone;
-            std::vector<Pivot> cluster;
-            for (const Pivot* pivot : fit.inliers) cluster.push_back(*pivot);
             zone.phase_start_ordinal = state.phase_start_ordinal;
-            zone.zone_key = revived_zone_key(new_zone_key(source_kind, cluster), state.phase_start_ordinal);
             zone.source_kind = source_kind;
             zone.center = zone.anchor_center = stored_zone_price(fit.center);
             zone.lower = zone.anchor_lower = stored_zone_price(fit.center - half_width);
             zone.upper = zone.anchor_upper = stored_zone_price(fit.center + half_width);
-            zone.atr = stored_zone_price(bar.atr_14);
+            zone.atr = stored_zone_price(fit.representative_atr);
             zone.anchor_session_index = current_index;
             zone.slope_per_session = stored_zone_price(fit.slope);
-            zone.pivot_keys = keys;
             zone.pivot_count = static_cast<int>(fit.inliers.size());
             zone.first_pivot_date_ordinal = fit.inliers.front()->trade_date_ordinal;
             zone.last_pivot_date_ordinal = fit.inliers.back()->trade_date_ordinal;
@@ -1536,6 +1519,12 @@ void rebuild_zones(SymbolState& state, const Bar& bar, const Config& config) {
                     || (b.upper < a.lower && zone.upper < old.lower));
             });
             if (conflict) continue;
+            // Only accepted bands need a persistent key and its two hashes.
+            zone.pivot_keys = member_keys;
+            std::sort(zone.pivot_keys.begin(), zone.pivot_keys.end());
+            std::vector<Pivot> cluster;
+            for (const Pivot* pivot : fit.inliers) cluster.push_back(*pivot);
+            zone.zone_key = revived_zone_key(new_zone_key(source_kind, cluster), state.phase_start_ordinal);
             selected.emplace(zone.zone_key, std::move(zone));
             ++count;
         }
@@ -1624,6 +1613,7 @@ std::optional<Decision> advance_market_symbol(
             ? bar.date_ordinal : state.history.front().date_ordinal;
     }
     std::vector<Zone> frozen_zones;
+    frozen_zones.reserve(state.zones.size());
     std::string end_reason;
     JsonArray broken;
     for (const auto& [key, zone] : state.zones) {
@@ -1633,7 +1623,7 @@ std::optional<Decision> advance_market_symbol(
             end_reason = "invalid_geometry";
             broken.emplace_back(key);
         }
-        frozen_zones.push_back(projected);
+        frozen_zones.push_back(std::move(projected));
     }
     if (end_reason.empty()) {
         for (std::size_t i = 0; i < frozen_zones.size(); ++i) {
@@ -1688,11 +1678,17 @@ std::optional<Decision> advance_market_symbol(
         state.pivots.clear();
         frozen_zones.clear();
     } else {
-        for (const Zone& zone : frozen_zones) state.zones.at(zone.zone_key) = zone;
+        // Retain this bar's projection for the touch update without copying pivot keys.
+        for (const Zone& zone : frozen_zones) {
+            auto& current = state.zones.at(zone.zone_key);
+            current.center = zone.center;
+            current.lower = zone.lower;
+            current.upper = zone.upper;
+        }
     }
     std::sort(frozen_zones.begin(), frozen_zones.end(), [](const Zone& left, const Zone& right) {
-        return std::tuple(std::string(name(left.role)), left.center, left.zone_key)
-            < std::tuple(std::string(name(right.role)), right.center, right.zone_key);
+        return std::tuple(name(left.role), left.center, std::string_view(left.zone_key))
+            < std::tuple(name(right.role), right.center, std::string_view(right.zone_key));
     });
     const EntryChannel entry_channel = build_entry_channel(
         frozen_zones, bar.close, bar.date_ordinal
@@ -1715,24 +1711,26 @@ std::optional<Decision> advance_market_symbol(
         }
         if (state.next_regime == 0) throw std::invalid_argument("missing frozen SR regime at current session");
         regime.regime = state.current_regime;
-        regime.payload = state.current_regime_evidence;
     } else if (has_cached_regimes) {
         regime = activate_cached_regime(state, bar.date_ordinal);
         record_regime_version(state, bar.date_ordinal, regime);
     } else {
         regime = classify_market_regime(state, frozen_zones, bar, config);
         record_regime_version(state, bar.date_ordinal, regime);
-        // Both fresh and cached runs cite the same sparse interval-start evidence.
-        // Classification itself still uses today's close and prior confirmed pivots.
-        regime.payload = state.current_regime_evidence;
     }
 
-    const std::optional<Decision> exit_decision = position && position->quantity > 0.0
-        ? resolve_exit(*position, bar, config, regime, state)
-        : std::nullopt;
     std::vector<Candidate> candidates = detect_candidates(
         state, bar, frozen_zones, session_index, config
     );
+    // Both fresh and replayed bars cite interval-start evidence. Avoid a deep
+    // JSON copy on bars without a candidate, held position or scoring episode.
+    if ((state.replay_frozen_geometry || !has_cached_regimes)
+        && (!candidates.empty() || (position && (position->quantity > 0.0 || !state.pending_outcomes.empty())))) {
+        regime.payload = state.current_regime_evidence;
+    }
+    const std::optional<Decision> exit_decision = position && position->quantity > 0.0
+        ? resolve_exit(*position, bar, config, regime, state)
+        : std::nullopt;
     apply_regime_entry_policy(
         state, candidates, regime, entry_channel, bar.date_ordinal
     );
@@ -1807,7 +1805,7 @@ std::optional<Decision> advance_market_symbol(
         }));
     }
 
-    apply_current_bar_zone_state(state, bar, session_index, config);
+    apply_current_bar_zone_state(state, bar);
     if (state.replay_frozen_geometry) {
         // Replay needs prior valid dates and closes for stops, and only the latest full bar.
         state.replay_closes.push_back({bar.date_ordinal, bar.close});

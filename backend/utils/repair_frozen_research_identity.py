@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'backend'))
+from src.core.private_file import private_file
 from backend.utils.market_data_maintenance_guard import normalize_dsn
 from backend.utils.repair_delisting_sensitivity import canonical, digest
 from src.research.artifact_dataset import frozen_universe_resolution
@@ -204,7 +205,7 @@ def apply_review(conn, review, backup):
     current = prepare(conn, review['plan_id'], review['experiment_id'], review['run_ids'])
     if current['blockers'] or canonical(current) != canonical(review):
         raise ValueError('Reviewed target changed or remains active; repeat dry-run after completion')
-    descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    descriptor = private_file(backup)
     with os.fdopen(descriptor, 'w') as output:
         output.write(canonical(current) + '\n'); output.flush(); os.fsync(output.fileno())
     for row in current['updates']:

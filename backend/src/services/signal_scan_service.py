@@ -206,6 +206,12 @@ def enqueue_scan(db: Session, payload: ScanCreate, request_key: str, *, plan: Si
             raise ValueError("market_data_not_ready: automatic scans require valid market completion")
         closed_market_session(db, payload.market, session)
     frozen_members = members(db, payload.basket_id, payload.market, universe_mode=payload.universe_mode, session=session)
+    if payload.basket_id:
+        from src.services.market_lifecycle_service import require_live_members
+        from src.services.stock_basket_service import SYSTEM_BASKET_NAMES
+        basket = db.get(StockBasket, payload.basket_id)
+        require_live_members(db, [row["symbol"] for row in frozen_members], session,
+                             system_pool=basket.name in SYSTEM_BASKET_NAMES)
     runtimes = resolve_plan_strategies(db, plan) if plan else strategy_snapshots(db, payload.strategy_ids)
     for runtime in runtimes:
         validate_strategy_market(db, runtime, payload.market)

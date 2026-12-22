@@ -48,7 +48,7 @@ export interface BacktestProgress {
 
 export interface BacktestWorkerStatus {
   execution_model: "process";
-  configured_concurrency: number;
+  configured_concurrency: 1 | 2 | 3 | 4;
   intra_run_execution_model: "thread";
   configured_intra_run_threads: number;
   effective_intra_run_threads: number;
@@ -317,6 +317,7 @@ export interface SupportResistanceZoneVersionOut {
   center_price: number;
   lower_price: number;
   upper_price: number;
+  /** Frozen ATR scale. Revision 15 uses the time-weighted median of member pivots' ATR14 values. */
   atr_width: number;
   anchor_session_index: number;
   slope_per_session: number;

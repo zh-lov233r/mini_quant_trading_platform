@@ -66,9 +66,9 @@ def _lock(db, key):
 def decoder(folder, action, **arguments):
     request = {'folder': str(folder), 'action': action, **arguments}
     started = time.monotonic()
-    with subprocess.Popen([sys.executable, '-I', str(PARSER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, cwd=folder,
-            env={'PATH': os.defpath, 'LANG': 'C.UTF-8', 'PYTHONIOENCODING': 'utf-8'}) as child:
+    with subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(PARSER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding='utf-8', cwd=folder,
+            env={'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS':'1', **({'SYSTEMROOT': os.environ['SYSTEMROOT']} if os.name == 'nt' else {}), 'PATH': os.defpath, 'LANG': 'C.UTF-8', 'PYTHONIOENCODING': 'utf-8'}) as child:
         pending = json.dumps(request)
         while True:
             try:

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from src.services.corporate_action_service import (
     CorporateActionResolutionError, analyze_corporate_actions, resolve_corporate_actions,
-    source_fingerprint, symbol_history_fingerprint, validate_resolution,
+    source_fingerprint, symbol_history_fingerprint, validate_resolution, reuse_review_fingerprint,
 )
 from backend.utils import backfill_adjusted_prices as adjusted
 from backend.utils import run_daily_market_backfill as maintenance
@@ -72,6 +72,29 @@ def ticker_reuse_case():
 
 
 class CorporateActionResolutionTests(unittest.TestCase):
+    def test_reassessment_bound_to_both_live_history_and_original_observations(self):
+        sources, original, context = ticker_reuse_case()
+        revised = copy.deepcopy(original)
+        raw = original["source_fingerprint"]
+        primary = context[2342]["primary_intervals"]
+        primary[0]["valid_from"] = date(2012, 2, 13)
+        history = symbol_history_fingerprint(primary)
+        revised["evidence"].update(reassessed_source=raw)
+        revised["evidence"]["applicability"]["symbol_history_fingerprint"] = history
+        revised["source_fingerprint"] = reuse_review_fingerprint(raw, history)
+        def audit(reviews):
+            return analyze_corporate_actions(sources, reviews, applicability_context=context)
+        self.assertTrue(audit([original])["issues"])
+        self.assertTrue(audit([revised])["issues"])
+        for reviews in ([original, revised], [revised, original]):
+            report = audit(reviews)
+            self.assertEqual((report["actions"], report["issues"]), ([], []))
+        primary[0]["valid_from"] = date(2012, 2, 14)
+        self.assertTrue(audit([original, revised])["issues"])
+        primary[0]["valid_from"] = date(2012, 2, 13)
+        sources[0]["cash_amount"] = Decimal("100")
+        self.assertTrue(audit([original, revised])["issues"])
+
     def test_ticker_reuse_disposition_preserves_foreign_source_without_zero_dividend_or_wrong_price_factor(self):
         sources, approved, context = ticker_reuse_case()
         before = copy.deepcopy(sources)

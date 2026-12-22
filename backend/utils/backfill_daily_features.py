@@ -632,6 +632,7 @@ def backfill_daily_features(
     batch_rows: int = 50_000,
     instrument_ids: list[int] | None = None,
     instrument_limit: int | None = None,
+    repair_from: dict[int, date] | None = None,
 ) -> tuple[int, int]:
     start_bound = date.fromisoformat(start_date) if start_date else None
     end_bound = date.fromisoformat(end_date) if end_date else None
@@ -648,8 +649,9 @@ def backfill_daily_features(
         ) SELECT count(*),coalesce(sum(input_rows),0),coalesce(sum(output_rows),0) FROM scope""",
             (start_bound, start_bound, end_bound, end_bound,
              instrument_ids or None, instrument_ids or None, instrument_limit)).fetchone()
+        count_label = "output_upper_bound" if repair_from else "expected_output_rows"
         print(f"[features:input_validation] expected_instruments={expected[0]} "
-              f"expected_input_rows={expected[1]} expected_output_rows={expected[2]} "
+              f"expected_input_rows={expected[1]} {count_label}={expected[2]} "
               f"elapsed_seconds={time.perf_counter() - started:.3f}", flush=True)
         with write_conn.cursor() as cur:
             cur.execute(CREATE_STAGE_SQL)
@@ -679,7 +681,7 @@ def backfill_daily_features(
             phase_started = time.perf_counter()
             feature_rows = _compute_features_for_instrument(
                 bars=bars,
-                start_date=start_bound,
+                start_date=repair_from[bars[0].instrument_id] if repair_from else start_bound,
                 end_date=end_bound,
             )
             computation_seconds += time.perf_counter() - phase_started
@@ -720,20 +722,23 @@ def main() -> None:
     require_market_data_maintenance_owner(args.database_url)
 
     instrument_ids = args.instrument_id
+    repair_from = None
     if args.repair_stale or args.market:
         with psycopg.connect(_psycopg_dsn(args.database_url)) as conn:
             conn.execute("SET TRANSACTION READ ONLY")
-            rows = conn.execute("""SELECT DISTINCT b.instrument_id FROM eod_bars b
+            rows = conn.execute("""SELECT b.instrument_id, min(b.dt_ny) FROM eod_bars b
                 JOIN instruments i ON i.id=b.instrument_id
                 LEFT JOIN daily_features f ON f.instrument_id=b.instrument_id AND f.dt_ny=b.dt_ny
                 WHERE (%s::text IS NULL OR i.currency=%s)
                   AND (%s::bigint[] IS NULL OR b.instrument_id=ANY(%s))
                   AND (NOT %s OR f.instrument_id IS NULL OR f.asof < b.asof)
-                ORDER BY b.instrument_id""", (
+                GROUP BY b.instrument_id ORDER BY b.instrument_id""", (
                     args.market, {"US":"USD","CN":"CNY"}.get(args.market),
                     instrument_ids, instrument_ids, args.repair_stale,
                 )).fetchall()
             instrument_ids = [row[0] for row in rows]
+            if args.repair_stale:
+                repair_from = dict(rows)
         if not instrument_ids:
             print("No stale market features to rebuild.", flush=True)
             return
@@ -744,6 +749,7 @@ def main() -> None:
         batch_rows=args.batch_rows,
         instrument_ids=instrument_ids,
         instrument_limit=args.instrument_limit,
+        repair_from=repair_from,
     )
     print(
         f"Daily feature backfill completed. instruments={processed_instruments} "

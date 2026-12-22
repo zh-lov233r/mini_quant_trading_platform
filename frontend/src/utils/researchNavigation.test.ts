@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { researchActionHref,defaultChatExpanded, defaultResearchTab, selectedResearchTab, researchView, pageOffset, safeExperimentReturn } from './researchNavigation';
+import { researchActionHref,defaultChatExpanded, defaultResearchTab, researchView, pageOffset, safeExperimentReturn } from './researchNavigation';
 import { compareTrialGroups, selectedCandidates, toggleCandidate } from './researchComparison';
 import type { ExperimentCandidate, ExperimentTrial } from '@/types/research';
 describe('research navigation and comparison', () => {
-  it('uses phase defaults while preserving an explicit tab', () => {
+  it('selects a view from the entry phase and notice', () => {
     expect(defaultResearchTab('approval')).toBe('plan'); expect(defaultResearchTab('completed')).toBe('conclusion');
-    expect(defaultResearchTab('cancelled')).toBe('evidence'); expect(defaultResearchTab('engineering')).toBe('overview');
-    expect(selectedResearchTab('activity', 'approval')).toBe('activity'); expect(selectedResearchTab('bad', 'analysis')).toBe('evidence');
+    expect(defaultResearchTab('cancelled')).toBe('evidence'); expect(defaultResearchTab('engineering')).toBe('plan');
+    expect(defaultResearchTab('planning')).toBe('discussion');
+    expect(defaultResearchTab('experiment')).toBe('evidence');
+    expect(defaultResearchTab('planning','awaiting_approval')).toBe('plan');
+    expect(defaultResearchTab('blocked')).toBe('activity');
+    expect(defaultResearchTab('experiment','failed')).toBe('activity');
     expect(defaultChatExpanded('analysis')).toBe(true); expect(defaultChatExpanded('experiment')).toBe(false);
     expect(researchView('bad')).toBe('attention'); expect(pageOffset('-20')).toBe(0); expect(pageOffset('41')).toBe(40);
   });
@@ -39,7 +43,7 @@ it('requires a unique completed matching baseline and preserves missing metrics'
 });
 
 it('routes project actions to the exact topic and its required panel',()=>{
- expect(researchActionHref('topic/id','discussion')).toBe('/research/topic%2Fid');
+ expect(researchActionHref('topic/id','discussion')).toBe('/research/topic%2Fid?tab=discussion');
  expect(researchActionHref('topic','engineering')).toBe('/research/topic?tab=plan');
  expect(researchActionHref('topic','progress')).toBe('/research/topic?tab=evidence');
  expect(researchActionHref('topic','conclusion')).toBe('/research/topic?tab=conclusion');

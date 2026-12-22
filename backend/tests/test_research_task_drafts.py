@@ -175,6 +175,7 @@ class TaskDraftTests(TestCase):
         with acting(turn): self.assertEqual(first, d.promote(self.db, request.model_copy(update={'idempotency_key': 'other'})))
         self.db.commit()
         topic = self.db.get(ResearchTopic, first['topic_id'])
+        self.assertEqual(topic.creation_context['creation_origin'], 'platform')
         self.assertEqual(topic.creation_context['promoted_task'], PROPOSAL.model_dump(mode='json'))
         config = self.db.get(CodexConfiguration, self.db.get(CodexTurn, first['turn_id']).config_id)
         self.assertEqual((config.model, config.effort, config.timeout_seconds), ('a', 'low', None))

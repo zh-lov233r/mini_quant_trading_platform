@@ -2,6 +2,7 @@
 import copy
 from datetime import date
 import os
+from backend.tests.private_file_checks import assert_private_file
 from pathlib import Path
 import tempfile
 import unittest
@@ -123,7 +124,7 @@ class CorporateActionResolutionPostgresTests(unittest.TestCase):
         backup = Path(self.temp.name) / "before.json"
         result = apply_manifest(self.conn, self.manifest, backup)
         self.assertEqual((result["inserted"], result["raw_rows_changed"]), (1, 0))
-        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        assert_private_file(self, backup)
         result = apply_manifest(self.conn, self.manifest, Path(self.temp.name) / "retry.json")
         self.assertEqual((result["inserted"], result["already_applied"]), (0, 1))
         self.assertEqual(self.conn.execute("SELECT id, vendor_payload FROM corporate_actions ORDER BY id").fetchall(), before)

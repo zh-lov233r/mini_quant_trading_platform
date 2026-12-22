@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from backend.tests.link_fixture import link_fixture
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
@@ -125,7 +126,7 @@ class ContextFileTests(TestCase):
             first = f.retry(self.db, item, 'retry'); self.db.commit()
             second = f.retry(self.db, item, 'retry'); self.db.commit()
             self.assertEqual(first, second); self.assertEqual(process.call_count, 1)
-        original = f.file_folder(item.id) / 'original'; original.unlink(); original.symlink_to(Path(self.temp.name) / 'secret')
+        original = f.file_folder(item.id) / 'original'; original.unlink(); link_fixture(original, Path(self.temp.name) / 'secret')
         with self.assertRaisesRegex(f.ResearchError, 'missing or unsafe'):
             f.check_integrity(item)
 

@@ -34,7 +34,9 @@ export interface ResearchGuide {
 export interface CumulativeResearchBudget {allocated:number;completed:number;failed:number;cancelled:number;plan_count:number;}
 export interface ResearchPreflight {status:"ready"|"warn"|"blocked";checked_at:string;checks:{code:string;status:"ready"|"warn"|"blocked";message:string;details:Record<string,unknown>}[];latest_observed_date:string|null;latest_research_ready_date:string|null;scope_fingerprint:string;}
 export interface ResearchExecutionProtocol {candidate_selection:"pareto_rank_then_params_hash"|'oos_cost_robustness';objectives:{metric:string;direction:string}[];metric_basis:string;}
+export type CreationOrigin = 'codex' | 'platform' | 'direct';
 export interface WorkspaceSummary {
+  creation_origin: CreationOrigin;
   cumulative_budget:CumulativeResearchBudget;
   guide: ResearchGuide;
   ai_state: string; needs_attention: boolean; progressing: boolean; round_progress: RoundProgress | null;

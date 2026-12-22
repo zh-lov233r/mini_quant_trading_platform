@@ -7,7 +7,7 @@ const base=process.env.QUANT_UI_TEST_URL||'http://localhost:3000';
 const fs=require('node:fs');
 const output=process.env.QUANT_UI_TEST_OUTPUT||'/tmp/quant-workspace-tabs-qa';
 test('workspace tabs preserve independent routes, buffers, history and lazy restoration',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const context=await browser.newContext({viewport:{width:1440,height:900},reducedMotion:'reduce'});
   await context.addInitScript(()=>localStorage.setItem('quant-trading-system.locale','zh-CN'));
@@ -28,7 +28,7 @@ test('workspace tabs preserve independent routes, buffers, history and lazy rest
     data={items,total:items.length,offset:0,limit:20};
    }
    else if(url.pathname==='/api/research/topics')data={items:[F.topic,secondTopic],total:2,offset:0,limit:20};
-   else if(url.pathname===`/api/research/topics/${secondTopic.id}`)data={...F.response(new URL(base+`/api/research/topics/${F.topic.id}`)),topic:{...secondTopic,status:'completed'},summary:{...F.summary,guide:{...F.summary.guide,notice:'verifying'}}};
+   else if(url.pathname===`/api/research/topics/${secondTopic.id}`)data={...F.response(new URL(base+`/api/research/topics/${F.topic.id}`)),topic:{...secondTopic,status:'running'},summary:{...F.summary,guide:{...F.summary.guide,notice:'executing'}}};
    else if(url.pathname==='/api/backtests')data=[F.fullRun,secondRun];
    else if(url.pathname===`/api/backtests/${secondRun.id}/summary`)data=secondRun;
    else data=F.response(url);
@@ -43,9 +43,11 @@ test('workspace tabs preserve independent routes, buffers, history and lazy rest
   const tabs=()=>page.getByRole('tablist',{name:'工作台标签'}).getByRole('tab');
   await page.getByRole('tablist',{name:'工作台标签'}).waitFor();
   const firstId=await active().getAttribute('data-workspace-tab');
+  await active().getByRole('button',{name:'研究对话',exact:true}).click();
   await active().locator('textarea').first().fill('first unsent question');
   await active().locator(`a[href="/research/${secondTopic.id}"]`).first().click();
   await active().getByRole('heading',{name:secondTopic.title,exact:true}).waitFor();
+  await active().getByRole('button',{name:'研究对话',exact:true}).click();
   await active().locator('textarea').first().fill('second unsent question');
   const secondId=await active().getAttribute('data-workspace-tab');
   const recentOrder=async ids=>page.waitForFunction(expected=>{
@@ -55,7 +57,7 @@ test('workspace tabs preserve independent routes, buffers, history and lazy rest
   },ids.map(id=>`topic:${id}`));
   await recentOrder([secondTopic.id,F.topic.id]);
   assert.equal(await tabs().count(),2);
-  await tabs().nth(1).locator('[data-research-status=verifying]').waitFor();
+  await tabs().nth(1).locator('[data-research-status=executing]').waitFor();
   assert.equal(await tabs().nth(1).locator('[data-research-status]').getAttribute('data-tone'),'accent');
   assert.equal(await tabs().nth(0).locator('[data-research-status]').count(),1);
   assert(!await page.evaluate(()=>sessionStorage.getItem('quant.workspace.tabs.v1').includes('researchNotice')));
@@ -122,7 +124,7 @@ test('workspace tabs preserve independent routes, buffers, history and lazy rest
 });
 
 test('a save finishing in a hidden editor replaces its tab without stealing focus',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  let release;
  const released=new Promise(resolve=>{release=resolve;});
  let posted;
@@ -168,7 +170,7 @@ test('a save finishing in a hidden editor replaces its tab without stealing focu
 
 test('dialog edits survive tab changes; keyboard selection and close fallback stay accessible',async()=>{
  const {install}=require('./fixtures/research-workspace.cjs');
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const context=await browser.newContext({viewport:{width:1440,height:900},reducedMotion:'reduce'});
   const {page,errors,requests}=await install(context,{handle:({p})=>p==='/api/stock-screening/industries'?[]:p==='/api/stock-screening/stocks'?{items:[],total:0,missing_market_cap:0}:undefined});

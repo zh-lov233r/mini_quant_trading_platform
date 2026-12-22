@@ -25,9 +25,14 @@
   margin-top: 16px;
 }
 
-@media (max-width: 767px) {
+@container workspace (max-width: 879px) {
   .paperTradingWorkspace,
-  .strategyOverview,
+  .strategyOverview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container workspace (max-width: 719px) {
   .strategyEventGrid,
   .strategyPayloadGrid {
     grid-template-columns: minmax(0, 1fr);

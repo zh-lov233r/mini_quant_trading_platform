@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import psycopg
 
+from backend.tests.private_file_checks import assert_private_file
 from backend.utils.repair_delisting_sensitivity import METRIC, REASON, apply_review, correct_metrics, prepare
 
 
@@ -60,7 +61,7 @@ class SensitivityCorrectionPostgresTests(unittest.TestCase):
             with conn.transaction(force_rollback=True):
                 result = apply_review(conn, review, backup)
                 self.assertEqual(result["changed_rows"], 3)
-                self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+                assert_private_file(self, backup)
                 self.assertEqual(json.loads(backup.read_text()), review)
                 self.assertEqual(prepare(conn, experiment, [run])["changed_rows"], 0)
                 self.assertEqual(conn.execute("SELECT summary_metrics FROM strategy_runs WHERE id=%s", (unrelated,)).fetchone()[0], old)

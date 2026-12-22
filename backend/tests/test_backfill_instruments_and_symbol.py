@@ -1,4 +1,8 @@
+import asyncio
 import unittest
+from unittest.mock import patch
+
+from backend.utils import backfill_instruments_and_symbol as sync
 
 from backend.utils.backfill_instruments_and_symbol import (
     ACTIVE_SYNC_ORDER,
@@ -10,6 +14,14 @@ from backend.utils.backfill_instruments_and_symbol import (
 
 
 class InstrumentReferenceNormalizationTest(unittest.TestCase):
+    def test_security_master_uses_psycopg_dsn_from_runtime(self):
+        with patch.object(sync, "URL", "postgresql+psycopg://localhost/test"), \
+                patch.object(sync, "API", "mock"), patch.object(sync, "require_market_data_maintenance_owner"), \
+                patch.object(sync.aiohttp, "ClientSession"), patch.object(sync.psycopg, "connect") as connect, \
+                patch.object(sync, "fetch_async_json", return_value={"results": []}):
+            asyncio.run(sync.backfill())
+        connect.assert_called_once_with("postgresql://localhost/test")
+
     def test_current_active_records_are_applied_after_historical_records(self):
         self.assertEqual(ACTIVE_SYNC_ORDER, ("false", "true"))
 

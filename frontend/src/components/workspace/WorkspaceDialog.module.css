@@ -10,17 +10,17 @@
 .triggerPrimary { border-color: var(--accent); background: var(--accent); color: var(--canvas); }
 .triggerPrimary:hover { background: var(--accent-hover); color: var(--canvas); }
 .overlay { position: fixed; inset: 0; z-index: var(--layer-dialog); background: var(--overlay); backdrop-filter: none; }
-.content { position: fixed; z-index: calc(var(--layer-dialog) + 1); top: 50%; left: 50%; display: grid; grid-template-rows: auto minmax(0,1fr) auto; width: calc(100vw - 32px); max-height: min(88vh,900px); transform: translate(-50%,-50%); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--raised); box-shadow: none; color: var(--ink); }
+.content { position: fixed; z-index: calc(var(--layer-dialog) + 1); top: 50%; left: 50%; display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto; width: calc(100vw - 32px); max-height: min(88dvh,900px); transform: translate(-50%,-50%); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--raised); box-shadow: none; color: var(--ink); }
 .summary { max-width: 640px; }
 .form { max-width: 880px; }
 .wide { max-width: 1040px; }
-.header { position: sticky; top: 0; z-index: 2; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px; border-bottom: 1px solid var(--line); background: var(--raised); }
+.header { overflow-wrap: anywhere; position: sticky; top: 0; z-index: 2; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px; border-bottom: 1px solid var(--line); background: var(--raised); }
 .dialogTitle { margin: 0; color: var(--ink); font-size: var(--font-section); }
 .description { margin: 4px 0 0; color: var(--muted); font-size: var(--font-meta); line-height: 1.5; }
 .close { flex: 0 0 auto; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); color: var(--ink); cursor: pointer; font-size: var(--font-title); line-height: 1; }
 .close:hover { border-color: var(--line); color: var(--accent); }
 .body { min-height: 0; overflow: auto; padding: 16px; font-size: var(--font-reading); line-height: 1.7; }
-.footer { position: sticky; bottom: 0; z-index: 2; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--raised); }
+.footer { flex-wrap: wrap; position: sticky; bottom: 0; z-index: 2; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--raised); }
 .cancelButton,.dangerButton { min-height: var(--form-control-height); padding: 8px 12px; border-radius: var(--radius-control); cursor: pointer; font: inherit; font-size: var(--font-meta); font-weight: 800; }
 .cancelButton { border: 1px solid var(--control-line); background: var(--panel); color: var(--ink); }
 .cancelButton:hover { border-color: var(--control-line); color: var(--accent); }
@@ -40,6 +40,11 @@
 .links { display: grid; gap: 8px; }
 .link { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; padding: 8px 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); color: var(--muted); text-decoration: none; font-size: var(--font-meta); font-weight: 700; }
 .link:hover { border-color: var(--line); color: var(--accent); }
+@media (max-height: 480px) {
+  .content { display: block; overflow: auto; }
+  .header, .footer { position: static; padding-block: 8px; }
+  .body { overflow: visible; }
+}
 @media (max-width:767px) {
   .trigger { min-height: var(--workspace-control-height); padding: 4px 12px; border-color: var(--control-line); }
   .content { inset: 0; width: 100vw; max-width: none; height: 100dvh; max-height: none; transform: none; border: 0; border-radius: 0; z-index: calc(var(--layer-dialog) + 1); background: var(--raised); }

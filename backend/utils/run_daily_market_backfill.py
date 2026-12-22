@@ -44,6 +44,7 @@ class MaintenanceWindow:
         if market not in ("US", "CN"):
             raise ValueError("maintenance market must be US or CN")
         self.market = market
+        self.publication = None
         if validation_scope not in {'full', 'forward_only'}:
             raise ValueError('validation_scope must be full or forward_only')
         self.validation_scope = validation_scope
@@ -144,6 +145,26 @@ class MaintenanceWindow:
                 last_counts = counts
             time.sleep(2)
 
+    def _publish(self):
+        if not self.publication:
+            return
+        if __package__:
+            from . import signal_market_state as state
+            from .sync_stock_baskets import sync_baskets
+        else:
+            import signal_market_state as state
+            from sync_stock_baskets import sync_baskets
+        start, end, scheduled = self.publication
+        state.publish_ready(self.database_url, self.market, start, end, connection=self.conn)
+        if scheduled:
+            state.require_sessions(self.database_url, self.market, start, end,
+                                   published=True, connection=self.conn)
+        latest = self.conn.execute("""SELECT max(session_date) FROM signal_data_ready
+            WHERE market=%s AND valid""", (self.market,)).fetchone()[0]
+        if latest is None or latest < start:
+            raise ValueError("No verified session for basket publication")
+        sync_baskets(self.conn, self.market, latest, "daily" if scheduled else "maintenance")
+
     def succeed(self, *, validation_scope: str = 'full', quality_report: dict | None = None) -> None:
         global MAINTENANCE_OWNER_TOKEN
         if validation_scope != self.validation_scope:
@@ -152,18 +173,20 @@ class MaintenanceWindow:
         validate_quality_report(validation_scope, quality_report)
         self.quality_report = compact_quality_report(quality_report)
         assert self.conn is not None
-        with self.conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE market_data_maintenance_state
-                SET status = 'ready', owner_token = NULL, finished_at = NOW(),
-                    error_message = NULL, updated_at = NOW(), validation_scope = %s, quality_report = %s
-                WHERE id = 1 AND owner_token = %s
-                """,
-                (validation_scope, Jsonb(json.loads(json.dumps(self.quality_report, default=str))), self.owner_token),
-            )
-            if cur.rowcount != 1:
-                raise RuntimeError("market-data maintenance ownership changed before completion")
+        with self.conn.transaction():
+            self._publish()
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE market_data_maintenance_state
+                    SET status = 'ready', owner_token = NULL, finished_at = NOW(),
+                        error_message = NULL, updated_at = NOW(), validation_scope = %s, quality_report = %s
+                    WHERE id = 1 AND owner_token = %s
+                    """,
+                    (validation_scope, Jsonb(json.loads(json.dumps(self.quality_report, default=str))), self.owner_token),
+                )
+                if cur.rowcount != 1:
+                    raise RuntimeError("market-data maintenance ownership changed before completion")
         self.closed = True
         MAINTENANCE_OWNER_TOKEN = None
         self.conn.close()
@@ -604,7 +627,8 @@ def main() -> None:
             print("\nSkipping short-interest sync by request.", flush=True)
         else:
             short_args = ["--end-date", end_date.isoformat()]
-            if args.start_date:
+            # Settlement reports are published after their trade dates.
+            if args.start_date and os.getenv("QUANT_WINDOWS_MARKET") != "US":
                 short_args[0:0] = ["--start-date", start_date.isoformat()]
             else:
                 short_args.extend(["--lookback-days", "60"])
@@ -648,15 +672,21 @@ def main() -> None:
             )
         if maintenance is not None:
             try:
-                from .signal_market_state import publish_ready, sync_us_calendar
+                from .signal_market_state import sync_us_calendar
             except ImportError:
-                from signal_market_state import publish_ready, sync_us_calendar
-            if args.validation_scope == 'full' and not args.skip_features and not args.skip_adjustments and not args.skip_corporate_actions and not args.skip_quality_check:
-                publish_ready(args.database_url,"US",start_date,end_date)
+                from signal_market_state import sync_us_calendar
+            scheduled = os.getenv("QUANT_WINDOWS_MARKET") == "US"
             try:
                 sync_us_calendar(args.database_url)
             except (ValueError, OSError) as exc:
+                if scheduled:
+                    raise
                 print(f"Signal calendar unavailable: {type(exc).__name__}; retention will wait.", flush=True)
+            if args.validation_scope == 'full' and not args.skip_features and not args.skip_adjustments and not args.skip_corporate_actions and not args.skip_quality_check:
+                if scheduled:
+                    from backend.utils.signal_market_state import require_sessions
+                    require_sessions(args.database_url, "US", start_date, end_date)
+                maintenance.publication = (start_date, end_date, scheduled)
             maintenance.succeed(validation_scope=args.validation_scope, quality_report=quality_report)
     except (Exception, SystemExit) as exc:
         if maintenance is not None:

@@ -180,7 +180,7 @@ class BacktestWorkerManagerRunner:
             self._worker_command(),
             cwd=backend_dir,
             env=child_env,
-            start_new_session=True,
+            start_new_session=os.name != "nt",
         )
         self.next_worker_start_at = None
         self._write_state("running", is_leader=True, force=True)
@@ -206,7 +206,9 @@ class BacktestWorkerManagerRunner:
         worker = self.worker
         if worker is None:
             return
-        if worker.poll() is None:
+        if os.name == "nt":
+            worker.wait()
+        elif worker.poll() is None:
             try:
                 os.killpg(worker.pid, signal.SIGTERM)
             except ProcessLookupError:

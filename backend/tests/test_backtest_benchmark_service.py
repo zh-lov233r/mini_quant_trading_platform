@@ -28,7 +28,7 @@ class BacktestBenchmarkTests(unittest.TestCase):
     def test_delisting_write_off_is_not_added_back_as_a_counterfactual(self):
         from src.services.backtest_engine import _native_research_metrics
         native = SimpleNamespace(symbols=[], summary={"delisting_zero_write_off": 450.},
-            trades={"symbol_id": [], "gross_notional": [], "net_cash_flow": []},
+            trades={"symbol_id": [], "gross_notional": [], "net_cash_flow": [], "reason": []},
             equity={"positions_json": ["{}", "{}"], "equity": [1000., 550.], "drawdown": [0., .45]})
         metrics = _native_research_metrics(native, 1000.)
         self.assertIsNone(metrics["delisting_last_close_sensitivity"])

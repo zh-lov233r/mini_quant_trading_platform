@@ -33,7 +33,6 @@ from src.api.strategies import router as strategies_router
 from src.core.db import SessionLocal, engine, ensure_extensions, ensure_strategy_allocation_schema
 from src.services.native_runtime_service import validate_native_runtime
 from src.services.paper_trading_scheduler import PaperTradingDailyScheduler
-from src.services.stock_basket_service import ensure_default_common_stock_basket
 from src.services.backtest_worker_status_service import load_backtest_worker_status
 from src.services.backtest_worker_config import resolve_backtest_worker_concurrency
 from src.services.signal_schema_service import missing_signal_tables
@@ -98,11 +97,6 @@ async def on_startup():
     resolve_backtest_worker_concurrency()
     ensure_extensions()
     ensure_strategy_allocation_schema()
-    db = SessionLocal()
-    try:
-        ensure_default_common_stock_basket(db)
-    finally:
-        db.close()
     scheduler = PaperTradingDailyScheduler()
     app.state.paper_trading_scheduler = scheduler
     await scheduler.start()

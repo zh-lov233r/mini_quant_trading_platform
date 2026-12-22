@@ -123,6 +123,44 @@ class StockBasket(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+class MarketLifecycleReview(Base):
+    __tablename__ = "market_lifecycle_reviews"
+    __table_args__ = (
+        CheckConstraint("kind IN ('rename','halt','sparse','merger_pending')"),
+        CheckConstraint("ends_on IS NULL OR ends_on >= starts_on"),
+        CheckConstraint("(kind = 'rename') = (successor IS NOT NULL)"),
+        CheckConstraint("successor IS NULL OR successor <> symbol"),
+        CheckConstraint("length(trim(evidence)) > 0"),
+    )
+
+    instrument_id = Column(BigInteger, ForeignKey("instruments.id"), primary_key=True)
+    kind = Column(Text, primary_key=True)
+    starts_on = Column(Date, primary_key=True)
+    ends_on = Column(Date)
+    symbol = Column(Text, nullable=False)
+    successor = Column(Text)
+    share_class_figi = Column(Text, nullable=False)
+    evidence = Column(Text, nullable=False)
+
+
+class StockBasketChange(Base):
+    __tablename__ = "stock_basket_changes"
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    basket_id = Column(UUID(as_uuid=True), ForeignKey("stock_baskets.id"), nullable=False)
+    changed_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    market = Column(Text, nullable=False)
+    through_date = Column(Date, nullable=False)
+    trigger_source = Column(Text, nullable=False)
+    previous_symbols = Column(JSON_VARIANT, nullable=False)
+    next_symbols = Column(JSON_VARIANT, nullable=False)
+    renames = Column(JSON_VARIANT, nullable=False)
+    __table_args__ = (
+        Index("idx_basket_changes_history", basket_id, id.desc()),
+        CheckConstraint("market IN ('US','CN')"),
+        CheckConstraint("previous_symbols <> next_symbols"),
+    )
+
+
 class Strategy(Base):
     __tablename__ = "strategies"
     __table_args__ = (

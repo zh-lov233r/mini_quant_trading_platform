@@ -226,7 +226,7 @@ export const strategyCreateEnUS = {
     minLinePivots: { label: "Minimum Line Pivots", hint: "The default of two lets any two confirmed highs or two confirmed lows on distinct sessions form a candidate line." },
     lineInlierToleranceAtr: { label: "Inlier Tolerance (ATR)", hint: "Filters candidate members during confirmation; confirmed regions are never refitted." },
     maxAbsSlopeAtrPerSession: { label: "Maximum Slope", hint: "Rejects lines that move too many ATR units per trading session." },
-    zoneHalfWidthAtr: { label: "Zone Half Width (ATR)", hint: "Controls the price width of support and resistance zones." },
+    zoneHalfWidthAtr: { label: "Zone Half Width (ATR)", hint: "Multiplies the time-weighted median ATR14 of member pivots. The half-width covers at least the largest fit residual and stays fixed after confirmation." },
     decayHalfLife: { label: "Decay Half-Life", hint: "Lower values give more weight to recent Pivots." },
     bounceConfirmationAtr: { label: "Bounce Confirmation (ATR)", hint: "Higher values require price to recover farther above support." },
     maxPositions: { label: "Maximum Positions", hint: "Caps the number of symbols held simultaneously." },

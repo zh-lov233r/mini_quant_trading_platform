@@ -49,6 +49,7 @@ from src.services.backtest_job_service import (
     request_backtest_cancel,
     retry_failed_backtest_job,
 )
+from src.services.backtest_worker_config import MAX_BACKTEST_WORKER_CONCURRENCY
 from src.services.backtest_worker_status_service import load_backtest_worker_status
 from src.services.backtest_task_service import TaskSource, TaskStage, list_backtest_tasks
 from src.services.market_data_maintenance_service import MarketDataMaintenanceError
@@ -110,7 +111,7 @@ class BacktestProgressOut(BaseModel):
 
 class BacktestWorkerStatusOut(BaseModel):
     execution_model: Literal["process"]
-    configured_concurrency: int = Field(ge=1, le=2)
+    configured_concurrency: int = Field(ge=1, le=MAX_BACKTEST_WORKER_CONCURRENCY)
     intra_run_execution_model: Literal["thread"]
     configured_intra_run_threads: int = Field(ge=1, le=16)
     effective_intra_run_threads: int = Field(ge=1, le=16)

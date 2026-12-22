@@ -33,8 +33,6 @@ A_SHARE_INDEXES = {
     "000001.SH": {"market": "SSE", "name": "上证指数"},
     "399001.SZ": {"market": "SZSE", "name": "深证成指"},
 }
-A_SHARE_BASKET_NAME = "All A Shares (Tushare)"
-A_SHARE_BASKET_DESCRIPTION = "Tushare 导入的当前正常上市 A 股；仅用于本地研究和回测。"
 STOCK_BASIC_FIELDS = (
     "ts_code,symbol,name,area,industry,market,exchange,curr_type,"
     "list_status,list_date,delist_date,is_hs"
@@ -584,6 +582,11 @@ def _refresh_forward_adjustment(conn: psycopg.Connection, instrument_ids: list[i
             WHERE e.instrument_id = latest.instrument_id
               AND e.vendor = 'tushare'
               AND e.bwd_factor > 0
+              AND (e.fwd_factor IS DISTINCT FROM e.bwd_factor / latest.latest_factor
+                   OR e.open_fa IS DISTINCT FROM e.open_u * e.bwd_factor / latest.latest_factor
+                   OR e.high_fa IS DISTINCT FROM e.high_u * e.bwd_factor / latest.latest_factor
+                   OR e.low_fa IS DISTINCT FROM e.low_u * e.bwd_factor / latest.latest_factor
+                   OR e.close_fa IS DISTINCT FROM e.close_u * e.bwd_factor / latest.latest_factor)
             """,
             (instrument_ids,),
         )
@@ -592,34 +595,18 @@ def _refresh_forward_adjustment(conn: psycopg.Connection, instrument_ids: list[i
     return updated
 
 
-def _sync_a_share_basket(conn: psycopg.Connection) -> int:
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT ticker_canonical
-            FROM instruments
-            WHERE vendor_source = 'tushare'
-              AND locale = 'cn'
-              AND asset_type = 'CS'
-              AND is_active = TRUE
-            ORDER BY ticker_canonical
-            """
-        )
-        symbols = [str(row[0]) for row in cur.fetchall()]
-        cur.execute(
-            """
-            INSERT INTO stock_baskets (name, description, symbols, status)
-            VALUES (%s, %s, %s, 'active')
-            ON CONFLICT (name) DO UPDATE SET
-              description = EXCLUDED.description,
-              symbols = EXCLUDED.symbols,
-              status = 'active',
-              updated_at = now()
-            """,
-            (A_SHARE_BASKET_NAME, A_SHARE_BASKET_DESCRIPTION, Jsonb(symbols)),
-        )
-    conn.commit()
-    return len(symbols)
+def _repair_features(url, instrument_ids):
+    # A new adjustment factor changes earlier prices. Recompute recurring indicators
+    # through the last stored session, even on a historical correction.
+    with psycopg.connect(_psycopg_dsn(url)) as conn:
+        starts = dict(conn.execute("""SELECT b.instrument_id,min(b.dt_ny) FROM eod_bars b
+            LEFT JOIN daily_features f USING(instrument_id,dt_ny)
+            WHERE b.instrument_id=ANY(%s) AND b.vendor='tushare'
+              AND (f.instrument_id IS NULL OR f.asof < b.asof) GROUP BY b.instrument_id""",
+            (instrument_ids,)).fetchall())
+    if not starts:
+        return 0, 0
+    return backfill_daily_features(url, instrument_ids=sorted(starts), repair_from=starts)
 
 
 def _import_indices(
@@ -639,12 +626,7 @@ def _import_indices(
 
     feature_rows = 0
     if not skip_features:
-        _, feature_rows = backfill_daily_features(
-            database_url,
-            start_date=start_date.isoformat(),
-            end_date=end_date.isoformat(),
-            instrument_ids=list(instrument_ids.values()),
-        )
+        _, feature_rows = _repair_features(database_url, list(instrument_ids.values()))
     print(
         f"Tushare index import completed. instruments={len(indices)} bars={imported_rows} "
         f"adjusted_rows={adjusted_rows} feature_rows={feature_rows}",
@@ -767,21 +749,15 @@ def main() -> None:
                         flush=True,
                     )
             adjusted_rows = _refresh_forward_adjustment(conn, list(instrument_ids.values()))
-            basket_symbols = _sync_a_share_basket(conn)
 
         feature_instruments = 0
         feature_rows = 0
         if not args.skip_features:
-            feature_instruments, feature_rows = backfill_daily_features(
-                args.database_url,
-                start_date=args.start_date,
-                end_date=args.end_date,
-                instrument_ids=list(instrument_ids.values()),
-            )
+            feature_instruments, feature_rows = _repair_features(args.database_url, list(instrument_ids.values()))
         print(
             f"Tushare import completed. instruments={len(instruments)} bars={imported_rows} "
             f"adjusted_rows={adjusted_rows} feature_instruments={feature_instruments} "
-            f"feature_rows={feature_rows} basket_symbols={basket_symbols}"
+            f"feature_rows={feature_rows}"
         )
         _import_indices(
             client,
@@ -793,15 +769,23 @@ def main() -> None:
         quality_report = _run_quality_check(args.database_url, end_date, strict=False, market='CN')
         if not selected and not args.skip_features:
             try:
-                from .signal_market_state import publish_ready, sync_cn_calendar
+                from .signal_market_state import sync_cn_calendar
             except ImportError:
-                from signal_market_state import publish_ready, sync_cn_calendar
-            publish_ready(args.database_url,"CN",start_date,end_date)
+                from signal_market_state import sync_cn_calendar
             from datetime import timedelta
+            scheduled = os.getenv("QUANT_WINDOWS_MARKET") == "CN"
+            today = datetime.now(SHANGHAI).date()
             try:
-                sync_cn_calendar(args.database_url,client,date.today(),date.today()+timedelta(days=60))
+                sync_cn_calendar(args.database_url,client,start_date if scheduled else today,today+timedelta(days=60))
             except (ValueError, OSError) as exc:
+                if scheduled:
+                    raise
                 print(f"Calendar refresh unavailable ({type(exc).__name__}); retention will wait for a trusted calendar")
+            if scheduled:
+                from backend.utils.signal_market_state import require_sessions
+                if require_sessions(args.database_url, "CN", start_date, end_date) != dates:
+                    raise ValueError("Tushare calendar and imported sessions disagree")
+            maintenance.publication = (start_date, end_date, scheduled)
         maintenance.succeed(quality_report=quality_report)
     except (Exception, SystemExit) as exc:
         if isinstance(exc, MarketDataQualityError):

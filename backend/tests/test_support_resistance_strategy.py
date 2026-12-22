@@ -58,7 +58,6 @@ from src.services.support_resistance_service import (  # noqa: E402
     build_entry_channel,
     classify_market_regime,
     entry_price_is_inside_channel,
-    normalized_detector_params,
     project_entry_channel,
 )
 from src.services.strategy_engine import (  # noqa: E402
@@ -796,7 +795,7 @@ class SupportResistanceStrategyTests(unittest.TestCase):
                     kind="low",
                     session_index=10,
                     trade_date=date(2025, 1, 11),
-                    confirmed_on=date(2025, 1, 5),
+                    confirmed_on=date(2025, 1, 14),
                     price=100.12345678916,
                     atr=1.23456789016,
                 ),
@@ -810,20 +809,14 @@ class SupportResistanceStrategyTests(unittest.TestCase):
                     atr=1.23456789016,
                 ),
             ],
-            history=[_bar(index, high=102, low=99, close=100) for index in range(21)],
+            history=[_bar(index, high=102, low=99, close=100) for index in range(24)],
         )
-        signal = dict(self.signal)
-        signal.update({"zone_half_width_atr": 0.5})
-        bar = {**state.history[-1], "atr_14": 1.23456789016}
 
-        _rebuild_zones(state, bar, signal)
+        _rebuild_zones(state, state.history[-1], self.signal)
 
         zone = next(iter(state.zones.values()))
         self.assertEqual(zone.center, 100.1234567892)
         self.assertEqual(zone.atr, 1.2345678902)
-        detector = normalized_detector_params({"signal": self.signal})
-        self.assertEqual(detector["implementation_revision"], 15)
-        self.assertEqual(detector["regime_logic_revision"], 4)
 
     def test_rebuild_rejects_geometry_rounded_to_zero_before_recording_a_zone(self) -> None:
         for price, atr, expected_lower in (
@@ -833,18 +826,18 @@ class SupportResistanceStrategyTests(unittest.TestCase):
         ):
             with self.subTest(price=price, atr=atr):
                 state = SupportResistanceSymbolState(
-                    history=[_bar(index, high=2, low=0.25, close=1) for index in range(21)],
+                    history=[_bar(index, high=2, low=0.25, close=1) for index in range(24)],
                     pivots=[
                         Pivot(
                             pivot_key=f"low:{index}", kind="low", session_index=index,
                             trade_date=date(2025, 1, 1) + timedelta(days=index),
                             confirmed_on=date(2025, 1, 4) + timedelta(days=index),
-                            price=price, atr=1.0,
+                            price=price, atr=atr,
                         )
                         for index in (0, 10, 20)
                     ],
                 )
-                _rebuild_zones(state, {**state.history[-1], "atr_14": atr}, self.signal)
+                _rebuild_zones(state, state.history[-1], self.signal)
 
                 if expected_lower is None:
                     self.assertEqual(state.zones, {})
@@ -1933,6 +1926,39 @@ class SupportResistancePersistenceTests(unittest.TestCase):
                 2,
             )
             self.assertNotEqual(first.id, second.id)
+
+    @patch(
+        "src.services.support_resistance_persistence_service._instrument_ids",
+        return_value={"TEST": 1},
+    )
+    def test_cache_preserves_structural_atr_and_rejects_previous_revision(self, _ids) -> None:
+        lookup = dict(runtime=self.runtime, symbols=["TEST"],
+                      coverage_start=date(2025, 1, 1), coverage_end=date(2025, 3, 1))
+        state = SupportResistanceState()
+        symbol = SupportResistanceSymbolState()
+        state.symbols["TEST"] = symbol
+        bars = [_bar(i, high=107, low=103, close=105) for i in range(17)]
+        for i, atr in ((3, 2), (13, 3.5)):
+            bars[i].update(high=120, low=100, atr_14=atr)
+        bars.append({**_bar(17, high=105, low=100, close=103.75), "atr_14": 8})
+        signal, risk = self.params["signal"], self.params["risk"]
+        decisions = [advance_symbol(symbol, bar, signal, risk) for bar in bars]
+        self.assertEqual(decisions[-1]["action"], "BUY")
+        evidence = decisions[-1]["support_resistance"]
+        self.assertEqual(evidence["regime"], "range")
+        self.assertEqual(evidence["zone"]["atr"], 3.5)
+        with self.Session() as db:
+            current = persist_support_resistance_run(
+                db, run=self._new_run(db), state=state, **lookup,
+            )
+            db.commit()
+            self.assertEqual(find_reusable_materialization(db, **lookup).id, current.id)
+            cached = hydrate_state_from_materialization(db, current).symbols["1"]
+            replay = [advance_symbol(cached, bar, signal, risk) for bar in bars]
+            self.assertEqual(replay, decisions)
+            current.detector_params = {**current.detector_params, "implementation_revision": 15}
+            db.commit()
+            self.assertIsNone(find_reusable_materialization(db, **lookup))
 
     @patch(
         "src.services.support_resistance_persistence_service._instrument_ids",

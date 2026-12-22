@@ -133,6 +133,12 @@ def check_plan(db, draft, snapshot, *, holdout=False, allow_draining=False):
                 {'missing_sessions': missing[:20], 'source_date_range': [auxiliary_start, end]})
         except ValueError as exc:
             check('market_filter:' + symbol, True, str(exc))
+    from src.services.merger_settlement_service import load_merger_settlements
+    try:
+        mergers = load_merger_settlements(db, ids, start, end)
+    except ValueError as exc:
+        mergers = []
+        check('merger_settlements', True, str(exc))
     actions = inspect_forward_adjusted_actions(db, sorted(action_ids), position_instrument_ids=ids,
         position_start=coverage_start, position_end=end)
     check('corporate_actions', bool(actions['issues']) or not actions['schema_ready'],
@@ -244,7 +250,7 @@ def check_plan(db, draft, snapshot, *, holdout=False, allow_draining=False):
             if not blocked and latest_observed and latest_feature else None,
         scope_fingerprint=canonical_hash(json_value({'universe': universe, 'identities': identities,
             'windows': [(w.start_date, w.end_date) for w in windows], 'coverage_start': coverage_start, 'features': features,
-            'data': fingerprints, 'actions': actions['actions'], 'action_reviews': actions['groups'],
+            'data': fingerprints, 'merger_settlements': mergers, 'actions': actions['actions'], 'action_reviews': actions['groups'],
             'action_sources': actions['source_fingerprint'], 'excluded_actions': actions['excluded_non_dependency'],
             'benchmark': benchmark, 'auxiliary_inputs': auxiliary_inputs,
             'numeric_contract': numeric_ok, 'calendar': sessions,

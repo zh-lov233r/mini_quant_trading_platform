@@ -365,6 +365,8 @@ def _preflight_intervals(
         return f"first EOD {candidate.first_bar} predates earliest event {intervals[0].valid_from}"
 
     before = _snapshot_intervals(conn, candidate.instrument_id)
+    if any(row["source"] == "reviewed_identity" for row in before):
+        return "reviewed history requires dated evidence before replacing intervals"
     exact = [row for row in before if row["is_primary"] and row["valid_from_precision"] == "exact"]
     expected = {
         (item.exchange, item.symbol, item.valid_from): item.valid_to
@@ -453,6 +455,14 @@ def _mark_resolution(
               AND event_type='ticker_change'
               AND ticker=%(ticker)s
               AND vendor_source='massive'
+              AND NOT (resolution_status='rejected' AND starts_with(COALESCE(resolution_reason,''), 'reviewed_identity:'))
+              AND NOT (resolution_status='applied' AND EXISTS (
+                SELECT 1 FROM symbol_history h
+                WHERE h.instrument_id=security_ticker_events.instrument_id
+                  AND h.symbol=security_ticker_events.ticker AND h.is_primary
+                  AND h.valid_from=security_ticker_events.event_date
+                  AND h.valid_from_precision='exact' AND h.source='reviewed_identity'
+              ))
             """,
             {
                 "instrument_id": candidate.instrument_id,

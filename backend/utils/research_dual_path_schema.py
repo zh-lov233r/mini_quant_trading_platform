@@ -11,6 +11,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
+from src.core.private_file import private_file
 from src.core.db import engine
 from src.research.engineering_models import ArtifactVerification, EngineeringRun, ResearchOutcome, RuntimeArtifact
 
@@ -139,7 +140,7 @@ def backup(connection, report, destination):
     quote = connection.dialect.identifier_preparer.quote_identifier
     for name in report['counts']:
         command.extend(['--table', quote(report['target']['schema']) + '.' + quote(name)])
-    with os.fdopen(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as stream:
+    with os.fdopen(private_file(destination), 'wb') as stream:
         result = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.PIPE, check=False)
     if result.returncode:
         destination.unlink()
@@ -151,7 +152,7 @@ def backup(connection, report, destination):
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     manifest = {'backup': str(destination), 'sha256': digest, 'preflight': report}
     manifest_path = destination.with_suffix(destination.suffix + '.json')
-    with os.fdopen(os.open(manifest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
+    with os.fdopen(private_file(manifest_path), 'w') as stream:
         json.dump(manifest, stream, indent=2)
     return manifest
 

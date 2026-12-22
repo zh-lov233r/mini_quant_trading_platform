@@ -1,5 +1,6 @@
 """One durable engineering owner. Codex has file/build tools, never a shell."""
 import asyncio
+import sys
 from datetime import UTC, datetime, timedelta
 import json
 import logging
@@ -33,7 +34,7 @@ def params(server, run):
     spec = EngineeringSpec.model_validate(run.spec)
     config = profile_config()
     config["model_reasoning_effort"] = spec.effort
-    config["mcp_servers"] = {"quant_engineering": {"command": str(REPOSITORY / ".venv/bin/python"),
+    config["mcp_servers"] = {"quant_engineering": {"command": sys.executable,
         "args": ["-m", "src.research.engineering_mcp"], "cwd": str(REPOSITORY / "backend"), "required": True,
         "env_vars": ["DATABASE_URL", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"],
         "env": {"QUANT_ENGINEERING_ROOT": str(storage_root()), "QUANT_ENGINEERING_RUN_ID": run.id,

@@ -125,8 +125,10 @@ class BacktestPerformanceComponentTests(unittest.TestCase):
                     ),
                 )
             performance = {}
+            db = MagicMock()
+            db.scalars.return_value.first.return_value = None
             pipeline = MarketDatasetPipeline(
-                MagicMock(), cache, manifest, performance, []
+                db, cache, manifest, performance, []
             )
             chunks = list(pipeline)
             pipeline.close()

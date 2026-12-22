@@ -3,7 +3,7 @@ const {test}=require('node:test');const {chromium}=require('playwright');const a
 const out=process.env.QUANT_UI_TEST_OUTPUT||'/tmp/quant-research-theme-ui';
 const markdown=`# Research findings / 研究结论\n\nA long readable answer. ${'市场条件与成本会影响研究结论。'.repeat(40)}\n\n- Keep the original strategy\n- Evidence remains exploratory\n\n> No improvement is a valid result.\n\n| Definition | ${Array.from({length:8},(_,i)=>`Horizon ${i}`).join(' | ')} |\n| --- | ${'--- | '.repeat(8)}\n| Example | ${'0.12 | '.repeat(8)}\n\n[Evidence](quant://backtest/${F.run.id}/summary) quant://study/${F.id(9)}/unknown\n\n![Remote image alt](https://example.invalid/should-not-load.png) [Unsafe](javascript:alert%281%29)\n\n\`\`\`python\n${'return '.repeat(60)}\n`;
 test('Markdown, IME, shortcuts, saved settings and independent controls work across locales and viewports',async()=>{
- fs.mkdirSync(out,{recursive:true});const browser=await chromium.launch({channel:'chrome',headless:true});
+ fs.mkdirSync(out,{recursive:true});const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{for(const locale of ['zh-CN','en-US']){
   const zh=locale==='zh-CN',context=await browser.newContext({viewport:{width:1440,height:1000},permissions:['clipboard-read','clipboard-write'],reducedMotion:'reduce'});let modelAvailable=true,state={...F.chatState,current_turn:null},messages=[{id:F.id(101),kind:'chat',status:'completed',user_text:'<b>User input stays plain</b>',assistant_text:markdown,usage:null}];
   const {page,requests,errors}=await install(context,{locale,handle:({p,method,input})=>{
@@ -13,15 +13,15 @@ test('Markdown, IME, shortcuts, saved settings and independent controls work acr
    if(p.endsWith('/chat/control')){if(input.action==='stop')state={...state,current_turn:{...state.current_turn,status:'interrupted'}};if(input.action==='pause')state={...state,paused:true};if(input.action==='resume')state={...state,paused:false};return state;}
    if(p.endsWith('/chat/messages')){if(method==='POST'){state={...state,current_turn:{id:F.id(102),status:'running'}};return {id:F.id(102),status:'queued'};}return {items:messages,total:1,offset:0,limit:10};}
   }});
-  await page.goto(`${base}/research/${F.topicId}`);const textarea=page.locator('[data-workspace-tab]:not([hidden]) [id$=research-chat] textarea');await page.getByRole('heading',{name:'Research findings / 研究结论'}).waitFor();await textarea.evaluate(node=>window.__composer=node);
+  await page.goto(`${base}/research/${F.topicId}?tab=discussion`);const textarea=page.locator('[data-workspace-tab]:not([hidden]) [id$=research-chat] textarea');await page.getByRole('heading',{name:'Research findings / 研究结论'}).waitFor();await textarea.evaluate(node=>window.__composer=node);
   assert.equal(await page.locator('[data-workspace-tab]:not([hidden]) [id$=research-chat] img').count(),0);assert.equal(await page.locator('[data-workspace-tab]:not([hidden]) [id$=research-chat] a[href^="javascript"]').count(),0);assert.equal(await page.getByText('<b>User input stays plain</b>',{exact:true}).count(),1);
   await page.getByRole('button',{name:zh?'复制代码':'Copy code',exact:true}).click();assert((await page.evaluate(()=>navigator.clipboard.readText())).startsWith('return return'));
   assert.equal(await page.locator('[data-workspace-tab]:not([hidden]) [id^=workspace-sidebar-]').evaluate(e=>Math.round(e.getBoundingClientRect().width)),240);
   for(const width of [1440,1024,390]){
    await page.setViewportSize({width,height:1000});assert(await textarea.evaluate(node=>window.__composer===node));await textarea.fill('Unsent text');await textarea.press('Enter');assert.equal(await textarea.inputValue(),'Unsent text\n');
    await textarea.dispatchEvent('keydown',{key:'Enter',code:'Enter',ctrlKey:true,isComposing:true});assert.equal(requests.filter(r=>r.method==='POST'&&r.p.endsWith('/chat/messages')).length,0);
-   const plan=page.getByRole('button',{name:zh?'方案':'Plan',exact:true}).first();await plan.click();await page.getByRole('heading',{name:/方案 v1|plan v1/i}).first().waitFor();if(width<1280)assert.equal(await page.getByRole('dialog').count(),1);
-   await page.getByRole('button',{name:zh?'关闭详情':'Close details',exact:true}).click();if(width<1280)assert(await plan.evaluate(e=>e===document.activeElement));assert.equal(await textarea.inputValue(),'Unsent text\n');
+   const plan=page.getByRole('button',{name:zh?'方案':'Plan',exact:true}).first();await plan.click();await page.getByRole('heading',{name:/方案 v1|plan v1/i}).first().waitFor();assert.equal(await page.getByRole('dialog').count(),0);
+   await page.getByRole('button',{name:zh?'研究对话':'Research chat',exact:true}).click();await textarea.waitFor();assert.equal(await textarea.inputValue(),'Unsent text\n');
    await page.getByRole('combobox',{name:zh?'模型':'Model',exact:true}).click();const listbox=page.getByRole('listbox');await listbox.waitFor();assert.equal(await listbox.evaluate(e=>getComputedStyle(e).getPropertyValue('--panel').trim()),'#111923');await page.keyboard.press('Escape');
    await textarea.fill(Array.from({length:14},(_,i)=>`Line ${i}`).join('\n'));assert((await textarea.boundingBox()).height<=180);
    await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth+1);await page.screenshot({path:`${out}/${locale}-${width}-reading.png`,fullPage:true});

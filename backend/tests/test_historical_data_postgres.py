@@ -33,14 +33,14 @@ class HistoricalDataPostgresTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         for sql in [
             'CREATE TEMP TABLE instruments (id bigint PRIMARY KEY, ticker_canonical text)',
-            'CREATE TEMP TABLE symbol_history (instrument_id bigint, symbol text, valid_from date, valid_to date)',
+            'CREATE TEMP TABLE symbol_history (instrument_id bigint, symbol text, valid_from date, valid_to date, source text DEFAULT \'massive\', is_primary boolean DEFAULT true)',
             '''CREATE TEMP TABLE eod_bars (
                 instrument_id bigint, dt_ny date, ts_utc timestamptz,
                 open_u numeric, high_u numeric, low_u numeric, close_u numeric,
                 open_fa numeric, high_fa numeric, low_fa numeric, close_fa numeric,
                 volume bigint, trades bigint, PRIMARY KEY (instrument_id, dt_ny))''',
             "INSERT INTO instruments VALUES (1, 'NEW'), (2, 'REUSED'), (3, 'BARE'), (4, 'FUTURE'), (5, 'UNRELATED')",
-            """INSERT INTO symbol_history VALUES
+            """INSERT INTO symbol_history (instrument_id,symbol,valid_from,valid_to) VALUES
                 (1, 'OLD', '2020-01-01', '2024-01-02'),
                 (1, 'NEW', '2024-01-03', NULL),
                 (1, 'NEW', '2024-01-04', '2024-01-04'),

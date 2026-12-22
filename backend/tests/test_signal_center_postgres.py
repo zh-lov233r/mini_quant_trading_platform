@@ -26,6 +26,8 @@ class SignalPostgresTests(TestCase):
             symbol='S'+uuid4().hex[:9].upper()
             instrument=Instrument(share_class_figi=str(uuid4()),ticker_canonical=symbol,exchange='XNAS',asset_type='CS',currency='USD');db.add(instrument);db.flush()
             self.instrument=instrument.id
+            db.execute(text("INSERT INTO symbol_history(instrument_id,exchange,symbol,valid_from) "
+                            "VALUES (:id,'XNAS',:symbol,'2026-07-01')"), {"id": instrument.id, "symbol": symbol})
             basket=StockBasket(name=str(uuid4()),symbols=[symbol]);db.add(basket);db.flush();self.basket=basket.id
             from src.services.strategy_registry import normalize_strategy_params
             from src.services.signal_scan_service import CATALOG

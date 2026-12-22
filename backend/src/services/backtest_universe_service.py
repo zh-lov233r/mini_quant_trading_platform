@@ -141,12 +141,19 @@ FROM instruments i
 LEFT JOIN LATERAL (
     SELECT requested.symbol AS requested_symbol
     FROM UNNEST(CAST(:symbols AS TEXT[])) AS requested(symbol)
-    WHERE UPPER(i.ticker_canonical) = requested.symbol
+    WHERE (UPPER(i.ticker_canonical) = requested.symbol
+           -- A reused ticker needs an actual dated interval, even for its current owner.
+           AND NOT EXISTS (
+               SELECT 1 FROM symbol_history prior
+               WHERE prior.symbol = requested.symbol AND prior.instrument_id <> i.id
+                 AND prior.is_primary AND prior.source = 'reviewed_identity'
+           ))
        OR EXISTS (
             SELECT 1
             FROM symbol_history sh
             WHERE sh.instrument_id = i.id
               AND sh.symbol = requested.symbol
+              AND sh.source IS DISTINCT FROM 'superseded_estimate'
               AND sh.valid_from <= :end_date
               AND (sh.valid_to IS NULL OR sh.valid_to >= :start_date)
        )

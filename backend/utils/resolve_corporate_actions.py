@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
+from src.core.private_file import private_file
 from src.services.corporate_action_service import (
     SOURCE_FIELDS, analyze_corporate_actions, canonical_json, group_key, inspect_corporate_actions,
     load_applicability_context, validate_resolution,
@@ -70,6 +71,20 @@ def prepare_manifest(conn, manifest: dict) -> list[tuple[dict, list[dict]]]:
             cur.execute("SELECT * FROM corporate_action_resolutions WHERE instrument_id = ANY(%s)",
                         (sorted({int(item["instrument_id"]) for item in reviews}),))
             existing = cur.fetchall()
+    for item in reviews:
+        raw = item["evidence"].get("reassessed_source")
+        if raw is None:
+            continue
+        original = next((row for row in existing if row["source_fingerprint"] == raw
+                         and row["instrument_id"] == item["instrument_id"]
+                         and str(row["ex_date"]) == item["ex_date"]
+                         and row["action_family"] == item["action_family"]), None)
+        old = original["evidence"].get("applicability") if original else None
+        new = item["evidence"]["applicability"]
+        if (not old or old.get("kind") != new["kind"]
+                or old.get("symbol_history_fingerprint") != item["evidence"].get("previous_history")
+                or old.get("symbol_history_fingerprint") == new["symbol_history_fingerprint"]):
+            raise ValueError("Reassessment requires a prior review of a different primary history")
     report = analyze_corporate_actions([row for group in grouped.values() for row in group], existing + reviews,
                                       applicability_context=context)
     reviewed_days = {key[:2] for key in seen}
@@ -104,7 +119,7 @@ def apply_manifest(conn, manifest: dict, backup_path: Path) -> dict:
                 new_reviews.append(review)
         snapshot = dict(target=target(conn), sources=[row for _, group in prepared for row in group],
                         existing_resolutions=previous, manifest=manifest)
-        descriptor = os.open(backup_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        descriptor = private_file(backup_path)
         with os.fdopen(descriptor, "w") as output:
             output.write(canonical_json(snapshot) + "\n")
         for review in new_reviews:

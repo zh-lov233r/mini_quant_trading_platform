@@ -5,7 +5,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import MetaData, create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import DBAPIError
@@ -28,7 +28,17 @@ class ResearchProjectResetTests(TestCase):
         if url.host not in {'localhost', '127.0.0.1'} or not url.database.startswith('quant_research_project_reset_'):
             raise RuntimeError('Only a dedicated local cleanup-test database is allowed')
         cls.engine = create_engine(URL)
-        Base.metadata.create_all(cls.engine)
+        # Exercise the pre-upgrade schema. The current project links would correctly
+        # prevent the legacy reset before it can exercise its rollback checks.
+        legacy = MetaData()
+        for table in Base.metadata.sorted_tables:
+            table.to_metadata(legacy)
+        for table in legacy.tables.values():
+            if table.name not in (*reset.RESEARCH_TABLES, *reset.RUN_TABLES):
+                for fk in table.foreign_key_constraints:
+                    if fk.referred_table.name in (*reset.RESEARCH_TABLES, "strategy_runs"):
+                        table.constraints.remove(fk)
+        legacy.create_all(cls.engine)
         with cls.engine.connect() as c:
             if c.scalar(text('SELECT count(*) FROM research_topics')):
                 raise RuntimeError('Cleanup tests require an empty fixture database')

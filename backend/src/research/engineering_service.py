@@ -1,6 +1,7 @@
 """Human-approved engineering specifications; filesystem tools never receive shell authority."""
 from datetime import UTC, datetime
 import os
+import tempfile
 from pathlib import Path
 import subprocess
 from uuid import uuid4
@@ -176,7 +177,7 @@ def checked_path(run, relative, *, write=False):
     current = root
     for part in path.parts:
         current = current / part
-        if current.is_symlink():
+        if current.is_symlink() or (os.name == "nt" and current.is_junction()):
             raise research.ResearchError("engineering_symlink_forbidden", "Symlinks are forbidden in engineering file operations", 403)
     if not current.resolve().is_relative_to(root.resolve()):
         raise research.ResearchError("engineering_path_forbidden", "Resolved path leaves the worktree", 403)
@@ -206,14 +207,14 @@ def search(run, query, relative="backend/native/src", max_results=30):
         for folder, directories, names in os.walk(target, followlinks=False):
             directories.sort()
             for name in directories:
-                checked_path(run, str(Path(folder, name).relative_to(root)))
+                checked_path(run, Path(folder, name).relative_to(root).as_posix())
             for name in sorted(names):
                 yield Path(folder, name)
     for path in files():
         inspected += 1
         if inspected > 1000 or scanned >= 200:
             truncated = True; break
-        path = checked_path(run, str(path.relative_to(root)))
+        path = checked_path(run, path.relative_to(root).as_posix())
         if path.suffix not in {".c", ".cpp", ".h", ".hpp", ".py", ".md", ".txt", ".json", ".toml"}:
             continue
         with open_regular(path, max_size=1024 * 1024) as stream:
@@ -226,7 +227,7 @@ def search(run, query, relative="backend/native/src", max_results=30):
             if len(matches) == max_results:
                 truncated = True; break
             start = max(0, position - 100)
-            matches.append({"path": str(path.relative_to(root)), "line": number, "text": line[start:start + 400]})
+            matches.append({"path": path.relative_to(root).as_posix(), "line": number, "text": line[start:start + 400]})
         if truncated:
             break
     return {"path": relative, "query": query, "matches": matches, "files_scanned": scanned, "truncated": truncated}
@@ -237,10 +238,14 @@ def write_file(run, relative, content, *, max_size=128 * 1024):
     if len(content.encode()) > max_size:
         raise research.ResearchError("engineering_file_too_large", "Source content exceeds the allowed file size")
     path.parent.mkdir(parents=True, exist_ok=True)
-    # O_NOFOLLOW also protects the last component between validation and opening.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        stream.write(content)
+    # Replace the directory entry without opening an existing link or hard link.
+    fd, staging = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            stream.write(content)
+        os.replace(staging, path)
+    finally:
+        Path(staging).unlink(missing_ok=True)
     return {"path": relative, "sha256": digest(path)}
 
 

@@ -304,6 +304,7 @@ export interface SupportResistanceStrategyParams {
     pivot_tolerance_atr: number;
     line_inlier_tolerance_atr: number;
     max_abs_slope_atr_per_session: number;
+    /** Multiplier on the fitted pivots' time-weighted median ATR14 before applying the residual floor. */
     zone_half_width_atr: number;
     decay_half_life: number;
     bounce_confirmation_atr: number;

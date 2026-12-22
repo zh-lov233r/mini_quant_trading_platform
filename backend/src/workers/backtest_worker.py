@@ -5,6 +5,7 @@ from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 import logging
 import multiprocessing
+import os
 import time
 from uuid import UUID
 
@@ -15,7 +16,7 @@ from src.services.backtest_job_service import (
     execute_backtest_job,
     recover_expired_jobs,
 )
-from src.services.backtest_worker_config import resolve_backtest_worker_concurrency
+from src.services.backtest_worker_config import resolve_backtest_worker_concurrency, worker_capacity
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ def run_worker(*, concurrency: int, poll_seconds: float, lease_seconds: int, onc
                 except Exception:
                     log.exception("Backtest worker task failed", extra={"job_id": str(job_id)})
 
-            while len(active) < configured_concurrency:
+            while len(active) < worker_capacity(configured_concurrency):
                 db = SessionLocal()
                 try:
                     recover_expired_jobs(db)
@@ -84,6 +85,8 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     concurrency = resolve_backtest_worker_concurrency(args.concurrency)
+    # Spawned jobs derive their per-run CPU budget from the environment.
+    os.environ["BACKTEST_WORKER_CONCURRENCY"] = str(concurrency)
     run_worker(
         concurrency=concurrency,
         poll_seconds=args.poll_seconds,

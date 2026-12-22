@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional
 from uuid import UUID
 
@@ -11,8 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.db import get_db
-from src.models.tables import StockBasket
-from src.services.stock_basket_service import DEFAULT_COMMON_STOCK_BASKET_NAME, ensure_default_common_stock_basket
+from src.models.tables import StockBasket, StockBasketChange
+from src.services.market_lifecycle_service import reviewed_halts, unresolved_members
+from src.services.stock_basket_service import SYSTEM_BASKET_NAMES
 
 
 class StockBasketCreate(BaseModel):
@@ -79,7 +80,6 @@ def list_stock_baskets(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ):
-    ensure_default_common_stock_basket(db)
     stmt = select(StockBasket).order_by(StockBasket.created_at.desc())
     if status_filter:
         stmt = stmt.where(StockBasket.status == status_filter)
@@ -94,6 +94,8 @@ def create_stock_basket(payload: StockBasketCreate, db: Session = Depends(get_db
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    if payload.name in SYSTEM_BASKET_NAMES:
+        raise HTTPException(status_code=409, detail="system-managed name")
     existing = db.execute(
         select(StockBasket).where(StockBasket.name == payload.name.strip())
     ).scalars().first()
@@ -126,16 +128,68 @@ def get_stock_basket(basket_id: UUID, db: Session = Depends(get_db)):
     return _to_stock_basket_out(item)
 
 
-@router.put("/{basket_id}", response_model=StockBasketOut)
-def update_stock_basket(basket_id: UUID, payload: StockBasketCreate, db: Session = Depends(get_db)):
+class StockBasketUpdate(StockBasketCreate):
+    expected_updated_at: datetime
+
+
+class BasketRename(BaseModel):
+    instrument_id: int
+    symbol: str
+    successor: str
+    effective: date
+    evidence: str
+
+
+class BasketChange(BaseModel):
+    id: int
+    changed_at: datetime
+    market: Literal["US", "CN"]
+    through_date: date
+    trigger_source: str
+    added: list[str]
+    removed: list[str]
+    renames: list[BasketRename]
+
+
+class BasketHistory(BaseModel):
+    changes: list[BasketChange]
+    unresolved: list[str]
+    halted: list[str]
+
+
+@router.get("/{basket_id}/history", response_model=BasketHistory)
+def basket_history(basket_id: UUID, db: Session = Depends(get_db)):
     item = db.get(StockBasket, basket_id)
     if item is None:
         raise HTTPException(status_code=404, detail="stock basket not found")
+    records = db.scalars(select(StockBasketChange).where(
+        StockBasketChange.basket_id == basket_id).order_by(StockBasketChange.id.desc()))
+    changes = []
+    for row in records:
+        before, after = set(row.previous_symbols), set(row.next_symbols)
+        changes.append(BasketChange(
+            id=row.id, changed_at=row.changed_at, market=row.market, through_date=row.through_date,
+            trigger_source=row.trigger_source, added=sorted(after-before), removed=sorted(before-after),
+            renames=row.renames,
+        ))
+    return BasketHistory(
+        changes=changes, halted=reviewed_halts(db, item.symbols),
+        unresolved=unresolved_members(db, item.symbols, system_pool=item.name in SYSTEM_BASKET_NAMES),
+    )
+
+
+@router.put("/{basket_id}", response_model=StockBasketOut)
+def update_stock_basket(basket_id: UUID, payload: StockBasketUpdate, db: Session = Depends(get_db)):
+    item = db.get(StockBasket, basket_id, with_for_update=True, populate_existing=True)
+    if item is None:
+        raise HTTPException(status_code=404, detail="stock basket not found")
+    if item.updated_at != payload.expected_updated_at:
+        raise HTTPException(status_code=409, detail="basket_changed_refresh_required")
     try:
         symbols = _normalize_symbols(payload.symbols)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if item.name == DEFAULT_COMMON_STOCK_BASKET_NAME or payload.name == DEFAULT_COMMON_STOCK_BASKET_NAME:
+    if item.name in SYSTEM_BASKET_NAMES or payload.name in SYSTEM_BASKET_NAMES:
         raise HTTPException(status_code=409, detail="system-managed basket cannot be edited; create a separate basket")
     duplicate = db.execute(select(StockBasket).where(
         StockBasket.name == payload.name, StockBasket.id != basket_id,

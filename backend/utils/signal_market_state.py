@@ -1,6 +1,7 @@
 """Publish market completion only after the owning ingestion pipeline passes its gates."""
 from datetime import date,datetime,time,timedelta,timezone
 from zoneinfo import ZoneInfo
+from contextlib import nullcontext
 from uuid import uuid4
 import os
 import psycopg
@@ -20,12 +21,12 @@ def coverage_is_ready(*, expected: int, present: int, bars: int, features: int,
             and bars > 0 and bars == features == adjusted == valid and stale == 0)
 
 
-def publish_ready(url, market, start, end, *, validation_scope='full'):
+def publish_ready(url, market, start, end, *, validation_scope='full', connection=None):
     """Revalidate previously published days as well as the ingestion window/latest day."""
     if validation_scope != 'full':
         raise ValueError('Signal readiness requires full market-data validation; forward-only research scope cannot publish it')
     currency = {"CN": "CNY", "US": "USD"}[market]
-    with psycopg.connect(dsn(url)) as conn:
+    with (nullcontext(connection) if connection is not None else psycopg.connect(dsn(url))) as conn:
         days = conn.execute("""SELECT session_date FROM signal_data_ready WHERE market=%s
             UNION SELECT DISTINCT b.dt_ny FROM eod_bars b JOIN instruments i ON i.id=b.instrument_id
               WHERE i.currency=%s AND b.dt_ny BETWEEN %s AND %s
@@ -67,6 +68,27 @@ def publish_ready(url, market, start, end, *, validation_scope='full'):
                 VALUES (%s,%s,%s,%s,NOW(),true) ON CONFLICT(market,session_date) DO UPDATE
                 SET version=EXCLUDED.version,coverage=EXCLUDED.coverage,completed_at=NOW(),valid=true""",
                 (market,day,str(uuid4()),Jsonb(coverage)))
+
+
+def require_sessions(url, market, start, end, *, published=False, connection=None):
+    """Refuse partial calendars and gaps in the requested published window."""
+    with (nullcontext(connection) if connection is not None else psycopg.connect(dsn(url))) as conn:
+        rows = conn.execute("""SELECT d::date,s.is_open,s.closes_at,r.valid,r.coverage
+            FROM generate_series(%s::date,%s::date,'1 day'::interval) AS d
+            LEFT JOIN signal_market_sessions s ON s.market=%s AND s.session_date=d::date
+            LEFT JOIN signal_data_ready r ON r.market=s.market AND r.session_date=s.session_date
+            ORDER BY 1""", (start,end,market)).fetchall()
+    opened = []
+    for day, active, close, valid, coverage in rows:
+        if active is None or (active and close is None):
+            raise ValueError(f"{market} calendar missing for {day}")
+        if not active:
+            continue
+        if published and (not valid or not coverage or not coverage_is_ready(**{
+                k:coverage[k] for k in ('expected','present','bars','features','adjusted','valid','stale')})):
+            raise ValueError(f"{market} coverage withheld for {day}")
+        opened.append(day)
+    return opened
 
 
 def save_calendar(url,market,days,source):

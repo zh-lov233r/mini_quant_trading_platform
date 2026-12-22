@@ -47,6 +47,7 @@ class PostgresColumnarContractTests(unittest.TestCase):
                         np.testing.assert_equal(floats[:,PREPARED_FLOAT_INDEX['close']], [3,3,3])
                         np.testing.assert_equal(floats[:,PREPARED_FLOAT_INDEX['close_unadjusted']], [4,4,4])
                         self.assertEqual(int(ints[0,2]),int(datetime(2025,1,2,21,0,0,123456,tzinfo=timezone.utc).timestamp()*1_000_000))
+                        del ints, floats  # Release the mapping before Windows removes the file.
             finally:
                 connection.rollback()
 

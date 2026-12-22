@@ -2,6 +2,10 @@
 
 [中文](research-experiments.zh-CN.md) | [Documentation index](README.md)
 
+The backend stores `creation_origin` in each new topic’s `creation_context`. The standalone MCP tool `create_research_topic` records `codex`. Browser creation and platform draft promotion record `platform`. Direct service calls in a Codex session with `CODEX_THREAD_ID` record `codex` without storing the thread ID. Other direct calls record `direct`. This identifies the creation channel, not an authenticated person. Topic summaries and project navigation expose the origin. Older topics with a conversation draft display Platform. For older direct topics only, the frontend still honors confirmed IDs in `NEXT_PUBLIC_CODEX_TOPIC_IDS` (comma-separated public IDs visible in the browser). New MCP topics require no registration. No schema change is needed.
+
+Research reports opens saved documents and notes in one row with a count. With no documents, the entry disappears and editable conversations still offer Create research note.
+
 Quant owns research state and deterministic evidence. Codex proposes plans and analyzes completed results through the [STDIO MCP adapter](quant-mcp.md). Signal Center is an independent platform module: its scans, reports, mail, retention, pages and worker do not participate in research.
 
 ## User workflow
@@ -35,7 +39,7 @@ The workspace APIs are read-only:
 - `GET /api/research/experiments/{experiment_id}/workspace` returns topic and project identity, the experiment's original plan version and budget, current-round counts, AI state, latest linked analysis, scheduled next steps and recent events. Independent research has `null` values for both `project_id` and `project_name`. This read does not load the full report or create a call.
 - `GET /api/research/topics/{topic_id}/tasks/{task_id}/analysis?offset=0&limit=2000` pages saved text. Previews are capped at 1,000 characters; pages accept 1–2,000 characters and return `next_offset`, evidence references, `is_final` and `unavailable_reason`, without internal context manifests. Task ownership and current evidence visibility are rechecked for every page. Invalid or sealed evidence hides the text and references; topic evidence cards retain an unavailable marker.
 
-Deploy the dual-path workbench frontend, backend and OpenAPI together after the explicit additive [schema upgrade](research-operations.md). See [strategy development](research-development.md) for engineering, verification and adoption. See [Codex discussion layout](codex-chat.md#research-page-layout) for the shared sidebar/drawer and conversation controls.
+Deploy the dual-path workbench frontend, backend and OpenAPI together after the explicit additive [schema upgrade](research-operations.md). See [strategy development](research-development.md) for engineering, verification and adoption. See [Codex discussion layout](codex-chat.md#research-page-layout) for the workspace layout and conversation controls.
 
 
 
@@ -108,9 +112,11 @@ See [MCP setup and contracts](quant-mcp.md) and [schema rollout and retirement](
 
 `/` opens `/research`. The sidebar groups Research (research workspace, strategies, backtests), Observe & Execute (Signal Center, Paper Trading), and Tools (stock baskets, task center, operations overview); `/dashboard` remains available. The global action creates research; the strategy library retains manual strategy creation.
 
-Each project expands independently in the research sidebar. Expanding a branch or paging through its contents keeps the current conversation open. Rows show the title and a short status on one line. Details identify topics created by Codex. Use **Locate current** to return to the open entry. The conversation stays in the center with details on demand. The 1440px layout supports three columns, 1024px uses a detail drawer, and 390px has one conversation column with separate navigation and detail drawers. Theme colors accompany readable labels and keyboard navigation remains available.
+Expand projects independently and page through them without changing the open conversation. Recent conversations follows the order in which you opened them in this browser. In All conversations, filter by project or independent conversations and search visible message text. Archived entries are hidden by default. Use Locate current to find the open entry.
 
-The detail panel reuses Overview, Plan, Experiments & Comparison, Conclusion and Activity. Opening details does not replace or recreate the ongoing conversation; persisted state determines the main action.
+Project and topic navigation stays on the left. Research chat, Purpose and objects, Plan, Experiments, Results and Activity share the main area below the tabs on desktop and mobile. Scroll the tabs horizontally on narrow screens. Strategy theme colors accompany readable labels and wrapping names; keyboard navigation remains available.
+
+Opening a topic from the sidebar selects Research chat for new topics and revisions, Plan for approvals or engineering, Experiments for runs, analysis or cancellations, Results for completed topics and Activity for blocked topics or errors. Explicit links such as `?tab=discussion` and `?tab=evidence` take precedence. Status updates show the latest notice. Use the button beside it to switch views. Switching tabs preserves unsent chat text and the reading position.
 
 Select 2–4 candidates across rounds within one experiment for side-by-side comparison. The first column is a switchable visual reference; metrics and Pareto ranks come from saved backend results. Parameters are compared with that experiment's frozen `baseParams`. Trials align by sample, actual window, cost scenario and cost configuration; different conditions remain separate and missing values are not zero. The URL stores `round`, `candidates`, `sample`, `cost` and `compare=1`. Backtest links carry a return location restricted to the server-confirmed owning experiment. The backtest header resolves topic, original plan revision, round, candidate and cost through persistent relationships, never substituting the topic's current plan for historical identity.
 

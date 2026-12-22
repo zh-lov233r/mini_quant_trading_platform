@@ -45,6 +45,17 @@ class BacktestWorkerStatusApiTests(unittest.TestCase):
         self.cpu_patcher.stop()
         self.env_patcher.stop()
 
+    def test_large_pool_reports_memory_and_cpu_limits(self) -> None:
+        with (
+            patch.dict(os.environ, BACKTEST_WORKER_CONCURRENCY="4"),
+            patch("src.services.backtest_worker_config.psutil.virtual_memory") as memory,
+        ):
+            memory.return_value.available = 24 * 2**30
+            status = get_backtest_worker_status(self.db)
+            self.assertEqual(status.configured_concurrency, 4)
+            self.assertEqual(status.available_slots, 2)
+            self.assertEqual(status.effective_intra_run_threads, 2)
+
     def test_reports_live_leader_and_active_worker(self) -> None:
         self.db.add(
             BacktestWorkerManager(

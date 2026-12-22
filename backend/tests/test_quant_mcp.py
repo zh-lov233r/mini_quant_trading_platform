@@ -56,6 +56,11 @@ class QuantMCPTests(unittest.TestCase):
         self.assertEqual(result['metric_unavailable_reasons']['delisting_last_close_sensitivity'],'counterfactual_not_simulated')
     def test_write_hash_conflict_and_pagination_bounds(self):
         first,error=invoke('create_research_topic',{'project_id':self.project_id,'research_kind':'new_strategy','question':'one','idempotency_key':'k'});self.assertFalse(error)
+        self.assertEqual(first['creation_context']['creation_origin'], 'codex')
+        from src.research import navigation, workspace
+        with self.factory() as db:
+            self.assertEqual(workspace.detail(db, first['id'])['summary']['creation_origin'], 'codex')
+            self.assertEqual(navigation.research(db, self.project_id)['items'][0]['creation_origin'], 'codex')
         replay,error=invoke('create_research_topic',{'project_id':self.project_id,'research_kind':'new_strategy','question':'one','idempotency_key':'k'});self.assertEqual(first,replay)
         changed,error=invoke('create_research_topic',{'project_id':self.project_id,'research_kind':'new_strategy','question':'two','idempotency_key':'k'});self.assertTrue(error);self.assertEqual(changed['error_code'],'idempotency_conflict')
         result,error=invoke('list_stock_baskets',{'limit':201});self.assertTrue(error)

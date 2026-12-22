@@ -7,9 +7,9 @@ from dotenv import load_dotenv
 from tqdm import tqdm
 
 try:
-    from backend.utils.market_data_maintenance_guard import require_market_data_maintenance_owner
+    from backend.utils.market_data_maintenance_guard import normalize_dsn, require_market_data_maintenance_owner
 except ModuleNotFoundError:
-    from market_data_maintenance_guard import require_market_data_maintenance_owner
+    from market_data_maintenance_guard import normalize_dsn, require_market_data_maintenance_owner
 
 try:
     from backend.utils.massive_enrichment_common import fetch_async_json
@@ -90,6 +90,14 @@ ON CONFLICT (share_class_figi) DO UPDATE SET
     ELSE COALESCE(EXCLUDED.currency, instruments.currency)
   END,
   listed_at        = CASE
+    -- A successor may inherit its predecessor's vendor listing date.
+    WHEN EXCLUDED.listed_at < instruments.listed_at AND EXISTS (
+      SELECT 1 FROM symbol_history reviewed
+      WHERE reviewed.instrument_id = instruments.id AND reviewed.is_primary
+        AND reviewed.source = 'reviewed_identity'
+        AND reviewed.valid_from_precision = 'exact'
+        AND reviewed.valid_from = instruments.listed_at
+    ) THEN instruments.listed_at
     WHEN instruments.is_active AND NOT EXCLUDED.is_active
       AND (
         EXCLUDED.ticker_canonical IS DISTINCT FROM instruments.ticker_canonical
@@ -117,6 +125,13 @@ ON CONFLICT (share_class_figi) DO UPDATE SET
       THEN TRUE
     ELSE EXCLUDED.is_active
   END
+-- An inactive snapshot can describe an earlier ticker of a closed issue.
+WHERE EXCLUDED.is_active OR instruments.is_active OR NOT EXISTS (
+    SELECT 1 FROM symbol_history h
+    WHERE h.instrument_id = instruments.id AND h.is_primary
+      AND h.source = 'reviewed_identity'
+      AND h.valid_to = instruments.delisted_at - 1
+  )
 RETURNING id, is_active;
 """
 
@@ -252,6 +267,12 @@ SET is_active = FALSE,
 WHERE ticker_canonical = %(ticker)s
   AND exchange = %(exchange)s
   AND (%(cik)s::text IS NULL OR cik = %(cik)s::text)
+  AND (instruments.is_active OR NOT EXISTS (
+    SELECT 1 FROM symbol_history h
+    WHERE h.instrument_id = instruments.id AND h.is_primary
+      AND h.source = 'reviewed_identity'
+      AND h.valid_to = instruments.delisted_at - 1
+  ))
 RETURNING id;
 """
 
@@ -505,7 +526,7 @@ async def backfill():
     
     headers = {"Authorization": f"Bearer {API}"}
     async with aiohttp.ClientSession(headers=headers) as sess:
-        with psycopg.connect(URL) as conn:
+        with psycopg.connect(normalize_dsn(URL)) as conn:
             total = 0
             kept = 0
             with tqdm(desc="Upserting instruments + symbol_history", unit="rows") as pbar:
@@ -561,7 +582,10 @@ async def backfill():
 
                                 # 1. instruments UPSERT
                                 cur.execute(UPSERT_INSTR, row)
-                                iid, effective_is_active = cur.fetchone()
+                                result = cur.fetchone()
+                                if result is None:
+                                    continue
+                                iid, effective_is_active = result
                                 kept += 1
 
                                 if not should_update_symbol_history(

@@ -2,7 +2,7 @@ from datetime import datetime
 from uuid import UUID
 from typing import Literal
 from pydantic import Field, model_validator
-from src.research.schemas import StrictModel, WorkspaceTopicOut
+from src.research.schemas import StrictModel, WorkspaceTopicOut, CreationOrigin
 from src.research.project_asset_schemas import ProjectOverview
 
 
@@ -148,6 +148,7 @@ class ProjectEvidencePage(StrictModel):
 
 
 class ResearchNavigationItem(StrictModel):
+    creation_origin: CreationOrigin
     entry_id: str
     draft_id: str | None
     topic_id: str | None

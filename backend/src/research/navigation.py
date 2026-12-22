@@ -142,6 +142,7 @@ def research(db, project_id=None, q='', view='all', limit=20, offset=0, entry_id
         value = {key: row[key] for key in ('entry_id', 'draft_id', 'topic_id', 'project_id', 'current_project_id',
             'project_name', 'intake_project_id', 'archived', 'kind', 'stage', 'ai_state', 'needs_attention', 'progressing', 'last_activity_at')}
         value.update(title=title or row['fallback_title'], snippet=snippet)
+        value['creation_origin'] = summaries[row['topic_id']]['creation_origin'] if row['topic_id'] else 'platform'
         if row['topic_id']:
             guide = summaries[row['topic_id']]['guide']
             value.update(stage=guide['stage'], notice=guide['notice'])

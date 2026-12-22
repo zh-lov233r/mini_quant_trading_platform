@@ -16,6 +16,19 @@ class WorkspaceTests(TestCase):
     start = fixtures.ResearchControllerTests.start
     finish_round = fixtures.ResearchControllerTests.finish_round
 
+    def test_direct_topic_origin(self):
+        from unittest.mock import patch
+        payload = TopicCreate(project_id=self.project_id, research_kind='new_strategy', question='Direct')
+        for thread, expected in [('', 'direct'), ('example', 'codex')]:
+            with patch.dict('os.environ', CODEX_THREAD_ID=thread):
+                topic = s.create_topic(self.db, payload, expected)
+                self.assertEqual(topic['creation_context']['creation_origin'], expected)
+
+    def test_browser_topic_origin(self):
+        from src.research.api import create
+        topic = create(TopicCreate(project_id=self.project_id, research_kind='new_strategy', question='Browser'), self.db, 'browser')
+        self.assertEqual(topic['creation_context']['creation_origin'], 'platform')
+
     def test_search_pagination_source_and_constant_queries(self):
         for i in range(12):
             s.create_topic(self.db, TopicCreate(project_id=self.project_id, research_kind='new_strategy',question=f'Literal 10%_ {i}',source_type='strategy',source_id=self.strategy.id),f'create{i}')

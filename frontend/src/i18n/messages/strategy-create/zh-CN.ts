@@ -226,7 +226,7 @@ export const strategyCreateZhCN = {
     minLinePivots: { label: "最少拟合枢轴点数", hint: "默认取两个。来自不同交易日的两个已确认高点或两个已确认低点可拟合候选线。" },
     lineInlierToleranceAtr: { label: "内点容差（ATR）", hint: "确认候选区域时用于筛选成员；区域确认后不再拟合。" },
     maxAbsSlopeAtrPerSession: { label: "最大斜率", hint: "过滤每交易日变化超过指定 ATR 比例的异常直线。" },
-    zoneHalfWidthAtr: { label: "区域半宽（ATR）", hint: "控制支撑/压力区域的价格宽度。" },
+    zoneHalfWidthAtr: { label: "区域半宽（ATR）", hint: "该倍数乘以成员拐点 ATR14 的时间加权中位数得到基础半宽。实际半宽至少覆盖最大拟合残差，确认后固定。" },
     decayHalfLife: { label: "衰减半衰期", hint: "越小越强调近期 Pivot。" },
     bounceConfirmationAtr: { label: "反弹确认距离（ATR）", hint: "越高越要求价格明显离开支撑区。" },
     maxPositions: { label: "最大持仓数", hint: "限制同时持有的标的数量。" },

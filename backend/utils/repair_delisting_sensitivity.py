@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from backend.src.core.private_file import private_file
 from backend.utils.market_data_maintenance_guard import normalize_dsn
 
 METRIC = "delisting_last_close_sensitivity"
@@ -118,7 +119,7 @@ def apply_review(conn, review, backup):
     current = prepare(conn, review["experiment_id"], review["run_ids"], lock=True)
     if current != review:
         raise ValueError("Target or reviewed metrics changed; repeat dry-run and review")
-    descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    descriptor = private_file(backup)
     with os.fdopen(descriptor, "w") as output:
         output.write(canonical(review) + "\n")
         output.flush()

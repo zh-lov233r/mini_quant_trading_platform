@@ -341,7 +341,11 @@ class ResearchGuideOut(StrictModel):
     outcomes: GuideOutcomesOut
 
 
+CreationOrigin = Literal['platform', 'codex', 'direct']
+
+
 class WorkspaceSummaryOut(StrictModel):
+    creation_origin: CreationOrigin
     guide: ResearchGuideOut
     next_action: ResearchAction
     phase: Literal['planning','approval','experiment','analysis','completed','cancelled','blocked','engineering','revision']

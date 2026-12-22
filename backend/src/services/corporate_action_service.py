@@ -72,6 +72,11 @@ def symbol_history_fingerprint(intervals: list[Mapping]) -> str:
     return sha256(canonical_json(semantic).encode()).hexdigest()
 
 
+def reuse_review_fingerprint(raw: str, history: str) -> str:
+    """Append an immutable review for one source group and one primary history."""
+    return sha256(canonical_json([TICKER_REUSE_WRONG_SECURITY, raw, history]).encode()).hexdigest()
+
+
 def _positive_decimal(value, *, allow_zero=False) -> Decimal:
     try:
         result = Decimal(str(value))
@@ -249,10 +254,17 @@ def validate_resolution(resolution: Mapping, sources: list[Mapping], *, applicab
     key = group_key(sources[0])
     if (int(resolution["instrument_id"]), _day(resolution["ex_date"]), resolution["action_family"]) != key:
         raise ValueError("resolution group differs from source group")
-    if resolution.get("source_fingerprint") != source_fingerprint(sources):
+    expected = source_fingerprint(sources)
+    evidence = resolution.get("evidence")
+    if isinstance(evidence, dict) and "reassessed_source" in evidence:
+        scope = evidence.get("applicability")
+        if (evidence["reassessed_source"] != expected or not isinstance(scope, dict)
+                or scope.get("kind") != TICKER_REUSE_WRONG_SECURITY):
+            raise ValueError("Reassessment requires the original ticker reuse source group")
+        expected = reuse_review_fingerprint(expected, scope.get("symbol_history_fingerprint"))
+    if resolution.get("source_fingerprint") != expected:
         raise ValueError("source fingerprint changed; review the current complete group")
     reviewer = resolution.get("reviewed_by")
-    evidence = resolution.get("evidence")
     if not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 200:
         raise ValueError("reviewed_by must identify the reviewer")
     if (not isinstance(evidence, dict) or not isinstance(evidence.get("reason"), str)
@@ -295,6 +307,18 @@ def analyze_corporate_actions(sources: list[Mapping], resolutions: list[Mapping]
     for item in resolutions:
         key = int(item["instrument_id"]), _day(item["ex_date"]), item["action_family"]
         reviewed[key][item["source_fingerprint"]] = item
+    for key, reviews in reviewed.items():
+        context = (applicability_context or {}).get(key[0], {})
+        if key not in grouped or not context.get("primary_intervals"):
+            continue
+        raw = source_fingerprint(grouped[key])
+        original = reviews.get(raw)
+        scope = (original.get("evidence") or {}).get("applicability") if original else None
+        if isinstance(scope, dict) and scope.get("kind") == TICKER_REUSE_WRONG_SECURITY:
+            history = symbol_history_fingerprint(context["primary_intervals"])
+            revision = reviews.get(reuse_review_fingerprint(raw, history))
+            if revision is not None:
+                reviews[raw] = revision
     # Conflicting stock-dividend alternatives with cash may describe one election.
     # Bind both families, including a singleton/unequal cash observation, together.
     joint_days = {key[:2] for key, reviews in reviewed.items()

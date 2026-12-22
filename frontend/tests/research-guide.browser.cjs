@@ -12,7 +12,7 @@ const locales={
 };
 test('topic guidance keeps stages stable and exposes candidate verification directly',async()=>{
  fs.mkdirSync(output,{recursive:true});
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   for(const [locale,L] of Object.entries(locales)){
    const context=await browser.newContext({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
@@ -53,8 +53,8 @@ test('topic guidance keeps stages stable and exposes candidate verification dire
     await page.setViewportSize({width,height:1000});
     for(const [state,index] of [['planning',0],['approval',1],['engineering_draft',1],['developing',2],['paused',2],['uncertain',2],['failed',2],['revision',0],['completed',3],['pending_integration',4]]){
      mode=state;await page.goto(`${base}/research/${F.topicId}`);
-     await page.locator('strong').filter({hasText:new RegExp('^'+L.stages[index]+'$')}).waitFor();
-     if(state==='developing')await page.getByText(new RegExp(L.noAction)).waitFor();
+     await page.locator('[role=status] strong').filter({hasText:new RegExp('^'+L.stages[index]+'$')}).waitFor();
+     if(state==='developing')await page.getByRole('status').getByText(new RegExp(L.noAction)).waitFor();
      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${locale} ${width} ${state} horizontal overflow`);
     }
     mode='candidate';verification='not_verified';await page.goto(`${base}/research/${F.topicId}`);await page.getByRole('button',{name:locale==='zh-CN'?'成果':'Results',exact:true}).first().click();

@@ -9,7 +9,9 @@
 - Confirm Pivots after 3 right-hand bars (3 left-hand bars by default). Extreme ties within 0.05 candidate ATR choose the earliest bar.
 - By default, two confirmed pivots of the same kind on different sessions can form a candidate line. With two points, the slope is their price difference divided by the difference in session indices. The minimum pivot count can be raised. There is no additional spacing requirement. For example, lows on sessions 4 and 9 with four right-hand confirmation bars can form a zone at the close of session 13. The first eligible signal close is session 14. Candidates must still pass the slope, residual and zone-conflict checks. Only pivots in the current phase and the detection window (120 sessions by default) are eligible. Multi-point fits use weighted Theil–Sen.
 - Rank candidates deterministically by member count, recency weight, residual, price distance and Pivot keys. Keep up to 3 zones per source kind (configurable 1–5); existing zones consume slots and cannot be replaced.
-- Width is the larger of 0.5 current ATR and the largest member residual. After confirmation, membership, anchor, slope, width and role never change. Only projection along that slope continues. Rising prices do not turn resistance into support.
+- Each final member contributes its daily ATR14 on the pivot date. The fit weights each value by `0.5^(age_in_sessions / decay_half_life)` at confirmation, with a default half-life of 60 sessions. The weighted median supplies the same ATR scale for slope filtering and zone sizing. With two pivots, the newer one determines the median.
+- The API stores this scale in `atr_width`. The half-width is the larger of `zone_half_width_atr × atr_width` and the largest absolute member price residual. At the default multiplier of 0.5, a scale of 3.5 and a residual of 1.2 give a half-width of 1.75. A residual of 2.5 raises it to 2.5.
+- Confirmation freezes membership, anchor, slope, ATR scale, width and role. Only projection along the slope continues. Rising prices do not turn resistance into support. The regime classifier also uses the frozen scale to judge boundary direction, so regime labels and trade dates can change.
 - All zones, including opposite roles, must remain disjoint. Reject a candidate whose band touches or crosses an existing band anywhere in their shared fitting/effective history. Do not move or narrow existing zones.
 - Before each day's signal decisions, invalid geometry, projected touching/crossing, or a close strictly below support's lower edge / above resistance's upper edge ends the entire phase. Reasons are respectively `invalid_geometry`, `zone_conflict`, `close_break`.
 - Equality is not a close break. A wick crossing the boundary then closing back is a touch, not a phase break. Touch episodes increment only when a bar enters an intersecting state.
@@ -18,6 +20,8 @@
 The classifier measures boundary direction over a fixed ten-session projection. Zones formed from pivots less than ten sessions apart also participate. Phase identity is independent of the uptrend/downtrend/range/transition classifier. Missing structural evidence is transition. Classifier evidence uses only current-phase confirmed Pivots; frozen members remain available for audit after leaving the candidate lookback window.
 
 ## Signals, repeat trading and execution
+
+Bounce confirmation, proximity scoring and initial risk calculations use signal-day ATR14. The position keeps this value as `entry_atr`. For example, a signal-day ATR14 of 8 requires a default bounce of 2 above the upper edge even when the zone's ATR scale is 3.5.
 
 A zone confirmed at the T close is first eligible for a signal on T+1. Signals use forward-adjusted OHLC where available, otherwise unadjusted OHLC. Fills remain at the next valid session open; SELL-first, shared cash, costs, corporate actions and deterministic sorting are unchanged.
 
@@ -45,7 +49,7 @@ Trade-linked zones are selected by persisted entry/exit evidence; “Show all zo
 
 ## Persistence and cache
 
-Strategy revision **12**, detector revision **15**, regime revision **4**, algorithm family `pivot-slope-regime-v3`. Prior strategy versions and runs retain their original identities. To run the two-pivot rule, create a new draft from the current SR template with the desired parameters. The new configuration removes `signal.min_line_span_sessions`. New runs use the new detector cache key.
+Strategy revision **12**, detector revision **16**, regime revision **4**, algorithm family `pivot-slope-regime-v3`. Prior strategy versions and runs retain their original identities. To run the two-pivot rule, create a new draft from the current SR template with the desired parameters. The new configuration removes `signal.min_line_span_sessions`. New runs use the new detector cache key.
 
 Audit schema v2 adds `support_resistance_materialization_events`. Immutable lifecycle events (`touch`, `invalidation`, `phase_ended`, `regime_transition`, `entry_channel_started`, and `entry_channel_ended`) are stored once with zone/regime rows; candidates, selections, rejections, execution decisions, and score outcomes remain run-scoped. Zone keys include phase identity. Store one active geometry and a terminal record; never rewrite fitting evidence. Old materializations remain linked to historical runs but are excluded from v2 cache lookup. Cache replay must merge shared and run events into the same stable API ordering as a cold calculation.
 

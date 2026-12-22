@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 import json
+import os
 import tempfile
 import multiprocessing
 import unittest
@@ -192,8 +193,7 @@ class FrozenSRGeometryTests(unittest.TestCase):
                 self.assertNotEqual(key, geometry_key(pipeline, runtime, 12))
             pipeline.start -= timedelta(days=1)
             self.assertNotEqual(key, geometry_key(pipeline, runtime, 12))
-            reader.close()
-            # Reader pins survive across processes and are released by the OS on interruption.
+            # Readers in different processes can share a pin. An interrupted reader releases it.
             ctx = multiprocessing.get_context("spawn")
             signal, child = ctx.Pipe()
             process = ctx.Process(target=hold_published_geometry, args=(root, child))
@@ -201,6 +201,7 @@ class FrozenSRGeometryTests(unittest.TestCase):
             try:
                 self.assertTrue(signal.poll(20))
                 self.assertEqual(signal.recv(), "hit")
+                reader.close()
                 self.assertEqual(cleanup_frozen_geometry(root, max_bytes=0, apply=True)["pinned_bytes"], reader.metrics["bytes"])
             finally:
                 process.terminate()
@@ -298,6 +299,23 @@ class FrozenSRGeometryTests(unittest.TestCase):
             self.assertFalse(published.exists())
             geometry.close()
 
+    def test_linked_lock_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = "0" * 64
+            other = root / "other"
+            other.write_bytes(b"untouched")
+            lock = root / (key + ".lock")
+            if os.name == "nt":
+                # Creating a hard link needs no developer-mode symlink privilege.
+                lock.hardlink_to(other)
+            else:
+                lock.symlink_to(other)
+            with closing(FrozenGeometry(root, key, cache_metrics())) as geometry:
+                with self.assertRaises(OSError):
+                    geometry.acquire(lambda: None)
+            self.assertEqual(other.read_bytes(), b"untouched")
+
     def test_single_builder_wait_cancel_and_failed_stage(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -308,6 +326,9 @@ class FrozenSRGeometryTests(unittest.TestCase):
             try:
                 self.assertTrue(signal.poll(20))
                 self.assertEqual(signal.recv(), "building")
+                cleanup = cleanup_frozen_geometry(root, max_bytes=0, apply=True)
+                self.assertEqual(cleanup["pinned_bytes"], len(b"incomplete"))
+                self.assertEqual(cleanup["removed_bytes"], 0)
                 waiter = FrozenGeometry(root, "0" * 64, cache_metrics())
                 checks = 0
                 def cancel():

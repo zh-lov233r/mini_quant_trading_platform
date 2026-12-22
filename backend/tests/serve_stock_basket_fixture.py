@@ -4,7 +4,6 @@ PYTHONPATH=backend .venv/bin/python backend/tests/serve_stock_basket_fixture.py
 Build the frontend with NEXT_PUBLIC_API_BASE_URL=http://localhost:18080, serve on 3103.
 """
 from datetime import date, datetime, timezone
-from unittest.mock import patch
 
 import uvicorn
 from fastapi import FastAPI
@@ -16,12 +15,12 @@ from sqlalchemy.pool import StaticPool
 from src.api.stock_baskets import router as baskets
 from src.api.stock_screening import router as screening
 from src.core.db import get_db
-from src.models.tables import Instrument, InstrumentMarketCap, StockBasket
+from src.models.tables import Instrument, InstrumentMarketCap, StockBasket, StockBasketChange
 
 
 def create_fixture_app():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    for model in (Instrument, InstrumentMarketCap, StockBasket):
+    for model in (Instrument, InstrumentMarketCap, StockBasket, StockBasketChange):
         model.__table__.create(engine)
     symbols = [f"{index:06}.SZ" for index in range(1, 5556)]
     with Session(engine) as db:
@@ -49,5 +48,4 @@ def create_fixture_app():
 
 
 if __name__ == "__main__":
-    with patch("src.api.stock_baskets.ensure_default_common_stock_basket"):
-        uvicorn.run(create_fixture_app(), host="127.0.0.1", port=18080, log_level="warning")
+    uvicorn.run(create_fixture_app(), host="127.0.0.1", port=18080, log_level="warning")

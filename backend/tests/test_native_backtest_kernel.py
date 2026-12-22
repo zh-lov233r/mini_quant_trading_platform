@@ -807,6 +807,84 @@ class NativeBacktestKernelTests(unittest.TestCase):
         self.assertAlmostEqual(result.summary["delisting_zero_write_off"], 450.0, delta=1e-10)
         self.assertAlmostEqual(result.summary["final_equity"], 500.0, delta=1e-10)
 
+    def _merger_market(self):
+        days = self._market_days()
+        for _, snapshots in days[:2]:
+            snapshots["AAA"]["delisted_at"] = date(2025, 1, 2)
+        del days[2][1]["AAA"]
+        terms = {"date": "2025-01-03", "instrument_id": 1, "symbol": "AAA", "kind": "cash", "price": 12.0}
+        options = {"initial_cash": 1_012.0, "commission_bps": 0.0, "commission_min": 1.0, "slippage_bps": 100.0}
+        return days, terms, options
+
+    def test_merger_retires_position_once_across_chunks_and_respects_cash_timing(self) -> None:
+        # Buy 50 AAA at 10.10 plus $1, leaving $506. Cash consideration arrives
+        # after BBB's open; liquidation of the stock consideration funds that open.
+        days, terms, options = self._merger_market()
+        for kind, reason, exit_price, fee, slip, bbb_qty, cash in (
+            ("cash", "merger_cash_settlement", 12.0, 0.0, 0.0, 25.0, 600.0),
+            ("stock", "merger_stock_liquidation", 11.88, 1.0, 6.0, 548.5 / 20.2, 549.5),
+        ):
+            with self.subTest(kind=kind):
+                dataset = self._dataset(days)
+                dataset.sidecar["merger_settlements"] = [{**terms, "kind": kind}]
+                runtime = self._runtime()
+                result = quant_kernel.run_backtest(dataset, runtime, options)
+                self._assert_results_equal(result, self._chunked_result(
+                    dataset, runtime, split_after=date(2025, 1, 2), options=options,
+                ))
+                trades = result.trades
+                self.assertEqual(trades["instrument_id"].tolist(), [1, 1, 2])
+                self.assertEqual(trades["side"].tolist(), [1, -1, 1])
+                self.assertEqual(trades["signal_session_index"].tolist(), [0, -1, 1])
+                self.assertEqual(trades["reason"][1], reason)
+                self.assertNotIn(reason, result.signals["reason"])
+                self.assertEqual(trades["execution_timestamp_us"][1], result.equity["timestamp_us"][-1])
+                self.assertEqual(trades["signal_timestamp_us"][1], trades["execution_timestamp_us"][1])
+                self.assertAlmostEqual(trades["position_quantity_after"][1], 0.0)
+                np.testing.assert_allclose(trades["quantity"], [50.0, 50.0, bbb_qty])
+                self.assertAlmostEqual(trades["reference_price"][1], 12.0)
+                self.assertAlmostEqual(trades["price"][1], exit_price)
+                self.assertAlmostEqual(trades["gross_notional"][1], 50 * exit_price)
+                self.assertAlmostEqual(trades["net_cash_flow"][1], 50 * exit_price - fee)
+                self.assertAlmostEqual(result.summary["total_fees"], 2.0 + fee)
+                self.assertAlmostEqual(result.summary["total_slippage"], 5.0 + slip + bbb_qty * 0.2)
+                self.assertEqual(result.summary["delisting_zero_write_off"], 0.0)
+                self.assertAlmostEqual(result.equity["cash"][-1], cash)
+                self.assertAlmostEqual(result.summary["final_equity"], cash + bbb_qty * 20.0)
+
+    def test_merger_missing_session_fails_only_for_a_held_position(self) -> None:
+        days, terms, options = self._merger_market()
+        options["end_date"] = date(2025, 1, 3)
+        truncated = self._dataset(days[:2])
+        truncated.sidecar["merger_settlements"] = [terms]
+        with self.assertRaisesRegex(ValueError, "missing merger settlement session for AAA"):
+            quant_kernel.run_backtest(truncated, self._runtime(), options)
+        # Removing the original buy signal leaves the same approved event but no entitlement.
+        del days[0][1]["AAA"]
+        for sample in (days[:2], days):
+            dataset = self._dataset(sample)
+            expected = quant_kernel.run_backtest(dataset, self._runtime(), options)
+            dataset.sidecar["merger_settlements"] = [terms]
+            self._assert_results_equal(expected, quant_kernel.run_backtest(dataset, self._runtime(), options))
+
+    def test_merger_rejects_invalid_terms_conflicting_bars_and_missing_interior_session(self) -> None:
+        days, terms, options = self._merger_market()
+        dataset = self._dataset(days)
+        for settlements in (
+            [terms, terms], [{**terms, "symbol": "BBB"}], [{**terms, "kind": "unknown"}],
+            [{**terms, "price": 0}], [{**terms, "price": float("nan")}],
+            [{**terms, "instrument_id": True}], [{**terms, "date": "2025-01-02"}],
+        ):
+            with self.subTest(settlements=settlements):
+                dataset.sidecar["merger_settlements"] = settlements
+                with self.assertRaisesRegex(ValueError, "merger"):
+                    quant_kernel.run_backtest(dataset, self._runtime(), options)
+        day = date(2025, 1, 6)
+        dataset = self._dataset(days[:2] + [(day, {"S03": self._momentum_snapshot(day, 3)})])
+        dataset.sidecar["merger_settlements"] = [terms]
+        with self.assertRaisesRegex(ValueError, "missing merger settlement session for AAA"):
+            quant_kernel.run_backtest(dataset, self._runtime(), options)
+
     def test_missing_next_open_drops_pending_fill(self) -> None:
         days = self._single_symbol_days("mean_reversion")
         days[1][1]["ONLY"]["open"] = None

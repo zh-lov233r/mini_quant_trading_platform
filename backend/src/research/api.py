@@ -62,7 +62,7 @@ def topics(db:Session=Depends(get_db),limit:int=Query(50,ge=1,le=200),offset:int
 
 @router.post("",response_model=TopicOut,status_code=201,dependencies=[Depends(require_browser)])
 def create(payload:TopicCreate,db:Session=Depends(get_db),idempotency_key:str=Header(...,min_length=1,max_length=128)):
-    return call(db,service.create_topic,payload,idempotency_key)
+    return call(db,service.create_topic,payload,idempotency_key,'platform')
 
 
 @router.get("/{topic_id}",response_model=WorkspaceDetailOut)

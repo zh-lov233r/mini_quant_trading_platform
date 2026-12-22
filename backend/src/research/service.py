@@ -1,6 +1,7 @@
 """Transactional research operations shared by HTTP, workers and the MCP adapter."""
 from __future__ import annotations
 
+import os
 import json
 import copy
 from datetime import UTC, date, datetime, timedelta
@@ -10,7 +11,7 @@ from uuid import UUID
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, defer
 from src.models.tables import ResearchTopic, ResearchPlan, ResearchStep, AITask, ResearchConclusion, ResearchOperation, ResearchAudit, ResearchExperiment, ExperimentCandidate, ExperimentTrial, ExperimentRound, Strategy, StrategyRun
-from src.research.schemas import TopicCreate, PlanDraft, PlanSpec, AIResult, parse_plan, plan_json_schema
+from src.research.schemas import CreationOrigin, TopicCreate, PlanDraft, PlanSpec, AIResult, parse_plan, plan_json_schema
 from src.schemas.research import ExperimentRoundSubmit
 from src.services.adaptive_research_service import _apply_scalar_overrides, _normalize_candidate, submit_experiment_round, build_adaptive_report
 from src.services.research_experiment_service import _load_universe, canonical_hash, cancel_experiment
@@ -119,11 +120,13 @@ def selected_baseline(db, baseline_id, source):
     return baseline_id, baseline
 
 
-def create_topic(db, payload: TopicCreate, key):
+def create_topic(db, payload: TopicCreate, key, origin: CreationOrigin | None = None):
     from src.research import projects
     projects.scope_lock(db)
     from src.codex.scope import actor
     identity = actor.get()
+    if origin is None:
+        origin = 'codex' if os.environ.get('CODEX_THREAD_ID') else 'direct'
     if identity and not identity.get('human'):
         raise ResearchError('tool_disabled', 'Only browser confirmation can create a research topic', 403)
     def action():
@@ -136,7 +139,7 @@ def create_topic(db, payload: TopicCreate, key):
         topic = ResearchTopic(title=payload.title or payload.question.strip()[:160],
             question=payload.question.strip(), source=source, status="waiting_ai", project_id=project.id,
             research_kind=payload.research_kind, baseline_strategy_id=baseline_id, baseline_snapshot=baseline,
-            creation_context={"project": projects.background(db, project.id), "turn_id": identity.get('turn_id') if identity else None})
+            creation_context={"creation_origin": origin, "project": projects.background(db, project.id), "turn_id": identity.get('turn_id') if identity else None})
         db.add(topic); db.flush()
         task = AITask(topic_id=topic.id, task_type='diagnose' if topic.research_kind == 'diagnosis' else 'plan',
             requested_output_schema=AIResult.model_json_schema() if topic.research_kind == 'diagnosis' else plan_json_schema())
@@ -164,7 +167,7 @@ def create_topic_from_intake(db, *, project_id, proposal, subjects, creation_con
     topic = ResearchTopic(project_id=project.id, title=proposal['title'], question=proposal['question'],
         hypothesis=proposal.get('objective'), research_kind=kind, source=source, status='waiting_ai',
         baseline_strategy_id=UUID(baseline['id']) if baseline else None, baseline_snapshot=baseline,
-        creation_context={**copy.deepcopy(creation_context), 'subjects': copy.deepcopy(subjects),
+        creation_context={**copy.deepcopy(creation_context), 'creation_origin': 'platform', 'subjects': copy.deepcopy(subjects),
             'objective': proposal.get('objective'), 'project': projects.background(db, project.id)})
     db.add(topic); db.flush()
     db.add(AITask(topic_id=topic.id, task_type='diagnose' if kind == 'diagnosis' else 'plan',

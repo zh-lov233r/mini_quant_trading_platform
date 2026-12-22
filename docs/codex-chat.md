@@ -4,7 +4,7 @@
 
 Quant's Topic page supports local Codex conversations, model/effort selection, approval and automatic round analysis. Quant owns plans, frozen scope, deterministic calculations and evidence. The independent Signal Center and broker are outside this integration. AgentOps is retired.
 
-The discussion heading always shows the current conversation state: ready to chat, waiting, connecting, replying, completed, stopped, reply failed, cancelled or execution needing reconciliation. It stays current while older messages are displayed; the workspace AI state is available with a collapsed sidebar or closed drawer. Read failures show status unavailable rather than presenting an old completed state as current progress. `GET /api/research/topics/{topic_id}/chat` adds nullable `current_turn` (`id`, `status`, `error_code`, UTC `created_at`), prioritizing executing or uncertain turns, then queued turns, then the latest finished turn. This projection only reads persisted state; it never starts work or changes execution behavior.
+The discussion heading always shows the current conversation state: ready to chat, waiting, connecting, replying, completed, stopped, reply failed, cancelled or execution needing reconciliation. It stays current while older messages are displayed; the workspace AI state remains available when another research tab is selected. Read failures show status unavailable rather than presenting an old completed state as current progress. `GET /api/research/topics/{topic_id}/chat` adds nullable `current_turn` (`id`, `status`, `error_code`, UTC `created_at`), prioritizing executing or uncertain turns, then queued turns, then the latest finished turn. This projection only reads persisted state; it never starts work or changes execution behavior.
 
 ## Setup and sign-in
 
@@ -55,7 +55,13 @@ The local `hzy/public` rollout on PostgreSQL port 5432 stores its pre-change sch
 
 ## Research page layout
 
-The conversation stays in the center. The left sidebar shows independently expandable projects and recent conversations in this browser’s opening order. **All conversations** searches visible messages and hides archived conversations by default. Details show rules, plans, experiments, code and outcomes on demand. The 1440px layout supports three columns, 1024px uses a detail drawer, and 390px opens navigation and details separately over one conversation column. Drawers trap focus, support Escape and restore trigger focus. Strategy colors accompany text labels and long configuration names wrap.
+Expand projects independently and page through them without changing the open conversation. Recent conversations follows the order in which you opened them in this browser. In All conversations, filter by project or independent conversations and search visible message text. Archived entries are hidden by default. Use Locate current to find the open entry.
+
+Model settings start collapsed and expand below the model controls in new research, topic conversations and experiment discussions. Research actions expand above the conversation. Both panels scroll internally when space is limited, keeping the message field and Send button unobstructed.
+
+Completed and cancelled topics and archived projects retain their message history and artifacts. When no reply is in progress, the chat hides the composer and configuration prompts. Use **Continue research** on a closed topic to start a linked study.
+
+Research chat shares the main area with Purpose and objects, Plan, Experiments, Results and Activity. Returning to chat preserves the draft and reading position. Use the left navigation for projects and topics, or open the navigation menu on mobile. The material picker remains separate and supports Escape and focus restoration. Strategy type colors accompany text labels; long configuration names wrap.
 
 One stable draft-based chat controller owns projected history, sending and SSE before and after automatic topic creation. The server supplies the effective conversation, state and stop/retry scope. Source project messages are neither copied nor mixed with another draft. Input and scroll position survive handoff; opening a panel never sends a message. Account, model, reasoning and timeout remain visible and editable; unavailable selections are not silently replaced and blank timeout means unlimited.
 

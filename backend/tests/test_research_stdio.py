@@ -1,5 +1,7 @@
 """Opt-in real STDIO -> approved trial -> native computation -> cited conclusion."""
 import asyncio
+import sys
+import tempfile
 import os
 from pathlib import Path
 from uuid import uuid4, UUID
@@ -48,8 +50,8 @@ class ResearchStdioTests(IsolatedAsyncioTestCase):
             strategy=Strategy(strategy_key=suffix,name='STDIO native acceptance',strategy_type='mean_reversion',params=next(x['defaults'] for x in build_strategy_catalog() if x['strategy_type']=='mean_reversion'),version=1,status='draft')
             strategy.algorithm_revision=next(x['algorithm_revision'] for x in build_strategy_catalog() if x['strategy_type']=='mean_reversion')
             db.add_all([basket,strategy]);db.commit();basket_id=basket.id;strategy_id=strategy.id
-        env={**os.environ,'PYTHONPATH':str(Path(__file__).resolve().parents[1]),'PAPER_TRADING_SCHEDULER_ENABLED':'false','PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS':'false'}
-        params=StdioServerParameters(command=str(Path('.venv/bin/python').absolute()),args=['-m','src.mcp.server'],env=env)
+        env={**os.environ,'PYTHONPATH':os.pathsep.join([str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[2]), os.environ.get('PYTHONPATH', '')]),'PAPER_TRADING_SCHEDULER_ENABLED':'false','PAPER_TRADING_SCHEDULER_SUBMIT_ORDERS':'false'}
+        params=StdioServerParameters(command=sys.executable,args=['-m','src.mcp.server'],env=env)
         async with stdio_client(params) as (read,write):
             async with ClientSession(read,write) as client:
                 await client.initialize()
@@ -90,4 +92,4 @@ class ResearchStdioTests(IsolatedAsyncioTestCase):
                 resource=await client.read_resource(ref);self.assertTrue(resource.contents)
                 result=await call('submit_ai_task_result',{'task_id':context['task']['id'],'result':{'version':context['task']['version'],'outcome':'conclude','analysis':'Synthetic native acceptance completed; no profitability inference.','evidence_refs':[ref]},'idempotency_key':suffix})
                 self.assertEqual(result['topic_status'],'completed')
-                Path('/tmp/quant-ai-stdio-evidence.json').write_text(__import__('json').dumps({'topic_id':topic['id'],'experiment_id':str(experiment_id),'run_ids':run_ids,'comparison':compared},indent=2))
+                (Path(tempfile.gettempdir()) / 'quant-ai-stdio-evidence.json').write_text(__import__('json').dumps({'topic_id':topic['id'],'experiment_id':str(experiment_id),'run_ids':run_ids,'comparison':compared},indent=2))

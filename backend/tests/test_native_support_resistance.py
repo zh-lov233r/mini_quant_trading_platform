@@ -272,13 +272,13 @@ class NativeSupportResistanceParityTests(unittest.TestCase):
             "decay_half_life",
         )
         expected = {
-            "implementation_revision": 15,
+            "implementation_revision": 16,
             "regime_logic_revision": 4,
             **{key: self.signal[key] for key in keys},
         }
         actual = self.native.normalized_detector_params({"signal": self.signal})
 
-        self.assertEqual(self.native.DETECTOR_IMPLEMENTATION_REVISION, 15)
+        self.assertEqual(self.native.DETECTOR_IMPLEMENTATION_REVISION, 16)
         self.assertEqual(self.native.REGIME_LOGIC_REVISION, 4)
         self.assertEqual(
             self.native.ENTRY_CHANNEL_SEMANTICS,

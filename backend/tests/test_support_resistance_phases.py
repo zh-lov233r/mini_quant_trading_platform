@@ -44,6 +44,47 @@ class FrozenPhaseTests(unittest.TestCase):
     def advance(self, state, value):
         return advance_symbol(state, value, self.signal, self.risk)
 
+    def test_zone_width_uses_only_weighted_inlier_atrs_and_covers_residuals(self):
+        for residual, half_width in ((1.2, 1.75), (2.5, 2.5)):
+            with self.subTest(residual=residual):
+                state = SupportResistanceSymbolState(history=[bar(i, close=105) for i in range(101)])
+                state.history[-1]["atr_14"] = 8
+                for index, price, atr in (
+                    (0, 100, 2), (25, 100, 2.5), (50, 100, 3), (75, 100, 3.5),
+                    (85, 160, 0.5),  # Including this outlier would lower the median to 3.
+                    (95, 100 + residual, 8),
+                ):
+                    state.pivots.append(Pivot(
+                        f"low:{index}", "low", index, START + timedelta(days=index),
+                        START + timedelta(days=index + 3), price, atr,
+                    ))
+                _rebuild_zones(state, state.history[-1], self.signal)
+                zone = next(z for z in state.zones.values() if z.pivot_count == 5)
+                self.assertEqual(zone.atr, 3.5)
+                self.assertEqual((zone.lower, zone.upper), (100 - half_width, 100 + half_width))
+
+    def test_two_pivots_use_newer_atr_regardless_of_confirmation_bar(self):
+        for current_atr in (1, 8):
+            state = SupportResistanceSymbolState(history=[bar(i) for i in range(14)])
+            state.history[-1]["atr_14"] = current_atr
+            state.pivots = [
+                Pivot(f"low:{i}", "low", i, START + timedelta(days=i),
+                      START + timedelta(days=i + 3), 100, atr)
+                for i, atr in ((0, 6), (10, 3))
+            ]
+            _rebuild_zones(state, state.history[-1], self.signal)
+            self.assertEqual(next(iter(state.zones.values())).atr, 3)
+
+    def test_bounce_and_entry_atr_use_signal_bar_volatility(self):
+        for close in (102.99, 103):
+            state = state_with_zones()
+            state.zones["support"].atr = 3.5
+            signal = self.advance(state, {**bar(25, close=close, low=100), "atr_14": 8})
+            if close < 103:  # Upper edge 101 plus 0.25 times the signal ATR.
+                self.assertIsNone(signal)
+            else:
+                self.assertEqual(signal["support_resistance"]["entry_atr"], 8)
+
     def test_repeated_trades_in_same_frozen_region(self):
         state = state_with_zones()
         first = self.advance(state, bar(25, low=100))

@@ -1,3 +1,4 @@
+import TopicOrigin from './TopicOrigin';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {Button,buttonClassName} from '@/components/workspace/Button';
 import {WorkspaceDialog} from '@/components/workspace/WorkspaceDialog';
@@ -18,7 +19,7 @@ import ProjectForm from './ProjectForm';
 import ResearchStatusDot from './ResearchStatusDot';
 import styles from './ResearchNavigation.module.css';
 
-type Entry=MembershipTarget & {entry_id:string;notice?:ResearchNotice};
+type Entry=MembershipTarget & {creation_origin?:ResearchNavigationItem["creation_origin"];entry_id:string;notice?:ResearchNotice};
 type Navigation={
   selected?:ResearchProject;current?:Entry;revision:number;
   recent:{ids:string[];storageError:boolean};onMove:(target:MembershipTarget)=>void;
@@ -32,6 +33,7 @@ function ConversationRow({item,active,onMove,projectName}:{item:Entry;active:boo
     <Link data-research-entry={item.entry_id} aria-label={label} title={label} aria-current={active?'page':undefined}
       className={styles.item} href={conversationHref(item)}>
       <strong>{item.title}</strong>
+      {item.topic_id&&item.creation_origin&&<TopicOrigin id={item.topic_id} origin={item.creation_origin}/>}
       <ResearchStatusDot notice={item.notice}/>
       {status&&<small aria-hidden="true">{status}</small>}
     </Link>

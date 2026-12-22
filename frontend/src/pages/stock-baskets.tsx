@@ -4,7 +4,7 @@ import { Button } from "@/components/workspace/Button";
 import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
 
-import { createStockBasket, listStockBaskets, updateStockBasket } from "@/api/stock-baskets";
+import { getBasketHistory, createStockBasket, listStockBaskets, updateStockBasket } from "@/api/stock-baskets";
 import AppShell, { PageActionLink } from "@/components/AppShell";
 import Badge from "@/components/Badge";
 import MetricCard from "@/components/MetricCard";
@@ -12,7 +12,7 @@ import { StockBasketSelector } from "@/components/StockBasketSelector";
 import { SelectControl } from "@/components/workspace/SelectControl";
 import { WorkspaceDialog } from "@/components/workspace/WorkspaceDialog";
 import { useI18n } from "@/i18n/provider";
-import type { StockBasketCreate, StockBasketOut } from "@/types/stock-basket";
+import type { BasketHistory, StockBasketCreate, StockBasketOut } from "@/types/stock-basket";
 import { formatDateTime } from "@/utils/strategy";
 
 function formatSymbolPreview(symbols: string[], limit = 20): string {
@@ -20,6 +20,50 @@ function formatSymbolPreview(symbols: string[], limit = 20): string {
     return symbols.join(", ");
   }
   return `${symbols.slice(0, limit).join(", ")} ... +${symbols.length - limit}`;
+}
+
+function BasketHistoryPanel({ id }: { id: string }) {
+  const { locale } = useI18n();
+  const zh = locale === "zh-CN";
+  const [history, setHistory] = useState<BasketHistory | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const load = async () => {
+    if (loading) return;
+    setFailed(false);
+    setLoading(true);
+    try {
+      setHistory(await getBasketHistory(id));
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <details onToggle={(event) => { if (event.currentTarget.open) void load(); }}>
+      <summary style={{ cursor: "pointer" }}>{zh ? "自动变更记录与待核查代码" : "Automatic changes and symbols to review"}</summary>
+      {loading ? <p role="status">{zh ? "正在读取…" : "Loading…"}</p> : failed ? (
+        <p role="alert">{zh ? "读取失败。" : "Could not load history. "}
+          <button type="button" onClick={load}>{zh ? "重试" : "Retry"}</button>
+        </p>
+      ) : history ? (
+        <>
+          {history.halted.length > 0 && <p>{zh ? "已核实停牌 " : "Confirmed trading halts "}{history.halted.join(", ")}</p>}
+          {history.unresolved.length > 0 && <p>{zh ? "身份不明、已停用或代码复用，需核查 " : "Unresolved, inactive or reused symbols to review "}{history.unresolved.join(", ")}</p>}
+          {history.changes.length === 0 && <p>{zh ? "暂无自动变更记录" : "No automatic changes yet"}</p>}
+          {history.changes.map((entry) => (
+            <div key={entry.id} style={{ marginBlock: 10, overflowWrap: "anywhere" }}>
+              <strong>{formatDateTime(entry.changed_at, locale)} · {entry.market} · {entry.trigger_source}</strong>
+              {entry.renames.map((r) => <p key={r.instrument_id + r.symbol + r.effective}>{r.symbol} → {r.successor} · ID {r.instrument_id} · {r.effective} · {r.evidence}</p>)}
+              {entry.added.length > 0 && <p>{zh ? "新增 " : "Added "}{entry.added.join(", ")}</p>}
+              {entry.removed.length > 0 && <p>{zh ? "移出 " : "Removed "}{entry.removed.join(", ")}</p>}
+            </div>
+          ))}
+        </>
+      ) : null}
+    </details>
+  );
 }
 
 export function StockBasketForm({ basket, onSaved }: { basket: StockBasketOut | null; onSaved: (basket: StockBasketOut) => void }) {
@@ -54,10 +98,17 @@ export function StockBasketForm({ basket, onSaved }: { basket: StockBasketOut | 
 
     try {
       setSubmitting(true);
-      const created = basket ? await updateStockBasket(basket.id, payload) : await createStockBasket(payload);
+      if (basket && !basket.updated_at) throw new Error("basket_changed_refresh_required");
+      const created = basket?.updated_at
+        ? await updateStockBasket(basket.id, { ...payload, expected_updated_at: basket.updated_at })
+        : await createStockBasket(payload);
       workspaceTab?.dirty("form", false);
       onSaved(created);
     } catch (err) {
+      if (err instanceof Error && err.message.includes("basket_changed_refresh_required")) {
+        setSubmitError(isZh ? "股票组合已更新，请刷新后重新编辑。" : "This basket changed. Refresh before editing again.");
+        return;
+      }
       setSubmitError(err instanceof Error ? err.message : (isZh ? "保存股票组合失败" : "Failed to save the stock basket"));
     } finally {
       setSubmitting(false);
@@ -284,13 +335,14 @@ export default function StockBasketsPage() {
                       </div>
                       <div className={surface.static4}>
                         {formatSymbolPreview(item.symbols, 20)}
+                        <BasketHistoryPanel key={item.updated_at} id={item.id} />
                       </div>
                       <div className={surface.surface12}>
                         <Button variant="secondary"
                           type="button"
-                          disabled={item.name === "All Common Stock"}
-                          title={item.name === "All Common Stock" ? (isZh ? "系统维护组合；请新建独立组合" : "System-managed basket; create a separate basket") : undefined}
-                          className={surface.inline1} style={{ opacity: item.name === "All Common Stock" ? 0.5 : 1 }}
+                          disabled={["All Common Stock", "All A Shares (Tushare)"].includes(item.name)}
+                          title={["All Common Stock", "All A Shares (Tushare)"].includes(item.name) ? (isZh ? "系统维护组合；请新建独立组合" : "System-managed basket; create a separate basket") : undefined}
+                          className={surface.inline1} style={{ opacity: ["All Common Stock", "All A Shares (Tushare)"].includes(item.name) ? 0.5 : 1 }}
                           onClick={() => {
                             setEditingBasket(item);
                             setEditorOpen(true);

@@ -2,7 +2,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),fs=requir
 const {chromium}=require('playwright'),F=require('./fixtures/terminal.cjs');
 const base=process.env.QUANT_UI_TEST_URL||'http://localhost:3000',out=process.env.QUANT_UI_TEST_OUTPUT||'/tmp/research-organization-qa';
 for(const locale of ['zh-CN','en-US'])test(`research organization and lazy panels: ${locale}`,async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const zh=locale==='zh-CN',context=await browser.newContext({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
   await context.addInitScript(value=>localStorage.setItem('quant-trading-system.locale',value),locale);
@@ -32,7 +32,7 @@ for(const locale of ['zh-CN','en-US'])test(`research organization and lazy panel
    return route.fulfill({headers,body:JSON.stringify(body)});
   });
   const page=await context.newPage();page.setDefaultTimeout(12000);page.on('pageerror',error=>errors.push(error.message));
-  await page.goto(`${base}/research/${F.topic.id}`);
+  await page.goto(`${base}/research/${F.topic.id}?tab=discussion`);
   const active=()=>page.locator('[data-workspace-tab]:not([hidden])');
   const nav=()=>active().getByRole('navigation',{name:zh?'项目与研究':'Projects and research',exact:true});
   await active().locator('textarea').first().fill('Keep main input');
@@ -74,31 +74,30 @@ for(const locale of ['zh-CN','en-US'])test(`research organization and lazy panel
   await dialog.locator('[data-research-entry]').filter({hasText:'Archived research'}).waitFor();
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
   assert.equal(page.url(),before);
-  await page.getByRole('button',{name:zh?'显示详情':'Show details',exact:true}).click();
   await active().getByRole('button',{name:zh?'方案':'Plan',exact:true}).first().click();
-  const feedback=active().locator('aside textarea');await feedback.fill('Keep revision feedback');
-  await page.getByRole('button',{name:zh?'隐藏详情':'Hide details',exact:true}).click();
-  await page.getByRole('button',{name:zh?'显示详情':'Show details',exact:true}).click();assert.equal(await feedback.inputValue(),'Keep revision feedback');
+  const feedback=active().locator('[role=region] textarea');await feedback.fill('Keep revision feedback');
+  await page.getByRole('button',{name:zh?'研究对话':'Research chat',exact:true}).click();
+  await page.getByRole('button',{name:zh?'方案':'Plan',exact:true}).click();assert.equal(await feedback.inputValue(),'Keep revision feedback');
   for(const width of [1024,390,1920,2560,1440]){
    await page.setViewportSize({width,height:width===1920?650:1000});
    await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth+1);
    await page.screenshot({path:`${out}/after-detail-${locale}-${width}.png`});
   }
   assert.equal(await feedback.inputValue(),'Keep revision feedback');
-  await page.getByRole('button',{name:zh?'隐藏详情':'Hide details',exact:true}).click();
+  await page.getByRole('button',{name:zh?'研究对话':'Research chat',exact:true}).click();
   await page.getByRole('button',{name:zh?'已打开页面（1）':'Open pages (1)',exact:true}).click();
   await page.getByRole('textbox',{name:zh?'搜索已打开页面':'Search open pages'}).fill(F.topic.title.slice(0,4));
   await page.getByRole('button',{name:new RegExp('✓ '+F.topic.title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'))}).click();
   assert.equal(await active().locator('textarea').first().inputValue(),'Keep main input');
   assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
-  fail=true;await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));await active().locator('main').getByRole('alert').first().waitFor();assert.equal(await page.getByRole('tablist',{name:zh?'工作台标签':'Workspace tabs'}).locator('[data-research-status]').count(),1,'failed refresh retains status');const errorPage=await context.newPage();await errorPage.goto(`${base}/research/${F.topic.id}`);
+  fail=true;await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));await active().locator('main').getByRole('alert').first().waitFor();assert.equal(await page.getByRole('tablist',{name:zh?'工作台标签':'Workspace tabs'}).locator('[data-research-status]').count(),1,'failed refresh retains status');const errorPage=await context.newPage();await errorPage.goto(`${base}/research/${F.topic.id}?tab=discussion`);
   await errorPage.locator('main').getByRole('alert').waitFor();assert.equal(await errorPage.getByRole('tablist',{name:zh?'工作台标签':'Workspace tabs'}).locator('[data-research-status]').count(),0,'unknown state has no dot');assert.equal(await errorPage.locator('main').getByText(zh?'正在加载研究…':'Loading research…',{exact:true}).count(),0);
   fail=false;await errorPage.getByRole('button',{name:zh?'重新加载':'Reload',exact:true}).click();await errorPage.getByRole('button',{name:zh?'＋ 添加上下文':'＋ Add context',exact:true}).waitFor();
  }finally{await browser.close();}
 });
 
 test('many restored tabs remain searchable and lazy in a short mobile window',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});try{
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});try{
   const context=await browser.newContext({viewport:{width:390,height:600},reducedMotion:'reduce'}),reads=[],errors=[];
   const tabs=Array.from({length:36},(_,i)=>({id:`saved-${i}`,href:`/research/${i?F.id(3100+i):F.topic.id}`,title:`Long research ${i} — a stable project identity and a meaningful research summary`}));
   await context.addInitScript(tabs=>{localStorage.setItem('quant-trading-system.locale','en-US');sessionStorage.setItem('quant.workspace.tabs.v1',JSON.stringify({tabs,activeId:tabs[0].id}));},tabs);

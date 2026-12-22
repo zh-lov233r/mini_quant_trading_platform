@@ -302,6 +302,11 @@ def _run_paper_trading(
 
     try:
         acquire_market_data_read_lock(db)
+        from src.services.market_lifecycle_service import require_live_members
+        from src.services.stock_basket_service import SYSTEM_BASKET_NAMES
+        system_pool = ((universe_metadata or {}).get("name") in SYSTEM_BASKET_NAMES or
+                       runtime["params"]["universe"].get("selection_mode") == "all_common_stock")
+        require_live_members(db, symbols, trade_date, system_pool=system_pool)
         client = alpaca_client or build_alpaca_client_for_portfolio(db, normalized_portfolio)
         account_before = client.get_account()
         allocation_cfg = _resolve_virtual_subportfolio_config(

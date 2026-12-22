@@ -297,6 +297,21 @@ class NativeResultRepositoryTests(unittest.TestCase):
                 persist_level="summary",
             )
 
+    def test_cash_merger_closes_position_without_strategy_signal_or_traded_turnover(self) -> None:
+        result = _result()
+        result.trades.update(reason=["merger_cash_settlement"], side=[-1], net_cash_flow=[250.0],
+                             position_quantity_before=[10.0], position_quantity_after=[0.0],
+                             fee=[0.0], slippage_cost=[0.0], slippage_bps=[0.0])
+        result.equity["positions_json"][-1] = "{}"
+        persist_native_result(self.db, run_id=self.run.id, strategy_id=self.strategy.id,
+                              result=result, persist_level="trades")
+        txn = self.db.scalars(select(Transaction)).one()
+        self.assertEqual(txn.meta["source"], "corporate_action")
+        self.assertIsNone(txn.meta["signal_ts"])
+        metrics = _native_research_metrics(result, 1_000.0)
+        self.assertEqual(metrics["turnover"], 0.0)
+        self.assertEqual(metrics["symbol_return_contribution"], {"AAA": 0.25})
+
     def test_typed_result_produces_research_and_universe_summary_metrics(self) -> None:
         result = _result()
         research = _native_research_metrics(result, 1_000.0)

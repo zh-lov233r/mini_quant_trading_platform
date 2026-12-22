@@ -1,4 +1,4 @@
-from uuid import uuid4
+from uuid import UUID, uuid4
 import unittest
 from unittest.mock import patch
 from fastapi import FastAPI, HTTPException, Request, Response, Depends
@@ -192,7 +192,9 @@ class ProjectAssetTests(unittest.TestCase):
         strategy = self.strategy()
         topic, _, experiment = self.plan(strategy, baseline=True)
         for index in range(105):
-            self.db.add(ExperimentTrial(experiment_id=experiment.id, trial_key=str(index), ordinal=index,
+            # SQLite can interpret an all-digit UUID or one containing an exponent as numeric.
+            trial_id = UUID(f"feed0000-0000-4000-8000-{index:012x}")
+            self.db.add(ExperimentTrial(id=trial_id, experiment_id=experiment.id, trial_key=str(index), ordinal=index,
                 sample_kind='out_of_sample', cost_scenario='base', params_hash=str(index),
                 window_start=date(2025,1,1), window_end=date(2025,2,1), status='completed', attempt=2))
         conversation = CodexConversation(id=topic.id, topic_id=topic.id)

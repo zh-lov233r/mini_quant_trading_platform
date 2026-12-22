@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
+from backend.tests.link_fixture import link_fixture
 from unittest import TestCase
 from unittest.mock import patch
 from sqlalchemy import create_engine
@@ -175,7 +176,7 @@ class SignalJobTests(TestCase):
         with self.assertRaisesRegex(ResearchError, 'checksum'):
             read_evidence(self.db, self.topic.id, self.step.id)
         path.unlink(); outside = Path(self.temporary.name, 'outside.json'); outside.write_text(json.dumps(report))
-        path.symlink_to(outside)
+        link_fixture(path, outside)
         with self.assertRaisesRegex(ResearchError, 'managed location'):
             read_evidence(self.db, self.topic.id, self.step.id)
 

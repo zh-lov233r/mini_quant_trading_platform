@@ -7,7 +7,7 @@ const ready={status:'ready',checked_at:F.now,checks:[{code:'scope',status:'ready
 const service={...F.codexStatus,worker_state:'online',heartbeat_at:F.now,checked_at:F.now};
 
 test('forward-only maintenance remains visibly limited with the full failure retained',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const context=await browser.newContext({viewport:{width:390,height:900}});
   const {page,requests,errors}=await install(context,{handle:({p,url})=>{
@@ -21,7 +21,7 @@ test('forward-only maintenance remains visibly limited with the full failure ret
 });
 
 test('strategy attachments show current-default parameter changes without asserting historical identity',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{for(const locale of ['zh-CN','en-US']){
   const zh=locale==='zh-CN',context=await browser.newContext({viewport:{width:390,height:900}});
   const {page,requests,errors}=await install(context,{locale,handle:({p})=>{
@@ -39,7 +39,7 @@ test('strategy attachments show current-default parameter changes without assert
 });
 
 test('initial browser-session failure clears when the state query reconnects',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const context=await browser.newContext({viewport:{width:1440,height:1000}});let online=false,attempts=0;
   const {page,requests,errors}=await install(context,{handle:({p})=>p==='/api/research/codex/status'?service:undefined});
@@ -47,7 +47,7 @@ test('initial browser-session failure clears when the state query reconnects',as
    attempts++;if(!online)return route.abort('failed');
    return route.fulfill({status:200,headers:{'access-control-allow-origin':base,'access-control-allow-credentials':'true','content-type':'application/json'},body:JSON.stringify({csrf_token:'fixture'})});
   });
-  await page.goto(`${base}/research/${F.topicId}`);
+  await page.goto(`${base}/research/${F.topicId}?tab=discussion`);
   await page.getByRole('alert').filter({hasText:'Failed to fetch'}).first().waitFor();online=true;
   await page.getByLabel('对话状态').getByText('等待对话',{exact:true}).waitFor();
   assert.equal(await page.getByRole('alert').filter({hasText:'Failed to fetch'}).count(),0);
@@ -57,7 +57,7 @@ test('initial browser-session failure clears when the state query reconnects',as
 });
 
 test('offline queue retains one request and recovers without another message',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const context=await browser.newContext({viewport:{width:1440,height:1000}});let online=false;
   const turn={id:F.id(960),status:'queued',error_code:null,created_at:F.now};
@@ -66,7 +66,7 @@ test('offline queue retains one request and recovers without another message',as
    if(p.endsWith('/chat'))return {...F.chatState,current_turn:turn,paused:true,approved_plan_id:null};
    if(p===`/api/research/topics/${F.topicId}`)return {...F.response(url),summary:{...F.summary,cumulative_budget:cumulative,ai_state:online?'queued':'worker_unavailable',guide:F.guideFor('planning',{notice:online?'ai_working':'service_offline'})}};
   }});
-  await page.goto(`${base}/research/${F.topicId}`);
+  await page.goto(`${base}/research/${F.topicId}?tab=discussion`);
   await page.getByLabel('对话状态').getByText('研究服务离线',{exact:true}).waitFor();
   await page.getByText('已排队: 63 秒',{exact:true}).waitFor();
   assert.equal(await page.getByText('后续自动分析已暂停',{exact:true}).count(),0);
@@ -78,7 +78,7 @@ test('offline queue retains one request and recovers without another message',as
 });
 
 test('approval refreshes an already opened historical page and keeps long notes folded',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const context=await browser.newContext({viewport:{width:1440,height:1000}});let approved=false,historyReads=0;
   const current=()=>({...F.plan,revision:5,approved_at:approved?F.now:null,spec:{...F.plan.spec,hypothesis:'Review fixture long notes '.repeat(160)},snapshot:{...F.plan.snapshot,initial_trial_count:12,holdout_reserved:2,verification_reserved:1,preflight:ready,execution_protocol:{candidate_selection:'pareto_rank_then_params_hash',objectives:F.plan.spec.search_policy.objectives,metric_basis:'base out-of-sample'}}});
@@ -104,7 +104,7 @@ test('approval refreshes an already opened historical page and keeps long notes 
 });
 
 test('approved maintenance failure is visible before any experiment exists at narrow width',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const context=await browser.newContext({viewport:{width:390,height:900}});
   const {page,requests,errors}=await install(context,{handle:({p,url})=>{
@@ -113,9 +113,9 @@ test('approved maintenance failure is visible before any experiment exists at na
    if(p===`/api/research/topics/${F.topicId}`)return {...F.response(url),steps:[{id:'blocked-step',status:'blocked',error_code:'market_data_maintenance',error_detail:'Fixture maintenance failed',started_at:F.now}],summary:{...F.summary,cumulative_budget:cumulative,phase:'blocked',guide:F.guideFor('blocked'),block_reason:'Fixture maintenance failed'}};
   }});
   await page.goto(`${base}/research/${F.topicId}?tab=evidence`);
-  const dialog=page.getByRole('dialog');await dialog.getByRole('alert').filter({hasText:'Fixture maintenance failed'}).waitFor();
+  const dialog=page.getByRole('region',{name:'实验',exact:true});await dialog.getByRole('alert').filter({hasText:'Fixture maintenance failed'}).waitFor();
   assert.equal(await dialog.getByText(/批准方案后将在此显示实验/).count(),0);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'研究对话',exact:true}).click();await dialog.waitFor({state:'hidden'});
   assert.equal(requests.filter(r=>r.method==='POST'&&r.p!=='/api/research/browser-session').length,0);assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });

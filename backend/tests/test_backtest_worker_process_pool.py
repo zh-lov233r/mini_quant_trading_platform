@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import unittest
 import uuid
 
-from src.workers.backtest_worker import create_backtest_executor, run_worker
+from src.workers.backtest_worker import create_backtest_executor, main, run_worker
 
 
 def _wait_for_peer_and_return_pid(barrier: object) -> int:
@@ -37,6 +37,17 @@ class _EventuallyCompletedFuture:
 
 
 class BacktestWorkerProcessPoolTests(unittest.TestCase):
+    def test_cli_concurrency_reaches_the_spawned_job_thread_budget(self) -> None:
+        from src.services.backtest_worker_config import resolve_effective_backtest_intra_run_threads
+
+        with (
+            patch.dict(os.environ, BACKTEST_WORKER_CONCURRENCY="2"),
+            patch("sys.argv", ["backtest_worker", "--concurrency", "4"]),
+            patch("src.workers.backtest_worker.run_worker"),
+        ):
+            main()
+            self.assertEqual(resolve_effective_backtest_intra_run_threads(4, available_cpus=8), 2)
+
     def test_spawn_pool_runs_two_tasks_at_the_same_time_in_distinct_processes(self) -> None:
         context = multiprocessing.get_context("spawn")
         with context.Manager() as manager:
@@ -60,6 +71,30 @@ class BacktestWorkerProcessPoolTests(unittest.TestCase):
 
         self.assertNotEqual(child_pid, os.getpid())
         self.assertNotEqual(follow_up_pid, os.getpid())
+
+    def test_memory_limit_stops_claims_until_active_job_finishes(self) -> None:
+        executor = MagicMock()
+        executor.__enter__.return_value = executor
+        future = _EventuallyCompletedFuture()
+        executor.submit.return_value = future
+        job = SimpleNamespace(id=uuid.uuid4())
+
+        def claim(*args, **kwargs):
+            if not executor.submit.called:
+                return job
+            self.assertEqual(future.result_calls, 1)
+            return None
+
+        with (
+            patch("src.workers.backtest_worker.create_backtest_executor", return_value=executor),
+            patch("src.workers.backtest_worker.SessionLocal"),
+            patch("src.workers.backtest_worker.recover_expired_jobs"),
+            patch("src.workers.backtest_worker.claim_next_backtest_job", side_effect=claim),
+            patch("src.workers.backtest_worker.worker_capacity", return_value=1),
+            patch("src.workers.backtest_worker.time.sleep"),
+        ):
+            run_worker(concurrency=4, poll_seconds=0.1, lease_seconds=60, once=True)
+        executor.submit.assert_called_once()
 
     def test_once_mode_waits_for_every_active_task_before_exit(self) -> None:
         futures = [_EventuallyCompletedFuture(), _EventuallyCompletedFuture()]

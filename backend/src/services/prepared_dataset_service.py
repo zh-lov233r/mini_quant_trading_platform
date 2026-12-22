@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 
 PREPARED_DATASET_SCHEMA_VERSION = "v5"
-PREPARED_READ_PATH_REVISION = "binary-shards-3"
+PREPARED_READ_PATH_REVISION = "binary-shards-4"
 PREPARED_INTEGER_FIELDS = (
     "session_index", "instrument_id", "ts_us", "dt_ordinal", "symbol_id",
     "asset_type_id", "exchange_id", "listed_ordinal", "delisted_ordinal",
@@ -40,7 +40,7 @@ PREPARED_DATE_SENTINEL = np.iinfo(np.int64).min
 class PreparedDataset:
     """Two Fortran-order arrays plus dictionary sidecars for the v5 dataset.
 
-    Prepared caches use read-only memmaps; Paper evaluation uses the same schema
+    Prepared caches use read-only arrays (memory-mapped outside Windows). Paper evaluation uses the same schema
     in ordinary in-memory NumPy arrays.
     """
 
@@ -72,8 +72,8 @@ class PreparedDataset:
     @classmethod
     def opened(
         cls,
-        integers: np.memmap,
-        floats: np.memmap,
+        integers: np.ndarray,
+        floats: np.ndarray,
         sidecar: dict[str, Any],
     ) -> PreparedDataset:
         symbols = [str(value) for value in sidecar.get("symbols") or []]
@@ -195,15 +195,15 @@ class PreparedDatasetCache:
 
     @contextmanager
     def _lock(self, lock_path: Path) -> Iterator[None]:
-        import fcntl
+        import portalocker
 
         self.root.mkdir(parents=True, exist_ok=True)
         with lock_path.open("a+b") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            portalocker.lock(handle, portalocker.LOCK_EX)
             try:
                 yield
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                portalocker.unlock(handle)
 
     @staticmethod
     def _remove_directory(directory: Path) -> None:
@@ -230,8 +230,10 @@ class PreparedDatasetCache:
             metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
             if metadata.get("key") != key or metadata.get("manifest") != normalized:
                 return None
-            integers = np.load(directory / "integers.npy", mmap_mode="r", allow_pickle=False)
-            floats = np.load(directory / "floats.npy", mmap_mode="r", allow_pickle=False)
+            # A mapped file cannot be replaced or invalidated on Windows.
+            mode = None if os.name == "nt" else "r"
+            integers = np.load(directory / "integers.npy", mmap_mode=mode, allow_pickle=False)
+            floats = np.load(directory / "floats.npy", mmap_mode=mode, allow_pickle=False)
             rows = int(metadata["row_count"])
             if (
                 integers.dtype != np.dtype("<i8")
@@ -284,14 +286,16 @@ class PreparedDatasetCache:
                 if row_count is None or row_count < 0 or writer is None:
                     raise ValueError("prepared build requires a row count and complete writer")
                 write_started = perf_counter()
-                integers = np.lib.format.open_memmap(
-                    temporary / "integers.npy", mode="w+", dtype="<i8",
-                    shape=(row_count, len(PREPARED_INTEGER_FIELDS)), fortran_order=True,
-                )
-                floats = np.lib.format.open_memmap(
-                    temporary / "floats.npy", mode="w+", dtype="<f8",
-                    shape=(row_count, len(PREPARED_FLOAT_FIELDS)), fortran_order=True,
-                )
+                def allocate(name, dtype, fields):
+                    shape = (row_count, len(fields))
+                    if os.name == "nt":
+                        return np.zeros(shape, dtype=dtype, order="F")
+                    return np.lib.format.open_memmap(
+                        temporary / name, mode="w+", dtype=dtype, shape=shape, fortran_order=True,
+                    )
+
+                integers = allocate("integers.npy", "<i8", PREPARED_INTEGER_FIELDS)
+                floats = allocate("floats.npy", "<f8", PREPARED_FLOAT_FIELDS)
                 if performance is not None:
                     performance["array_write_ms"] = (
                         float(performance.get("array_write_ms", 0.0))
@@ -301,8 +305,12 @@ class PreparedDatasetCache:
                 supplied_sidecar = writer(dataset) or {}
                 sidecar = {**dataset.mapping_sidecar(), **supplied_sidecar}
                 write_started = perf_counter()
-                integers.flush()
-                floats.flush()
+                if os.name == "nt":
+                    np.save(temporary / "integers.npy", integers, allow_pickle=False)
+                    np.save(temporary / "floats.npy", floats, allow_pickle=False)
+                else:
+                    integers.flush()
+                    floats.flush()
                 if performance is not None:
                     performance["array_write_ms"] = (
                         float(performance["array_write_ms"])

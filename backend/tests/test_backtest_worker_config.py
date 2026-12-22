@@ -6,6 +6,7 @@ import unittest
 
 from src.services.backtest_worker_config import (
     available_cpu_count,
+    worker_capacity,
     resolve_backtest_intra_run_threads,
     resolve_backtest_worker_concurrency,
     resolve_effective_backtest_intra_run_threads,
@@ -17,16 +18,25 @@ class BacktestWorkerConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(resolve_backtest_worker_concurrency(), 2)
 
-    def test_one_and_two_are_supported(self) -> None:
-        for value in ("1", "2", 1, 2):
+    def test_one_through_four_are_supported(self) -> None:
+        for value in ("1", "2", "3", "4", 1, 4):
             with self.subTest(value=value):
                 self.assertEqual(resolve_backtest_worker_concurrency(value), int(value))
 
     def test_invalid_values_fail(self) -> None:
-        for value in ("0", "-1", "1.5", "three", "3"):
+        for value in ("0", "-1", "1.5", "three", "5"):
             with self.subTest(value=value):
-                with self.assertRaisesRegex(ValueError, "between 1 and 2"):
+                with self.assertRaisesRegex(ValueError, "between 1 and 4"):
                     resolve_backtest_worker_concurrency(value)
+
+    def test_memory_budget_only_applies_to_larger_pools(self) -> None:
+        with patch("src.services.backtest_worker_config.psutil.virtual_memory") as memory:
+            self.assertEqual(worker_capacity(2), 2)
+            memory.assert_not_called()
+            for free, capacity in ((4, 1), (23, 1), (24, 2), (32, 3), (40, 4), (64, 4)):
+                with self.subTest(free=free):
+                    memory.return_value.available = free * 2**30
+                    self.assertEqual(worker_capacity(4), capacity)
 
     def test_intra_run_threads_default_to_four(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
@@ -48,6 +58,7 @@ class BacktestWorkerConfigTests(unittest.TestCase):
             (4, 1, 8, 4),
             (4, 2, 8, 4),
             (4, 2, 4, 2),
+            (4, 4, 12, 3),
             (16, 2, 1, 1),
         )
         for configured, processes, cpus, expected in cases:

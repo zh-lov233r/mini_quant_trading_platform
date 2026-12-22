@@ -26,9 +26,11 @@ export function recentConversationIds(stored: string | null, opened?: string): s
 }
 export const researchTabs = ['overview', 'plan', 'evidence', 'conclusion', 'activity'] as const;
 export type ResearchTab = typeof researchTabs[number];
+export const workspaceViews = ['discussion', ...researchTabs] as const;
+export type WorkspaceView = typeof workspaceViews[number];
 export function researchActionHref(topicId:string,target:ResearchGuide['primary_target']):string{
- const tab={discussion:'',plan:'plan',engineering:'plan',progress:'evidence',conclusion:'conclusion'}[target];
- return `/research/${encodeURIComponent(topicId)}${tab?`?tab=${tab}`:''}`;
+ const tab={discussion:'discussion',plan:'plan',engineering:'plan',progress:'evidence',conclusion:'conclusion'}[target];
+ return `/research/${encodeURIComponent(topicId)}?tab=${tab}`;
 }
 export function queryText(value: string | string[] | undefined): string { return typeof value === 'string' ? value : ''; }
 export function researchView(value: string | string[] | undefined) {
@@ -37,14 +39,12 @@ export function researchView(value: string | string[] | undefined) {
 export function pageOffset(value: string | string[] | undefined) {
   const text = queryText(value); return /^\d+$/.test(text) && Number.isSafeInteger(Number(text)) ? Math.floor(Number(text) / 20) * 20 : 0;
 }
-export function defaultResearchTab(phase?: ResearchPhase): ResearchTab {
-  if (phase === 'approval') return 'plan';
-  if (phase === 'experiment' || phase === 'analysis' || phase === 'cancelled') return 'evidence';
+export function defaultResearchTab(phase: ResearchPhase, notice?: ResearchGuide['notice']): WorkspaceView {
+  if (phase === 'blocked' || notice === 'service_offline' || notice === 'failed' || notice === 'uncertain' || notice === 'verification_failed') return 'activity';
   if (phase === 'completed') return 'conclusion';
-  return 'overview';
-}
-export function selectedResearchTab(value: string | string[] | undefined, phase?: ResearchPhase): ResearchTab {
-  return researchTabs.find(tab => tab === value) ?? defaultResearchTab(phase);
+  if (notice === 'awaiting_approval' || phase === 'approval' || phase === 'engineering') return 'plan';
+  if (phase === 'experiment' || phase === 'analysis' || phase === 'cancelled') return 'evidence';
+  return 'discussion';
 }
 export function defaultChatExpanded(phase?: ResearchPhase) { return phase === 'planning' || phase === 'revision' || phase === 'analysis'; }
 export function safeExperimentReturn(value: string | string[] | undefined, experimentId: string): string {

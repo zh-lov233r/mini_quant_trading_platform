@@ -7,7 +7,7 @@ const base = process.env.QUANT_UI_TEST_URL || 'http://localhost:3000';
 
 for (const locale of ['zh-CN', 'en-US']) {
   test(`sidebar resizing, collapse, breakpoints and short windows: ${locale}`, async () => {
-    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    const browser = await chromium.launch({ channel: process.env.QUANT_UI_BROWSER || 'chrome', headless: true });
     try {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
       await context.addInitScript(value => localStorage.setItem('quant-trading-system.locale', value), locale);
@@ -77,6 +77,10 @@ for (const locale of ['zh-CN', 'en-US']) {
         await page.mouse.move(x, 100);
         await page.mouse.down();
         await page.mouse.move(x + delta, 100, { steps: 5 });
+        assert.deepEqual(await resizeHandle.evaluate(el => [
+          getComputedStyle(el).outlineStyle,
+          getComputedStyle(el, '::after').backgroundColor === 'rgba(0, 0, 0, 0)',
+        ]), ['none', false]);
         await page.mouse.up();
       }
 

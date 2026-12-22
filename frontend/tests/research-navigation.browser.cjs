@@ -3,7 +3,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),fs=requir
 const {chromium}=require('playwright'),F=require('./fixtures/terminal.cjs');
 const base=process.env.QUANT_UI_TEST_URL||'http://localhost:3000',out=process.env.QUANT_UI_TEST_OUTPUT||'/tmp/research-navigation-qa';
 for(const locale of ['zh-CN','en-US'])test(`context filters, removal, project tree and details: ${locale}`,async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const zh=locale==='zh-CN',context=await browser.newContext({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
   await context.addInitScript(value=>localStorage.setItem('quant-trading-system.locale',value),locale);
@@ -39,18 +39,18 @@ for(const locale of ['zh-CN','en-US'])test(`context filters, removal, project tr
    return route.fulfill({headers,body:JSON.stringify(body)});
   });
   const page=await context.newPage();page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(`${base}/research/${F.topic.id}`);
+  await page.goto(`${base}/research/${F.topic.id}?tab=discussion`);
   const active=()=>page.locator('[data-workspace-tab]:not([hidden])'),appTabs=()=>page.getByRole('tablist',{name:zh?'工作台标签':'Workspace tabs',exact:true}),projects=()=>active().getByRole('navigation',{name:zh?'项目与研究':'Projects and research',exact:true});
   const composer=active().locator('textarea').first();await composer.fill('Keep this unsent question');const originalUrl=page.url();
   const secondBranch=projects().getByRole('button',{name:/Second project progress/});await secondBranch.click();assert.equal(page.url(),originalUrl);assert.equal(await composer.inputValue(),'Keep this unsent question');assert.equal(await appTabs().getByRole('tab').count(),1);
   await secondBranch.press('Enter');assert.equal(await secondBranch.getAttribute('aria-expanded'),'false');await projects().getByRole('button',{name:/First project progress/}).waitFor();
   firstTitle='Updated project conclusion';await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));await projects().getByRole('button',{name:/Updated project conclusion/}).waitFor();assert.equal(await active().getByRole('link',{name:zh?'项目概览':'Project overview',exact:true}).count(),0);assert.equal(await composer.inputValue(),'Keep this unsent question');
-  const show=()=>page.getByRole('button',{name:zh?'显示详情':'Show details',exact:true});await show().click();await page.getByRole('button',{name:zh?'隐藏详情':'Hide details',exact:true}).waitFor();assert(page.url().includes('tab=overview'));
-  await active().getByRole('button',{name:zh?'方案':'Plan',exact:true}).first().click();await page.getByRole('button',{name:zh?'隐藏详情':'Hide details',exact:true}).click();await show().click();assert(page.url().includes('tab=plan'));
+  const plan=active().getByRole('button',{name:zh?'方案':'Plan',exact:true}).first();
+  await plan.click();await page.waitForURL('**tab=plan');await page.getByRole('button',{name:zh?'研究对话':'Research chat',exact:true}).click();
   const launch=()=>page.getByRole('button',{name:zh?'＋ 添加上下文':'＋ Add context',exact:true});await launch().click();
   const dialog=()=>page.getByRole('dialog'),results=()=>dialog().getByRole('list',{name:zh?'搜索参考材料':'Search reference materials',exact:true}),added=()=>dialog().getByRole('list',{name:zh?'已添加上下文':'Added context',exact:true});
-  await added().getByText('Old document',{exact:false}).waitFor();assert(!page.url().includes('tab='));
-  await show().click();await dialog().waitFor({state:'hidden'});assert(page.url().includes('tab=plan'));
+  await added().getByText('Old document',{exact:false}).waitFor();assert(page.url().includes('tab=discussion'));
+  await plan.click();await dialog().waitFor({state:'hidden'});await page.waitForURL('**tab=plan');await page.getByRole('button',{name:zh?'研究对话':'Research chat',exact:true}).click();
   await launch().click();await results().getByText(objects[0].title,{exact:true}).waitFor();
   failNext=true;await added().getByRole('button',{name:zh?'移除 Attached notes.txt':'Remove Attached notes.txt',exact:true}).click();await dialog().getByRole('alert').filter({hasText:'Removal fixture failed'}).waitFor();assert(saved.some(x=>x===file));await added().getByText('Attached notes.txt',{exact:false}).waitFor();
   await dialog().getByRole('button',{name:zh?'重试':'Retry',exact:true}).click();await page.waitForFunction(label=>!document.querySelector('[role=dialog]')?.textContent.includes(label),'Attached notes.txt');assert.equal(writes[0].key,writes[1].key);assert(saved.some(x=>x===old));

@@ -1,4 +1,5 @@
 """Upgrade safety boundaries; no database or external process is used."""
+from backend.tests.private_file_checks import assert_private_file
 import hashlib
 import json
 from pathlib import Path
@@ -64,9 +65,10 @@ class ResearchUpgradeTests(TestCase):
             destination = Path(directory) / 'backup.dump'
             result = upgrade.backup(connection, self.report(), destination)
             self.assertEqual(result['sha256'], hashlib.sha256(b'fixture archive').hexdigest())
-            self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+
             manifest = destination.with_suffix('.dump.json')
-            self.assertEqual(manifest.stat().st_mode & 0o777, 0o600)
+            for file in (destination, manifest):
+                assert_private_file(self, file)
             self.assertEqual(json.loads(manifest.read_text()), result)
             self.assertEqual(calls[1][0], ['/tools/pg_restore', '--list', str(destination.resolve())])
             self.assertNotIn('fixture-secret', str([args for args, _ in calls]))

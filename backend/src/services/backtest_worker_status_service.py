@@ -13,6 +13,7 @@ from src.services.backtest_worker_config import (
     resolve_backtest_intra_run_threads,
     resolve_effective_backtest_intra_run_threads,
     resolve_backtest_worker_concurrency,
+    worker_capacity,
 )
 
 HEARTBEAT_STALE_AFTER_SECONDS = 15
@@ -58,7 +59,7 @@ def load_backtest_worker_status(
             configured_intra_run_threads,
             worker_concurrency=configured_concurrency,
         ),
-        "available_slots": max(configured_concurrency - active_jobs, 0),
+        "available_slots": max(worker_capacity(configured_concurrency) - active_jobs, 0),
         "automation_available": any(item.is_leader for item in live_managers),
         "manager_state": manager.status if manager is not None else "unavailable",
         "live_managers": len(live_managers),

@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import json
 import math
-import resource
 import statistics
 import sys
 from time import perf_counter
@@ -34,6 +33,7 @@ from src.services.columnar_market_data_loader import (
 from src.services.support_resistance_risk_service import load_support_risk_context
 from src.services.backtest_benchmark_service import benchmark_metrics, equity_statistics, load_benchmark_input
 from src.services.market_data_maintenance_service import acquire_market_data_read_lock, ValidationScope
+from src.services.merger_settlement_service import CASH_REASON
 from src.services.native_result_repository import (
     NativePersistenceCancelledError,
     persist_native_result,
@@ -127,6 +127,10 @@ def _available_details(persist_level: PersistLevel) -> list[str]:
 
 
 def _peak_rss_mb() -> float:
+    if sys.platform == "win32":
+        import psutil
+        return psutil.Process().memory_info().peak_wset / (1024.0 * 1024.0)
+    import resource
     peak = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     # macOS reports bytes; Linux reports KiB.
     return peak / (1024.0 * 1024.0) if sys.platform == "darwin" else peak / 1024.0
@@ -548,16 +552,16 @@ def _native_research_metrics(result: Any, initial_cash: float) -> dict[str, Any]
     equity = result.equity
     notional_by_symbol: dict[str, float] = {}
     net_cash_flow_by_symbol: dict[str, float] = {}
-    for symbol_id, notional, cash_flow in zip(
+    for symbol_id, notional, cash_flow, reason in zip(
         trades["symbol_id"],
         trades["gross_notional"],
         trades["net_cash_flow"],
+        trades["reason"],
         strict=True,
     ):
         symbol = symbols[int(symbol_id)]
-        notional_by_symbol[symbol] = notional_by_symbol.get(symbol, 0.0) + abs(
-            float(notional)
-        )
+        if reason != CASH_REASON:
+            notional_by_symbol[symbol] = notional_by_symbol.get(symbol, 0.0) + abs(float(notional))
         net_cash_flow_by_symbol[symbol] = net_cash_flow_by_symbol.get(symbol, 0.0) + float(
             cash_flow
         )
@@ -929,6 +933,8 @@ def run_backtest(
             )
             for chunk in pipeline:
                 dataset = chunk.dataset
+                if not session_dates and dataset.sidecar.get("merger_settlements"):
+                    run.config_snapshot = {**run.config_snapshot, "merger_settlements": dataset.sidecar["merger_settlements"]}
                 if geometry is not None and not geometry.writer:
                     dataset.sidecar = {**dict(dataset.sidecar), "frozen_sr_geometry": geometry.read}
                 if support_hydration:

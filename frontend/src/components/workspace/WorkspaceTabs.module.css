@@ -7,7 +7,7 @@
 .item[data-active=true] button { color:var(--ink); }
 .item .close { flex:0 0 28px; padding:0; }
 .item button:hover { background:var(--raised); }
-@media(max-width:767px) { .item { min-width:160px; max-width:240px; } .bar { top:56px; height:46px; flex-basis:46px; }.item button { min-height:44px; }.item .close { flex-basis:44px; } }
+@media(max-width:767px) { .item { min-width:160px; max-width:240px; } .bar { top:var(--workspace-topbar-height); height:46px; flex-basis:46px; }.item button { min-height:44px; }.item .close { flex-basis:44px; } }
 .barLayout { display:flex; min-width:0; align-items:center; gap:6px; }
 .barLayout .bar { flex:1; min-width:0; }
 .barLayout > button { flex-shrink:0; font-size:12px; }
@@ -17,4 +17,7 @@
 @media(max-width:767px) { .barLayout > button { max-width:110px; min-height:44px; white-space:normal; } }
 .barLayout { position:sticky; top:0; z-index:30; flex:0 0 auto; min-height:36px; margin-bottom:12px; background:var(--canvas); }
 .barLayout .bar { position:static; margin-bottom:0; }
-@media(max-width:767px) { .barLayout { top:56px; min-height:46px; } }
+@media(max-width:767px) { .barLayout { top:var(--workspace-topbar-height); min-height:46px; } }
+@media (max-height: 600px) {
+  .barLayout { top: 0; margin-bottom: 6px; }
+}

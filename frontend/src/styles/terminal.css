@@ -104,7 +104,7 @@ h1 { font-size:var(--font-title); } h2,h3 { font-size:var(--font-section); }
             --workspace-market-viewer-bottom: calc(var(--workspace-floating-bottom) + 58px);
           }
 
-          @media (min-width: 768px) and (max-width: 1279px) {
+          @media (max-width: 1279px) {
             .workspace-market-trigger { width: 44px; height: 44px; padding: 0 !important; justify-content: center; left: 14px !important; }
             .workspace-market-trigger-label { display: none; }
           }

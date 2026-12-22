@@ -17,6 +17,7 @@ from psycopg import sql
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from src.services.merger_settlement_service import load_merger_settlements
 from src.services.prepared_dataset_service import (
     PREPARED_DATE_SENTINEL, PREPARED_FLOAT_FIELDS, PREPARED_READ_PATH_REVISION,
     PreparedDataset, PreparedDatasetCache, prepared_dataset_key,
@@ -248,6 +249,12 @@ class MarketDatasetPipeline:
         self.manifest = manifest
         self.performance = performance
         self.corporate_actions = corporate_actions
+        # Resolve before starting the producer. Structural cache hits still need the
+        # reviewed terms and the successor's raw open, even outside the stock pool.
+        window = manifest.get("requested_date_range", manifest["date_range"])
+        self.merger_settlements = load_merger_settlements(
+            db, manifest["instrument_ids"], date.fromisoformat(window[0]), date.fromisoformat(window[1])
+        )
         self.queue: Queue[Any] = Queue(maxsize=1)
         self.stop = Event()
         self.started_at = perf_counter()
@@ -270,6 +277,7 @@ class MarketDatasetPipeline:
         if isinstance(item, BaseException):
             self._finish_metrics()
             raise item
+        item.dataset.sidecar["merger_settlements"] = self.merger_settlements
         return item
 
     def close(self) -> None:
@@ -464,7 +472,7 @@ def _instrument_metadata(connection: Any, ids: list[int]) -> dict[int, dict[str,
         FROM instruments WHERE id = ANY(:ids) ORDER BY id
     """), {"ids": ids}).mappings():
         metadata[int(row["id"])] = {
-            "symbol": str(row["ticker_canonical"]).upper(),
+            "symbol": str(row["ticker_canonical"] or f"instrument-{row['id']}").upper(),
             "asset_type": row["asset_type"],
             "exchange": row["exchange"],
             "listed": row["listed_at"].toordinal() if row["listed_at"] else PREPARED_DATE_SENTINEL,
@@ -618,5 +626,4 @@ def _build_pipeline_chunk(
         )
     finally:
         for part, _ in loaded:
-            part.integers._mmap.close()
-            part.floats._mmap.close()
+            close_market_dataset(part)

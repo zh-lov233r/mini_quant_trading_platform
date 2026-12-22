@@ -1,14 +1,58 @@
 const {test}=require('node:test');const {chromium}=require('playwright');const assert=require('node:assert/strict');const {F,base,install}=require('./fixtures/research-workspace.cjs');
-test('on-demand details keep conversation mounted and trap focus on narrow screens',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});try{const context=await browser.newContext({viewport:{width:1440,height:1000}});const {page,requests,errors}=await install(context);
- await page.goto(`${base}/research/${F.topicId}`);await page.getByText('示例分析 / Sample analysis',{exact:true}).waitFor();const composer=page.locator('[data-workspace-tab]:not([hidden]) [id$=research-chat] textarea');await composer.fill('Keep this unsent question');
- await page.getByRole('button',{name:'活动',exact:true}).click();await page.getByRole('button',{name:'关闭详情',exact:true}).click();assert.equal(await composer.inputValue(),'Keep this unsent question');
- for(const width of [1024,390]){await page.setViewportSize({width,height:1000});await page.getByRole('button',{name:'方案',exact:true}).first().click();const dialog=page.getByRole('dialog');await dialog.waitFor();await dialog.getByRole('button',{name:'关闭详情',exact:true}).focus();for(let i=0;i<8;i++){await page.keyboard.press('Tab');assert(await page.evaluate(()=>!!document.activeElement?.closest('[role=dialog]')));}await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});assert.equal(await composer.inputValue(),'Keep this unsent question');assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));}
+test('research views keep chat drafts, respect links and never redirect on status changes',async()=>{
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
+ try {
+ const context=await browser.newContext({viewport:{width:1440,height:1000}});
+ let finished=false;
+ const {page,requests,errors}=await install(context,{handle:({p,url})=>{
+   if(p.endsWith('/chat/messages')){
+     const messages=F.response(url);
+     return {...messages,items:[{...messages.items[0],assistant_text:'Reading history. '.repeat(1200)}]};
+   }
+   if(p==='/api/research/topics/'+F.topicId) {
+     const current=F.response(url);
+     return {...current,topic:{...current.topic,status:finished?'completed':'running'},
+       summary:{...current.summary,phase:finished?'completed':'experiment',guide:{...current.summary.guide,stage:finished?'conclusion':'execution',notice:finished?'concluded':'executing'}}};
+   }
+ }});
+ const view=name=>page.getByRole('navigation',{name:'查看详情'}).getByRole('button',{name,exact:true});
+ await page.goto(base+'/research/'+F.topicId);
+ await view('实验').waitFor();
+ assert.equal(await view('实验').getAttribute('aria-pressed'),'true');
+ await view('研究对话').click();
+ const composer=page.locator('[data-workspace-tab]:not([hidden]) [id$=research-chat] textarea');
+ await composer.fill('Keep this unsent question');
+ for(const width of [1440,1024,390]){
+   await page.setViewportSize({width,height:1000});
+   await view('方案').click();
+   await page.getByRole('region',{name:'方案',exact:true}).waitFor();
+   assert.equal(await page.getByRole('dialog').count(),0);
+   assert(!await composer.isVisible());
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+   await view('研究对话').click();await composer.waitFor();
+   assert.equal(await composer.inputValue(),'Keep this unsent question');
+ }
+ const history=page.locator('[id$=research-chat] [class*="messages_"]').first();
+ await history.evaluate(el=>{el.scrollTop=120;});
+ await page.waitForFunction(()=>document.querySelector('[id$=research-chat] [class*="messages_"]')?.scrollTop===120);
+ await view('活动').click();await composer.waitFor({state:'hidden'});
+ await view('研究对话').click();await composer.waitFor();
+ assert.equal(await history.evaluate(el=>el.scrollTop),120);
+ await page.goto(base+'/research/'+F.topicId);
+ await view('实验').waitFor();
+ finished=true;
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ const go=page.getByRole('button',{name:'查看成果',exact:true});
+ await go.waitFor();
+ assert.equal(await view('实验').getAttribute('aria-pressed'),'true');
+ await go.click();await page.waitForURL('**tab=conclusion');
+ await page.goBack();await page.getByRole('region',{name:'实验',exact:true}).waitFor();
+ await page.goForward();await page.getByRole('region',{name:'成果',exact:true}).waitFor();
  assert.equal(requests.filter(r=>r.method==='POST'&&r.p!=='/api/research/browser-session').length,0);assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });
 test('a moved topic uses the original intake scope while membership and follow-up use its current project',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});try{const context=await browser.newContext({viewport:{width:1440,height:1000}});const destination={...F.project,id:F.id(950),name:'Destination project'},draftId=F.id(951);
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});try{const context=await browser.newContext({viewport:{width:1440,height:1000}});const destination={...F.project,id:F.id(950),name:'Destination project'},draftId=F.id(951);
  const draft={id:draftId,project_id:F.project.id,current_project_id:destination.id,codex_promoted:true,source_topic_id:null,revision:1,research_kind:'diagnosis',subjects:[],initial_text:'Original discussion',proposal:null,topic_id:F.topicId,initial_turn_id:F.id(952),handoff_status:'ready',handoff_error:null,created_at:F.now,updated_at:F.now};
  const {page,requests,errors}=await install(context,{handle:({p,url})=>{
   if(p===`/api/research/topics/${F.topicId}`)return {...F.response(url),topic:{...F.topic,project_id:destination.id,current_project_id:destination.id,codex_promoted:true,status:'completed'},intake:{project_id:F.project.id,draft_id:draftId},summary:{...F.summary,guide:F.guideFor('completed')}};
@@ -18,11 +62,11 @@ test('a moved topic uses the original intake scope while membership and follow-u
   if(p===`/api/research/projects/${F.project.id}/drafts/${draftId}/workspace`)return {draft,conversation_id:F.topicId,conversation_kind:'topic',chat:{...F.chatState,current_turn:null}};
   if(p===`/api/research/projects/${F.project.id}/drafts/${draftId}/messages`)return {items:[{id:F.id(953),status:'completed',kind:'chat',user_text:'Original discussion',assistant_text:'The original discussion stays with this research.',usage:null}],total:1,limit:10,offset:0};
  }});
- await page.goto(`${base}/research/${F.topicId}`);await page.getByText('The original discussion stays with this research.',{exact:true}).waitFor();assert(requests.some(r=>r.p===`/api/research/projects/${F.project.id}/drafts/${draftId}/workspace`));assert(!requests.some(r=>r.p.includes(`/projects/${destination.id}/drafts/${draftId}`)));const follow=page.getByRole('link',{name:'继续研究',exact:true});assert(new URL(await follow.getAttribute('href'),base).searchParams.get('project_id')===destination.id);await page.getByRole('button',{name:'研究目的与对象',exact:true}).click();await page.getByRole('button',{name:'更改所属项目',exact:true}).waitFor();await page.getByRole('link',{name:'Destination project',exact:true}).waitFor();await page.getByText('由 Codex 建题',{exact:true}).waitFor();assert.deepEqual(errors,[]);
+ await page.goto(`${base}/research/${F.topicId}?tab=discussion`);await page.getByText('The original discussion stays with this research.',{exact:true}).waitFor();assert(requests.some(r=>r.p===`/api/research/projects/${F.project.id}/drafts/${draftId}/workspace`));assert(!requests.some(r=>r.p.includes(`/projects/${destination.id}/drafts/${draftId}`)));const follow=page.getByRole('link',{name:'继续研究',exact:true});assert(new URL(await follow.getAttribute('href'),base).searchParams.get('project_id')===destination.id);await page.getByRole('button',{name:'研究目的与对象',exact:true}).click();await page.getByRole('button',{name:'更改所属项目',exact:true}).waitFor();await page.getByRole('link',{name:'Destination project',exact:true}).waitFor();await page.getByText('由 Codex 建题',{exact:true}).waitFor();assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });
 test('unstarted sealed holdout retries explicitly without approving a new plan',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});try{const context=await browser.newContext({viewport:{width:390,height:900}});let retried=false;
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});try{const context=await browser.newContext({viewport:{width:390,height:900}});let retried=false;
  const step={id:F.id(6),plan_id:F.plan.id,sequence:2,step_type:'holdout',executor_type:'quant',status:'blocked',experiment_id:null,error_code:'sealed_holdout',error_detail:'This date window is sealed until Quant freezes the champion',started_at:null,completed_at:null};
  const {page,requests,errors}=await install(context,{handle:({p,url,method})=>{
   if(p===`/api/research/topics/${F.topicId}/steps/${step.id}/retry`&&method==='POST'){retried=true;return{step_id:step.id,status:'ready'};}
@@ -34,7 +78,7 @@ test('unstarted sealed holdout retries explicitly without approving a new plan',
 });
 
 test('continuing an independent topic starts a fresh discussion, movable without losing the original route',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const context=await browser.newContext({viewport:{width:1440,height:1000}});
   const owner=F.id(970),nextOwner=F.id(971),draftId=F.id(972);
@@ -91,7 +135,7 @@ test('continuing an independent topic starts a fresh discussion, movable without
 });
 
 test('recent conversations are local, stable on reload and exclude reopened archived projects',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{
   const key='quant-trading-system.recent-conversations';
   const other=F.id(991),first=`topic:${F.topicId}`,second=`topic:${other}`;

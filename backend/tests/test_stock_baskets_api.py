@@ -8,7 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.api.stock_baskets import StockBasketCreate, update_stock_basket
+from src.api.stock_baskets import StockBasketUpdate, update_stock_basket
 from src.models.tables import StockBasket
 
 
@@ -27,7 +27,7 @@ class StockBasketUpdateTests(unittest.TestCase):
 
     def test_update_preserves_identity_and_normalizes_symbols(self):
         original_id = self.item.id
-        result = update_stock_basket(original_id, StockBasketCreate(
+        result = update_stock_basket(original_id, StockBasketUpdate(expected_updated_at=self.item.updated_at,
             name=" Revised ", description="  Watchlist  ", symbols=[" msft ", "MSFT", "600000.sh"], status="draft",
         ), self.db)
         self.assertEqual(result.id, original_id)
@@ -46,18 +46,27 @@ class StockBasketUpdateTests(unittest.TestCase):
             (self.item.id, dict(name="Empty", symbols=[" "]), 422),
         ]:
             with self.subTest(expected=expected), self.assertRaises(HTTPException) as raised:
-                update_stock_basket(identity, StockBasketCreate(**payload), self.db)
+                update_stock_basket(identity, StockBasketUpdate(expected_updated_at=self.item.updated_at, **payload), self.db)
             self.assertEqual(raised.exception.status_code, expected)
         self.assertEqual(self.item.name, "Original")
         with self.assertRaises(ValidationError):
-            StockBasketCreate(name=" ", symbols=["AAPL"])
+            StockBasketUpdate(expected_updated_at=self.item.updated_at, name=" ", symbols=["AAPL"])
 
     def test_system_managed_basket_cannot_be_overwritten(self):
         self.item.name = "All Common Stock"
         self.db.commit()
         with self.assertRaises(HTTPException) as raised:
-            update_stock_basket(self.item.id, StockBasketCreate(name="Renamed", symbols=["MSFT"]), self.db)
+            update_stock_basket(self.item.id, StockBasketUpdate(expected_updated_at=self.item.updated_at, name="Renamed", symbols=["MSFT"]), self.db)
         self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(self.item.symbols, ["AAPL"])
+
+    def test_stale_editor_and_reserved_a_share_name(self):
+        from datetime import datetime
+        for name, version in [("My Pool", datetime(2000, 1, 1)), ("All A Shares (Tushare)", self.item.updated_at)]:
+            with self.assertRaises(HTTPException) as error:
+                update_stock_basket(self.item.id, StockBasketUpdate(
+                    expected_updated_at=version, name=name, symbols=["XYZ"]), self.db)
+            self.assertEqual(error.exception.status_code, 409)
         self.assertEqual(self.item.symbols, ["AAPL"])
 
     def test_conflicting_commit_rolls_back(self):
@@ -66,6 +75,6 @@ class StockBasketUpdateTests(unittest.TestCase):
         db.execute.return_value.scalars.return_value.first.return_value = None
         db.commit.side_effect = IntegrityError("update", {}, Exception("conflict"))
         with self.assertRaises(HTTPException) as raised:
-            update_stock_basket(self.item.id, StockBasketCreate(name="Changed", symbols=["MSFT"]), db)
+            update_stock_basket(self.item.id, StockBasketUpdate(expected_updated_at=self.item.updated_at, name="Changed", symbols=["MSFT"]), db)
         self.assertEqual(raised.exception.status_code, 409)
         db.rollback.assert_called_once()

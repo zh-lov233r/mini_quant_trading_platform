@@ -1,6 +1,7 @@
 from datetime import date
 import json
 import os
+from backend.tests.private_file_checks import assert_private_file
 from pathlib import Path
 import tempfile
 import unittest
@@ -93,7 +94,7 @@ class FrozenIdentityRepairPostgresTests(unittest.TestCase):
             backup = Path(directory) / 'before.json'
             applied = repair.apply_review(self.conn, json.loads(repair.canonical(review)), backup)
             self.conn.commit()
-            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+            assert_private_file(self, backup)
             self.assertEqual(applied['audit_rows_unchanged'], review['audit_rows_unchanged'])
             before = json.loads(backup.read_text())
             self.assertTrue(all('before' in row for row in before['updates']))

@@ -14,7 +14,7 @@ def get_dashboard_overview(request: Request, db: Session = Depends(get_db)):
     scheduler = getattr(request.app.state, "paper_trading_scheduler", None)
     return build_dashboard_overview(
         db,
-        research=research_worker_snapshot(getattr(request.app.state, "research_experiment_worker", None)),
+        research=research_worker_snapshot(getattr(request.app.state, "research_experiment_worker", None), db=db),
         scheduler=scheduler.status_snapshot() if scheduler is not None else {
             "status": "unknown", "enabled": None, "submit_orders": None,
         },

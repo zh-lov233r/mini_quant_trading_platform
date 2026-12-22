@@ -8,7 +8,8 @@ import io
 import json
 import math
 import os
-import resource
+if os.name != "nt":
+    import resource
 import sys
 import zipfile
 from datetime import date, datetime
@@ -22,6 +23,25 @@ MAX_UNPACKED = 128 * 1024 * 1024
 
 def limits():
     ceiling = 512 * 1024 * 1024
+    if os.name == "nt":
+        # Set descendant, CPU and memory ceilings before reading any input.
+        import ctypes, win32api, win32job
+        global parser_job
+        parser_job = win32job.CreateJobObject(None, "")
+        kind = win32job.JobObjectExtendedLimitInformation
+        limits = win32job.QueryInformationJobObject(parser_job, kind)
+        basic = limits["BasicLimitInformation"]
+        basic["LimitFlags"] = (win32job.JOB_OBJECT_LIMIT_PROCESS_TIME |
+                               win32job.JOB_OBJECT_LIMIT_PROCESS_MEMORY |
+                               win32job.JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
+        basic["ActiveProcessLimit"] = 1
+        basic["PerProcessUserTimeLimit"] = 60 * 10_000_000
+        limits["ProcessMemoryLimit"] = ceiling
+        win32job.SetInformationJobObject(parser_job, kind, limits)
+        win32job.AssignProcessToJobObject(parser_job, win32api.GetCurrentProcess())
+        if ctypes.CDLL("ucrtbase")._setmaxstdio(64) != 64:
+            raise RuntimeError("Cannot apply file stream limit")
+        return
     # Darwin rejects address-space/data limits; the parent monitors resident memory.
     if sys.platform != "darwin":
         resource.setrlimit(resource.RLIMIT_AS, (ceiling, ceiling))
@@ -196,7 +216,10 @@ def main():
     action = request['action']
     if action == 'parse':
         result = parse(folder / 'original', request['suffix'])
-        (folder / 'parsed.json').write_text(json.dumps(result, ensure_ascii=False, allow_nan=False))
+        encoded = json.dumps(result, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        if len(encoded) > MAX_UNPACKED:
+            raise ValueError('Parsed file exceeds resource limits')
+        (folder / 'parsed.json').write_bytes(encoded)
         result = {'kind': result['kind'], 'metadata': result['metadata']}
     elif action == 'render':
         result = render(folder / 'original', request['suffix'], request['page'], Path(request['destination']))

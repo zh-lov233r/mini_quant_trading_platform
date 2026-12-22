@@ -65,7 +65,9 @@ def summaries(db, topics, *, include_candidates=False):
             guidance['candidates'] = []
         if not block_reason and guidance['engineering'] and guidance['primary_target'] == 'engineering' and guidance['notice'] in {'failed','uncertain'}:
             block_reason = guidance['engineering']['error_message']
+        context = topic.creation_context
         output[topic.id] = {
+            'creation_origin': context.get('creation_origin', 'platform' if context.get('task_draft_id') else 'direct'),
             'guide': guidance, 'phase': phase, 'next_action': guidance['primary_action'], 'source': source, 'plan_revision': plan.revision if plan else None,
             'step_id': step.id if step else None, 'experiment_id': str(shown_step.experiment_id) if shown_step and shown_step.experiment_id else None,
             'current_round': (progress.get(str(shown_step.experiment_id), {}).get('ordinal', 0) if shown_step else 0),
