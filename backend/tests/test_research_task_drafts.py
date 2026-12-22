@@ -12,14 +12,17 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from backend.tests import test_codex_research as chat_fixtures
+from backend.tests.research_fixtures import create_project
 from src.codex import service as chat
 from src.codex.schemas import ConfigurationInput, MessageInput
 from src.codex.scope import actor
 from src.codex.mcp_scope import PROJECT_TOOLS, guard
-from src.models.tables import (ResearchProject, ResearchTaskDraft, ResearchTopic, CodexTurn, CodexRuntime,
+from src.models.tables import (ResearchProject, ResearchTaskDraft, ResearchTopic, ResearchConclusion, CodexTurn, CodexRuntime,
     CodexConversation, CodexConfiguration, Strategy, StrategyRun, AITask)
-from src.research import task_drafts as d, task_chat as c, service as r, projects
-from src.research.task_draft_schemas import (StartResearch, DraftUpdate, TaskProposal, SaveTaskDraft,
+from src.research import task_drafts as d, task_chat as c, service as r, projects, workspace
+from src.research.project_schemas import MembershipInput, ProjectPage
+from src.research.schemas import WorkspaceDetailOut
+from src.research.task_draft_schemas import (StartResearch, DraftUpdate, TaskProposal, SaveTaskDraft, TaskDraftOut,
     PromoteTaskDraft, DraftMessage, DraftControl, ResearchSourceRead, ResearchDiscovery)
 
 CONFIG = ConfigurationInput(model='a', effort='low', max_auto_turns=5, timeout_seconds=None)
@@ -91,6 +94,65 @@ class TaskDraftTests(TestCase):
         self.assertEqual(self.db.scalar(select(func.count()).select_from(ResearchTaskDraft)), 1)
         self.assertEqual(self.db.scalar(select(func.count()).select_from(CodexTurn)), 1)
 
+    def test_independent_intake_is_private_and_transfers_only_while_idle(self):
+        request = StartResearch(text='Independent idea', configuration=CONFIG)
+        started = d.start(self.db, request, 'independent')
+        self.db.commit()
+        self.assertEqual(started, d.start(self.db, request, 'independent'))
+        origin, draft_id = started['project_id'], started['draft_id']
+        self.assertIsNone(TaskDraftOut.model_validate(d.detail(self.db, origin, draft_id)).current_project_id)
+        page = ProjectPage.model_validate(projects.list_projects(self.db))
+        self.assertEqual([p.id for p in page.items], [self.project_id])
+        with self.assertRaisesRegex(r.ResearchError, 'regular'):
+            self.start(project_id=origin)
+        self.db.rollback()
+        move = MembershipInput(previous_project_id=origin, project_id=self.project_id)
+        with self.assertRaisesRegex(r.ResearchError, 'pending'):
+            projects.assign_draft(self.db, origin, draft_id, move, 'move')
+        self.db.rollback()
+        chat.finish(self.db, started['turn_id'], 'completed')
+        target = self.db.get(ResearchProject, self.project_id)
+        target.archived_at = chat.now()
+        self.db.commit()
+        with self.assertRaisesRegex(r.ResearchError, 'Restore'):
+            projects.assign_draft(self.db, origin, draft_id, move, 'move')
+        self.db.rollback()
+        target.archived_at = None
+        self.db.commit()
+        moved = projects.assign_draft(self.db, origin, draft_id, move, 'move')
+        self.db.commit()
+        self.assertEqual(moved, projects.assign_draft(self.db, origin, draft_id, move, 'move'))
+        self.assertEqual((moved['project_id'], moved['current_project_id']), (origin, target.id))
+        with self.assertRaisesRegex(r.ResearchError, 'independent'):
+            projects.assign_draft(self.db, origin, draft_id, move, 'stale')
+        self.db.rollback()
+        config = c.configuration(self.db, origin, draft_id, CONFIG, 'new-settings')
+        c.message(self.db, origin, draft_id, DraftMessage(text='In project', config_id=config['id']), 'continue')
+        self.db.commit()
+        turn = chat.claim(self.db)
+        turn.status = 'running'
+        self.db.commit()
+        self.assertEqual(turn.context_manifest['project']['id'], target.id)
+        env = {'QUANT_CODEX_CONVERSATION_ID': origin, 'QUANT_CODEX_SCOPE_KIND': 'project',
+            'QUANT_CODEX_TURN_ID': turn.id, 'QUANT_CODEX_GENERATION': str(turn.generation)}
+        with acting(turn), patch.dict(os.environ, env):
+            with self.assertRaisesRegex(r.ResearchError, 'bound'):
+                guard(self.db, 'get_project_context', {'project_id': origin})
+            guard(self.db, 'get_project_context', {'project_id': target.id})
+            self.assertEqual(projects.context(self.db, target.id)['task_draft']['id'], draft_id)
+            card = d.save_ai(self.db, SaveTaskDraft(project_id=target.id, draft_id=draft_id, revision=1,
+                proposal=PROPOSAL, idempotency_key='card'))
+            promoted = d.promote(self.db, PromoteTaskDraft(project_id=target.id, draft_id=draft_id,
+                revision=card['revision'], idempotency_key='promote'))
+        self.db.commit()
+        view = WorkspaceDetailOut.model_validate(workspace.detail(self.db, promoted['topic_id']))
+        self.assertEqual(view.intake, {'project_id': origin, 'draft_id': draft_id})
+        self.assertTrue(view.topic.codex_promoted)
+        self.assertEqual(view.topic.current_project_id, target.id)
+        self.assertEqual(c.history(self.db, origin, draft_id)['total'], 3)
+        with self.assertRaisesRegex(r.ResearchError, 'Reload the topic'):
+            projects.assign_draft(self.db, origin, draft_id, move, 'raced')
+
     def test_partial_start_failure_rolls_back_all_records(self):
         with patch.object(chat, 'enqueue_message', side_effect=r.ResearchError('fixture_failure', 'fixture')):
             with self.assertRaises(r.ResearchError): self.start()
@@ -158,7 +220,6 @@ class TaskDraftTests(TestCase):
         self.assertEqual(self.db.get(CodexConfiguration, self.db.get(CodexTurn, promoted['turn_id']).config_id).effort, 'low')
 
     def test_transferred_topic_uses_current_project_without_losing_origin_history(self):
-        from src.research.project_schemas import MembershipInput
         started, request, turn = self.prepared(); first = self.promote(request, turn)
         chat.finish(self.db, turn.id, 'completed'); chat.finish(self.db, first['turn_id'], 'completed'); self.db.commit()
         projects.assign(self.db, first['topic_id'], MembershipInput(project_id=self.project_id, previous_project_id=started['project_id']), 'move')
@@ -194,8 +255,47 @@ class TaskDraftTests(TestCase):
         retried = c.control(self.db, started['project_id'], started['draft_id'], DraftControl(action='retry', turn_id=first['turn_id']), 'retry')
         self.db.commit()
         self.assertEqual(retried, c.control(self.db, started['project_id'], started['draft_id'], DraftControl(action='retry', turn_id=first['turn_id']), 'retry-other'))
+        self.assertEqual(d.detail(self.db, started['project_id'], started['draft_id'])['handoff_status'], 'ready')
         self.assertEqual(chat.claim(self.db).id, retried['id'])
         self.assertEqual(self.db.get(CodexTurn, follow['id']).status, 'queued')
+
+    def test_planning_retry_never_replays_the_internal_prompt_as_user_history(self):
+        from src.research.context_schemas import HistoryRead
+        from src.research.history import read_research_history
+        from src.workers.codex_worker import recent_messages
+        started, request, turn = self.prepared()
+        first = self.promote(request, turn)
+        chat.finish(self.db, turn.id, 'completed')
+        self.db.commit()
+        initial = chat.claim(self.db)
+        chat.finish(self.db, initial.id, 'failed')
+        self.db.commit()
+        scope = started['project_id'], started['draft_id']
+        c.control(self.db, *scope, DraftControl(action='retry', turn_id=first['turn_id']), 'retry')
+        self.db.commit()
+        retry = chat.claim(self.db)
+        self.assertEqual(retry.context_manifest['handoff_source_turn_id'], turn.id)
+        retry.assistant_text = 'Visible reply'
+        chat.finish(self.db, retry.id, 'completed')
+        self.db.commit()
+        page = c.history(self.db, *scope)
+        self.assertEqual([(item['kind'], item['user_text']) for item in page['items']],
+            [('chat', 'Research idea'), ('handoff', ''), ('handoff', '')])
+        self.assertEqual(page['items'][-1]['assistant_text'], 'Visible reply')
+        # Earlier retries only stored the parent link.
+        retry.context_manifest = {'retry_of_turn_id': initial.id}
+        follow = c.message(self.db, *scope, DraftMessage(text='More', config_id=retry.config_id), 'follow')
+        self.db.commit()
+        current = self.db.get(CodexTurn, follow['id'])
+        recent = recent_messages(self.db, current)['messages']
+        self.assertEqual([row['request'] for row in recent], ['Research idea', '', ''])
+        self.assertEqual(recent[-1]['reply'], 'Visible reply')
+        cards = read_research_history(self.db, HistoryRead(), current)
+        self.assertEqual([row['request_preview'] for row in cards['items']], ['', '', 'Research idea'])
+        with self.assertRaisesRegex(r.ResearchError, 'no user request'):
+            read_research_history(self.db, HistoryRead(turn_id=retry.id, field='user_text'), current)
+        reply = read_research_history(self.db, HistoryRead(turn_id=retry.id, field='assistant_text'), current)
+        self.assertEqual(reply['text'], 'Visible reply')
 
     def test_history_stop_and_events_do_not_include_other_draft(self):
         first = self.start(project_id=self.project_id); other = self.start(project_id=self.project_id)
@@ -245,8 +345,38 @@ class TaskDraftTests(TestCase):
         chat.finish(self.db, next_turn.id, 'completed'); self.db.get(ResearchTopic, first['topic_id']).status = 'completed'; self.db.commit()
         with self.assertRaisesRegex(r.ResearchError, 'follow-up'):
             c.message(self.db, started['project_id'], started['draft_id'], DraftMessage(text='Different question', config_id=initial.config_id), 'closed')
-        follow = self.start(project_id=started['project_id'], source_topic_id=first['topic_id'])
-        self.assertEqual(self.db.get(ResearchTaskDraft, follow['draft_id']).source_topic_id, first['topic_id'])
+        self.db.add(ResearchConclusion(topic_id=first['topic_id'], task_id=task.id, text='Original finding', evidence_refs=[]))
+        self.db.commit()
+        with self.assertRaisesRegex(r.ResearchError, 'completed independent'):
+            self.start(project_id=self.project_id, source_topic_id=first['topic_id'])
+        self.db.rollback()
+        follow = self.start(source_topic_id=first['topic_id'])
+        self.assertNotEqual(follow['project_id'], started['project_id'])
+        draft = self.db.get(ResearchTaskDraft, follow['draft_id'])
+        self.assertEqual(d.followup_context(self.db, draft)['conclusion']['text'], 'Original finding')
+        other = create_project(self.db)
+        self.db.commit()
+        move_source = MembershipInput(previous_project_id=started['project_id'], project_id=other)
+        with self.assertRaisesRegex(r.ResearchError, 'pending'):
+            projects.assign(self.db, first['topic_id'], move_source, 'move-source')
+        self.db.rollback()
+        chat.finish(self.db, follow['turn_id'], 'completed')
+        move = MembershipInput(previous_project_id=follow['project_id'], project_id=self.project_id)
+        projects.assign_draft(self.db, follow['project_id'], draft.id, move, 'move-followup')
+        self.db.commit()
+        self.assertEqual(d.followup_context(self.db, draft)['conclusion']['text'], 'Original finding')
+        self.assertIsNone(workspace.detail(self.db, first['topic_id'])['topic']['current_project_id'])
+        with patch.object(r, 'validate_evidence', side_effect=r.ResearchError('sealed_holdout', 'sealed', 403)):
+            self.assertEqual(projects.turn_visibility(self.db, self.db.get(CodexTurn, follow['turn_id'])), 'sealed_holdout')
+            replay = projects.assign_draft(self.db, follow['project_id'], draft.id, move, 'move-followup')
+            self.assertEqual(replay['handoff_error'], 'sealed_holdout')
+        projects.assign(self.db, first['topic_id'], move_source, 'move-source')
+        self.db.commit()
+        self.assertEqual(projects.turn_visibility(self.db, self.db.get(CodexTurn, follow['turn_id'])), 'wrong_project')
+        with self.assertRaisesRegex(r.ResearchError, 'no longer in scope'):
+            d.context(self.db, follow['project_id'], draft.id)
+        ordinary = self.start(project_id=other, source_topic_id=first['topic_id'])
+        self.assertEqual(ordinary['project_id'], other)
 
     def test_backtest_snapshot_read_discovery_and_later_seal_hides_evidence(self):
         strategy = Strategy(strategy_key='source', name='Source', strategy_type='ma_crossover', params={'signal': {}, 'risk': {}, 'execution': {}}, version=1)
@@ -255,7 +385,7 @@ class TaskDraftTests(TestCase):
             window_start=date(2024, 1, 2), window_end=date(2024, 12, 31),
             config_snapshot={'signal': {'length': 17}, 'risk': {}, 'execution': {}}, summary_metrics={'kernel': {'strategy_revision': 7}})
         self.db.add(run); self.db.commit()
-        started = self.start(subjects=[{'kind': 'backtest', 'id': run.id}])
+        started = self.start(project_id=self.project_id, subjects=[{'kind': 'backtest', 'id': run.id}])
         draft = d.detail(self.db, started['project_id'], started['draft_id'])
         self.assertEqual(draft['subjects'][0]['strategy_snapshot']['params']['signal']['length'], 17)
         turn = chat.claim(self.db); turn.status = 'running'; self.db.commit()

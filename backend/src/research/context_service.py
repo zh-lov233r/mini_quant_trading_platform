@@ -38,7 +38,7 @@ def resolve_scope(db, scope_kind, scope_id, write=False):
             draft = r.get(db, ResearchTaskDraft, topic.creation_context['task_draft_id'])
     else: raise r.ResearchError('invalid_scope', 'Choose a research draft or topic', 422)
     canonical_kind, canonical_id = ('draft', draft.id) if draft else ('topic', topic.id)
-    project_id = topic.project_id if topic else draft.project_id
+    project_id = topic.project_id if topic else (draft.assigned_project_id or draft.project_id)
     if write: projects.require_active(db, project_id)
     scope = {'scope_kind': canonical_kind, 'scope_id': canonical_id, 'context_id': f'{canonical_kind}:{canonical_id}',
         'project_id': project_id, 'topic_id': topic.id if topic else None}

@@ -132,9 +132,9 @@ The checked-in `research_dual_path.sql` matches `--sql` and is intentionally exc
 
 `backend.tests.test_research_dual_path_postgres` opts in only when both `DATABASE_URL` and `RESEARCH_DUAL_PATH_TEST_DATABASE_URL` select the same local `quant_ai_research_upgrade_<suffix>` database with the schemas installed. It appends synthetic records, exercises PostgreSQL triggers and concurrent version selection, and executes 13 real native computations through baseline, candidate, holdout, full verification and idempotent adoption. It uses one deterministic instrument with complete weekday bars/features; no real AI, vendor downloads or broker calls are involved. It does not reset or delete the test database. These checks establish workflow and reproducibility, not investment performance.
 
-## Project-only research and explicit test-data cleanup
+## Topic ownership constraints and explicit test-data cleanup
 
-Every topic now requires a project and research kind. Fresh creation SQL has non-null columns; an existing disposable research workspace uses this explicitly authorized cleanup, which removes research records and applies both constraints in the same transaction. There is no startup migration, legacy-topic conversion or Alembic workflow.
+Every topic requires a storage owner and research kind. Independent conversations use dedicated internal projects. The historical cleanup below is separate from the conversation navigation upgrade. Fresh creation SQL has non-null columns; an existing disposable research workspace uses this explicitly authorized cleanup, which removes research records and applies both constraints in the same transaction. There is no startup migration, legacy-topic conversion or Alembic workflow.
 
 ```bash
 make research-project-reset > /tmp/research-cleanup-manifest.json
@@ -150,7 +150,7 @@ The opt-in cleanup integration tests use `RESEARCH_PROJECT_RESET_TEST_DATABASE_U
 
 ## Conversation task draft upgrade
 
-After the research, Codex, project and dual-path schemas are ready, explicitly add `research_task_drafts`. Every draft belongs to a project and stores the exact entry source, card revision, generating turn and promoted topic/first planning-turn references. Existing chat tables and execution state are reused. There is no Alembic or startup migration.
+After the research, Codex, project and dual-path schemas are ready, explicitly add `research_task_drafts`. Each draft retains its original conversation route and stores the exact entry source, card revision, generating turn and promoted topic/first planning-turn references. Existing chat tables and execution state are reused. There is no Alembic or startup migration.
 
 ```bash
 make research-task-draft-schema
@@ -166,6 +166,15 @@ Deploy backend, Codex worker and frontend together, preserving the platform logi
 Use a dedicated isolated database for validation. Intake-only real-model acceptance ends at an unapproved plan with research/engineering/backtest workers stopped; both Paper scheduler flags remain false. A separately approved engineering acceptance follows the signal runner procedure above. Report real calls, database transaction checks and intercepted browser fixtures separately, without acceptance records in the daily research database.
 
 The opt-in intake transaction test uses `RESEARCH_INTAKE_TEST_DATABASE_URL` pointing to a dedicated local `quant_research_chat_*` database with the current schema. Run `PYTHONPATH=backend:. .venv/bin/python -m unittest backend.tests.test_research_task_drafts.TaskDraftPostgresTests`. It covers concurrent first sends, automatic promotion with different request keys, and rollback when queuing fails. Keep its Codex worker stopped so synthetic queued turns cannot call a model.
+## Conversation query and membership upgrade
+
+1. Pause writes and workers and disable both paper scheduler switches. Run the read-only `make project-schema` and `make research-task-draft-schema` preflights. Record the actual database, schema, columns, project, draft, topic, chat and approval counts. Confirm there are no active calls. Review both scripts with the `--sql` commands above, including older renames, constraint replacements and column removals.
+2. Confirm the target and impact, obtain deployment authorization and restore a backup in an isolated database to verify it. Use the explicit apply commands above for projects first, then task drafts. No reset is required. There is no Alembic or automatic startup upgrade. Existing projects default to `research_projects.is_independent=false`. The nullable foreign key `research_task_drafts.assigned_project_id` starts empty and records the selected public project. Topic ownership takes precedence after promotion.
+3. Repeat the preflights to confirm no missing columns and verify counts, sample histories and approvals. Deploy API, workers and frontend together before resuming service. Missing columns return 503 with `research_schema_missing`. The page never creates tables. Roll back uncommitted failures. After commit, stop writes and restore the verified backup and matching binaries if recovery is needed.
+
+A browser session can request `GET /api/research/conversations?q=双底&independent_only=true`. Specify `project_id` instead for one project. The two filters are mutually exclusive. Set `include_archived=true` to include archives. The query is limited to 200 characters and pages to 20 entries. Batch recent IDs with `entry_ids=draft:<UUID>&entry_ids=topic:<UUID>` in groups of up to 20 without search, a non-default status view or offset. The response uses `current_project_id=null` for independent conversations, `intake_project_id` for the original draft route and `snippet` only for visible message matches.
+
+Omit `project_id` on start for an independent conversation. Supply `source_topic_id` to continue research, keeping the same project for project-owned work. Move a discussion with `PATCH /api/research/projects/{project_id}/drafts/{draft_id}/project`. After promotion use `PATCH /api/research/topics/{topic_id}/project`. Both require a browser session, CSRF and idempotency headers. Send `previous_project_id` (actual current owner ID) and `project_id` (destination project ID). On 409, refresh membership and check project availability and active calls.
 
 ## Conversation context and editable artifacts
 

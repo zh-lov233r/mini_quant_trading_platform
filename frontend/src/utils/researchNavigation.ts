@@ -1,4 +1,29 @@
 import type { ResearchGuide,ResearchPhase } from '@/types/research-topics';
+import type { ResearchNavigationItem } from '@/types/research-projects';
+
+export function conversationHref(item: Pick<ResearchNavigationItem,'topic_id'|'intake_project_id'|'draft_id'>) {
+  return item.topic_id ? `/research/${item.topic_id}` : `/research/projects/${item.intake_project_id}?draft_id=${item.draft_id}`;
+}
+
+export function continuationHref(sourceTopicId: string, projectId: string | null) {
+  return {pathname:'/research/new',query:{sourceTopicId,...(projectId ? {project_id:projectId} : {})}};
+}
+
+export function sourceConversationHref(kind: 'strategy'|'backtest', id: string, title: string, projectId: string | null) {
+  return {pathname:'/research/new',query:{
+    context_kind:kind,context_id:id,context_title:title,...(projectId ? {project_id:projectId} : {})
+  }};
+}
+
+export function recentConversationIds(stored: string | null, opened?: string): string[] {
+  let parsed: unknown;
+  try { parsed = JSON.parse(stored || '[]'); } catch { parsed = []; }
+  const ids: unknown[] = Array.isArray(parsed) ? parsed : [];
+  if (opened) ids.unshift(opened);
+  const valid = ids.filter((id): id is string => typeof id === 'string' &&
+    /^(draft|topic):[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id));
+  return [...new Set(valid)].slice(0,20);
+}
 export const researchTabs = ['overview', 'plan', 'evidence', 'conclusion', 'activity'] as const;
 export type ResearchTab = typeof researchTabs[number];
 export function researchActionHref(topicId:string,target:ResearchGuide['primary_target']):string{

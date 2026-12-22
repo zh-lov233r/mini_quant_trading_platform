@@ -100,7 +100,9 @@ def job_projection(db, job):
 
 def jobs(db, limit=20, offset=0, project_id=None):
     stmt = select(KnowledgeJob)
-    if project_id: stmt = stmt.where(KnowledgeJob.source_project_id == project_id)
+    if project_id:
+        projects.require_public(db, project_id)
+        stmt = stmt.where(KnowledgeJob.source_project_id == project_id)
     return dict(items=[job_projection(db, x) for x in db.scalars(stmt.order_by(KnowledgeJob.created_at.desc(), KnowledgeJob.id).limit(limit).offset(offset))],
         total=db.scalar(select(func.count()).select_from(stmt.subquery())), limit=limit, offset=offset)
 
@@ -148,7 +150,9 @@ def document(db, payload, key):
 
 def history_candidates(db, project_id=None, limit=20, offset=0, only_unprocessed=False):
     stmt = select(ResearchTopic)
-    if project_id: stmt = stmt.where(ResearchTopic.project_id == project_id)
+    if project_id:
+        projects.require_public(db, project_id)
+        stmt = stmt.where(ResearchTopic.project_id == project_id)
     values = []
     for topic in db.scalars(stmt.order_by(ResearchTopic.closed_at.desc(), ResearchTopic.id)):
         if not k._source_uris(db, topic): continue
@@ -159,7 +163,8 @@ def history_candidates(db, project_id=None, limit=20, offset=0, only_unprocessed
         except r.ResearchError as exc:
             frozen = None; status = 'protected'; reason = exc.code
         if only_unprocessed and status not in {'unprocessed', 'stale'}: continue
-        values.append(dict(topic_id=topic.id, title='Unavailable research source' if reason else topic.title, project_id=topic.project_id,
+        values.append(dict(topic_id=topic.id, title='Unavailable research source' if reason else topic.title,
+            project_id=frozen['project_id'] if frozen else projects.visible_id(db, topic.project_id),
             status=status, already_extracted=status in {'queued', 'extracted'},
             source_fingerprint=frozen['fingerprint'] if frozen else None, unavailable_reason=reason))
     return dict(items=values[offset:offset+limit], total=len(values), limit=limit, offset=offset)
@@ -193,6 +198,8 @@ def source_progress(db, frozen):
 
 def history_scan(db, payload, key):
     k.human(); projects.scope_lock(db)
+    if payload.project_id:
+        projects.require_public(db, str(payload.project_id))
     previous = db.scalar(select(KnowledgeJob).where(KnowledgeJob.idempotency_key == key))
     if previous:
         if previous.request_hash != r.canonical_hash(payload.model_dump(mode='json')): raise r.ResearchError('idempotency_conflict', 'Job key has different inputs')
@@ -241,12 +248,12 @@ def schedule_research(db, topic, plan):
         frozen = k.source(db, topic)
     except r.ResearchError as exc:
         job, _ = _new_job(db, 'research_extract', topic.title, key, dict(topic=topic.id, conclusion_id=conclusion.id),
-            source_project_id=topic.project_id, source_topic_id=topic.id, conversation_id=c.id, config_id=c.approved_config_id,
+            source_project_id=projects.visible_id(db, topic.project_id), source_topic_id=topic.id, conversation_id=c.id, config_id=c.approved_config_id,
             status='paused', block_reason=exc.code, manifest=dict(plan_id=plan.id, conclusion_id=conclusion.id))
         return job
     if existing_source(db, frozen): return None
     job, fresh = _new_job(db, 'research_extract', topic.title, key, dict(topic=topic.id, fingerprint=frozen['fingerprint']),
-        source_project_id=topic.project_id, source_topic_id=topic.id, conversation_id=c.id, config_id=c.approved_config_id,
+        source_project_id=frozen['project_id'], source_topic_id=topic.id, conversation_id=c.id, config_id=c.approved_config_id,
         manifest=dict(plan_id=plan.id, conclusion_id=conclusion.id, sources=[frozen]))
     if fresh:
         task = AITask(topic_id=topic.id, task_type='extract_knowledge', executor_type='platform_codex',

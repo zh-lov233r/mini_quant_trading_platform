@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import defer
 from src.models.tables import (AITask, ExperimentRound, ExperimentTrial,
-    ResearchExperiment, ResearchPlan, ResearchStep, ResearchTopic, Strategy, StrategyRun)
+    ResearchExperiment, ResearchPlan, ResearchProject, ResearchStep, ResearchTopic, Strategy, StrategyRun)
 from src.research import service as s
 
 
@@ -164,12 +164,15 @@ def detail(db, topic_id):
     """Browser bootstrap: never serialize frozen contexts or historical panel bodies."""
     topic = s.get(db, ResearchTopic, topic_id)
     origin = topic.creation_context
+    project = s.get(db, ResearchProject, topic.project_id)
     summary = summaries(db, [topic], include_candidates=True)[topic_id]
     plan = db.get(ResearchPlan, topic.current_plan_id) if topic.current_plan_id else None
     step = db.get(ResearchStep, summary['step_id']) if summary['step_id'] else None
     return s.bounded({
-        'topic': {key: getattr(topic, key) for key in ('id', 'title', 'question', 'hypothesis', 'status',
+        'topic': {**{key: getattr(topic, key) for key in ('id', 'title', 'question', 'hypothesis', 'status',
             'project_id', 'research_kind', 'baseline_strategy_id', 'current_plan_id', 'source', 'created_at', 'updated_at', 'closed_at')},
+            'current_project_id': None if project.is_independent else project.id,
+            'codex_promoted': bool(origin.get('promoted_by_turn_id'))},
         'source': summary['source'], 'summary': summary, 'cumulative_budget': summary['cumulative_budget'],
         'intake': {'project_id': origin['project_conversation_id'], 'draft_id': origin['task_draft_id']} if origin.get('task_draft_id') else None,
         'plan': {key: getattr(plan, key) for key in ('id', 'revision', 'approved_at')} if plan else None,

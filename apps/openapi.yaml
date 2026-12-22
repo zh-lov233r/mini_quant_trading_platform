@@ -4299,6 +4299,7 @@ paths:
       tags:
         - research-topics
       summary: Membership
+      description: Move a topic and return only its identifier and project membership, excluding research snapshots.
       operationId: membership_api_research_topics__topic_id__project_patch
       parameters:
         - name: topic_id
@@ -4328,7 +4329,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TopicOut'
+                $ref: '#/components/schemas/TopicMembership'
         '422':
           description: Validation Error
           content:
@@ -5943,6 +5944,57 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/projects/{project_id}/drafts/{draft_id}/project:
+    patch:
+      tags:
+        - research-projects
+      summary: Assign draft
+      description: Move an independent discussion into an active project. The path retains the original intake ID. Supply the expected current owner and the target in the body. Requires a browser session and CSRF header.
+      operationId: assign_draft_api_research_projects__project_id__drafts__draft_id__project_patch
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Project Id
+        - name: draft_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Draft Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MembershipInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDraftOut'
+        '409':
+          description: Stale ownership, an active turn, a promoted discussion or an archived target
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/research/projects/{project_id}/drafts/{draft_id}/workspace:
     get:
       tags:
@@ -6320,20 +6372,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-  /api/research/projects/{project_id}/research:
+  /api/research/conversations:
     get:
       tags:
         - research-projects
       summary: Research Navigation
-      operationId: research_navigation_api_research_projects__project_id__research_get
+      description: >
+        Browser session required. Search project names, titles, questions and visible user and assistant messages.
+        Results use activity time descending and entry ID ascending. Archived conversations are hidden by default.
+        Use either project_id or independent_only. For a batch refresh, repeat entry_ids (draft:UUID or topic:UUID)
+        without a search term, non-default view or offset. Restore local opening order on the client.
+      operationId: research_navigation_api_research_conversations_get
       parameters:
         - name: project_id
-          in: path
-          required: true
+          in: query
+          required: false
           schema:
-            type: string
-            format: uuid
+            anyOf:
+              - type: string
+                format: uuid
+              - type: 'null'
             title: Project Id
+        - name: independent_only
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+            title: Independent Only
+        - name: include_archived
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+            title: Include Archived
         - name: q
           in: query
           required: false
@@ -8615,7 +8688,9 @@ components:
           type: string
           title: Title
         project_id:
-          type: string
+          anyOf:
+            - type: string
+            - type: 'null'
           title: Project Id
         status:
           type: string
@@ -19039,6 +19114,20 @@ components:
             oneOf:
               - $ref: "#/components/schemas/OrderResponse"
               - $ref: "#/components/schemas/FreeFormObject"
+    TopicMembership:
+      properties:
+        id:
+          type: string
+          title: Id
+        project_id:
+          type: string
+          title: Project Id
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - project_id
+      title: TopicMembership
     MembershipInput:
       properties:
         project_id:
@@ -19610,10 +19699,14 @@ components:
           type: string
           title: Topic Title
         project_id:
-          type: string
+          anyOf:
+            - type: string
+            - type: 'null'
           title: Project Id
         project_name:
-          type: string
+          anyOf:
+            - type: string
+            - type: 'null'
           title: Project Name
         plan_id:
           anyOf:
@@ -20339,12 +20432,14 @@ components:
           maxItems: 50
           title: Context References
         project_id:
+          description: Omit or send null to start an independent conversation.
           anyOf:
             - type: string
               format: uuid
             - type: 'null'
           title: Project Id
         source_topic_id:
+          description: A completed accessible source in the selected project or a completed independent source when no project is selected.
           anyOf:
             - type: string
               format: uuid
@@ -20388,6 +20483,16 @@ components:
         project_id:
           type: string
           title: Project Id
+        current_project_id:
+          description: Public project ID, null for independent conversations.
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Current Project Id
+        codex_promoted:
+          description: True only when a recorded Codex turn promoted this draft to a topic.
+          type: boolean
+          title: Codex Promoted
         source_topic_id:
           anyOf:
             - type: string
@@ -20456,6 +20561,8 @@ components:
       required:
         - id
         - project_id
+        - current_project_id
+        - codex_promoted
         - source_topic_id
         - revision
         - research_kind
@@ -20570,6 +20677,7 @@ components:
     ResearchStarted:
       properties:
         project_id:
+          description: Original intake route ID, including for independent conversations.
           type: string
           title: Project Id
         draft_id:
@@ -21417,6 +21525,16 @@ components:
         project_id:
           type: string
           title: Project Id
+        current_project_id:
+          description: Public project ID, null for independent conversations.
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Current Project Id
+        codex_promoted:
+          description: True only when a recorded Codex turn promoted this draft to a topic.
+          type: boolean
+          title: Codex Promoted
         research_kind:
           type: string
           enum:
@@ -21464,6 +21582,8 @@ components:
         - hypothesis
         - status
         - project_id
+        - current_project_id
+        - codex_promoted
         - research_kind
         - baseline_strategy_id
         - current_plan_id
@@ -21622,6 +21742,33 @@ components:
         project_id:
           type: string
           title: Project Id
+        current_project_id:
+          description: Public project ID, null for independent conversations.
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Current Project Id
+        project_name:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Project Name
+        intake_project_id:
+          description: Original project ID for the draft URL, unchanged on transfer.
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Intake Project Id
+        archived:
+          type: boolean
+          title: Archived
+        snippet:
+          description: Visible message excerpt, null if no matching message.
+          anyOf:
+            - type: string
+              maxLength: 200
+            - type: 'null'
+          title: Snippet
         kind:
           type: string
           enum:
@@ -21657,6 +21804,11 @@ components:
         - draft_id
         - topic_id
         - project_id
+        - current_project_id
+        - project_name
+        - intake_project_id
+        - archived
+        - snippet
         - kind
         - title
         - stage

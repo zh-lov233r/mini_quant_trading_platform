@@ -169,6 +169,24 @@ class ProjectAssetTests(unittest.TestCase):
                 result = client.post('/api/strategies', json=body, headers={'X-Research-CSRF': token, 'Idempotency-Key': 'browser-create'})
             self.assertEqual(result.status_code, 201, result.text)
 
+    def test_overview_attributes_only_each_moved_intake_to_the_current_project(self):
+        original, independent = self.other_project(), self.other_project()
+        self.db.get(ResearchProject, independent).is_independent = True
+        topic, _, _ = self.plan(self.strategy())
+        for owner in (original, independent):
+            self.db.add(CodexConversation(id=owner, project_id=owner))
+        for owner, tokens, membership in [(original, 10, {}), (original, 20, {'topic_id': topic.id}),
+                (independent, 40, {'assigned_project_id': self.project_id})]:
+            draft = ResearchTaskDraft(project_id=owner, initial_text='Question', **membership)
+            self.db.add(draft)
+            self.db.flush()
+            self.db.add(CodexTurn(conversation_id=owner, config_id=str(uuid4()), generation=1,
+                kind='chat', status='completed', user_text='Question', started_at=self.now,
+                context_manifest={'task_draft_id': draft.id}, usage={'total': {'totalTokens': tokens}}))
+        self.db.commit()
+        self.assertEqual(assets.overview(self.db, original)['tokens']['manual']['total_tokens'], 10)
+        self.assertEqual(assets.overview(self.db, self.project_id)['tokens']['manual']['total_tokens'], 60)
+
     def test_overview_counts_retries_all_trials_and_unknown_usage(self):
         from datetime import date
         strategy = self.strategy()

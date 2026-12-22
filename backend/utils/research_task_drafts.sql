@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS research_task_drafts (
 	id VARCHAR(64) NOT NULL, 
 	project_id VARCHAR(64) NOT NULL, 
+	assigned_project_id VARCHAR(64),
 	source_topic_id VARCHAR(64), 
 	config_id VARCHAR(64), 
 	revision INTEGER NOT NULL, 
@@ -17,6 +18,7 @@ CREATE TABLE IF NOT EXISTS research_task_drafts (
 	PRIMARY KEY (id), 
 	CONSTRAINT ck_task_draft_kind CHECK (research_kind IN ('new_strategy','improve_strategy','diagnosis','signal_effectiveness','strategy_comparison')), 
 	FOREIGN KEY(project_id) REFERENCES research_projects (id), 
+	FOREIGN KEY(assigned_project_id) REFERENCES research_projects (id),
 	FOREIGN KEY(source_topic_id) REFERENCES research_topics (id), 
 	FOREIGN KEY(config_id) REFERENCES codex_configurations (id), 
 	FOREIGN KEY(generated_by_turn_id) REFERENCES codex_turns (id), 
@@ -27,6 +29,7 @@ CREATE TABLE IF NOT EXISTS research_task_drafts (
 	FOREIGN KEY(initial_turn_id) REFERENCES codex_turns (id)
 );
 CREATE INDEX IF NOT EXISTS ix_research_task_drafts_project_id ON research_task_drafts (project_id);
+ALTER TABLE research_task_drafts ADD COLUMN IF NOT EXISTS assigned_project_id varchar(64) REFERENCES research_projects(id);
 ALTER TABLE research_task_drafts ADD COLUMN IF NOT EXISTS subjects jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE research_task_drafts ADD COLUMN IF NOT EXISTS promoted_by_turn_id varchar(64) REFERENCES codex_turns(id);
 ALTER TABLE research_task_drafts ADD COLUMN IF NOT EXISTS source_topic_id varchar(64) REFERENCES research_topics(id);

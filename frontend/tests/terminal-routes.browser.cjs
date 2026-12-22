@@ -20,7 +20,7 @@ const dynamic={
 };
 function files(dir){return fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(path.join(dir,e.name)):[path.join(dir,e.name)]);}
 const pages=path.resolve(__dirname,'../src/pages');
-const routes=files(pages).filter(p=>p.endsWith('.tsx')&&!path.basename(p).startsWith('_')).map(p=>'/'+path.relative(pages,p).replace(/\.tsx$/,'').replace(/(^|\/)index$/,'')).sort();
+const routes=files(pages).filter(p=>p.endsWith('.tsx')&&!path.basename(p).startsWith('_')).map(p=>'/'+path.relative(pages,p).split(path.sep).join('/').replace(/\.tsx$/,'').replace(/(^|\/)index$/,'')).sort();
 test('all Pages Router routes: bilingual terminal layout at 1440, 1024 and 390',async()=>{
  fs.mkdirSync(output,{recursive:true});const browser=await chromium.launch({channel:'chrome',headless:true});const records=[],failures=[];
  try{for(const locale of ['zh-CN','en-US']){

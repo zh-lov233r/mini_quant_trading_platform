@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS research_projects (
 	id VARCHAR(64) NOT NULL,
+	is_independent BOOLEAN DEFAULT false NOT NULL,
 	name VARCHAR(160) NOT NULL,
 	goal TEXT NOT NULL,
 	background TEXT NOT NULL,

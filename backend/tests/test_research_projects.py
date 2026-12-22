@@ -48,7 +48,7 @@ class ProjectTests(TestCase):
     def test_membership_filter_and_idempotent_project_creation(self):
         project = self.project(); self.assertEqual(project, self.project())
         previous = self.db.get(ResearchTopic, self.topic).project_id
-        self.assign(project)
+        self.assertEqual(self.assign(project), {'id': self.topic, 'project_id': project})
         self.assertEqual(workspace.list_workspace_topics(self.db, project_id=project)['total'], 1)
         self.assertEqual(workspace.list_workspace_topics(self.db, project_id=previous)['total'], 0)
         self.assertEqual(p.detail(self.db, project)['project']['topic_count'], 1)

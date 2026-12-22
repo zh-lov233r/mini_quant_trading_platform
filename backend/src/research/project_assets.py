@@ -92,11 +92,11 @@ def _relationships(db, project_id):
     derived = defaultdict(list)
     topics = {topic.id: topic for topic in db.scalars(select(ResearchTopic).where(ResearchTopic.project_id == project_id))}
     inputs = defaultdict(set)
-    for draft in db.scalars(select(ResearchTaskDraft).where(ResearchTaskDraft.project_id == project_id,
+    for draft in db.scalars(select(ResearchTaskDraft).where(func.coalesce(ResearchTaskDraft.assigned_project_id, ResearchTaskDraft.project_id) == project_id,
             ResearchTaskDraft.topic_id.is_(None))):
         for identity in _subject_ids(draft.subjects):
             derived[identity].append({'kind': 'research', 'id': draft.id,
-                'title': draft.initial_text[:160], 'href': f'/research/projects/{project_id}?draft_id={draft.id}'})
+                'title': draft.initial_text[:160], 'href': f'/research/projects/{draft.project_id}?draft_id={draft.id}'})
     for topic in topics.values():
         if topic.baseline_strategy_id: inputs[topic.id].add(topic.baseline_strategy_id)
         if topic.source.get('type') == 'strategy': inputs[topic.id].add(UUID(topic.source['id']))
@@ -187,8 +187,16 @@ def overview(db, project_id):
     knowledge_turns = select(KnowledgeJobStep.turn_id).join(KnowledgeJob,
         KnowledgeJob.id == KnowledgeJobStep.job_id).where((KnowledgeJob.source_project_id == project_id) |
             (KnowledgeJobStep.sources[0]['project_id'].as_string() == project_id))
-    turns = list(db.execute(select(CodexTurn.kind, CodexTurn.usage).where(
-        CodexTurn.conversation_id.in_(conversation_ids) | CodexTurn.id.in_(knowledge_turns), CodexTurn.started_at.is_not(None))))
+    # An intake conversation may contain unrelated drafts. Attribute a bound
+    # turn to its current draft/topic owner, never to the entire original project.
+    draft = ResearchTaskDraft
+    intake = (draft.project_id == CodexTurn.conversation_id) & (
+        draft.id == CodexTurn.context_manifest['task_draft_id'].as_string())
+    owned = (draft.topic_id.in_(topic_ids) | (draft.topic_id.is_(None) &
+        (func.coalesce(draft.assigned_project_id, draft.project_id) == project_id)))
+    turns = list(db.execute(select(CodexTurn.kind, CodexTurn.usage).outerjoin(draft, intake).where(
+        (draft.id.is_(None) & CodexTurn.conversation_id.in_(conversation_ids)) | owned |
+        CodexTurn.id.in_(knowledge_turns), CodexTurn.started_at.is_not(None))))
     from src.knowledge.service import project_counts
     return {'strategies': {'family_count': page['total'], 'version_count': page['version_count'],
             'manual_version_count': sum(v['manual_link'] is not None for v in versions),

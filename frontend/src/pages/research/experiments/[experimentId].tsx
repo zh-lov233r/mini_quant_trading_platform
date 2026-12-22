@@ -39,6 +39,7 @@ import AppShell from "@/components/AppShell";
 import Badge from "@/components/Badge";
 import { DialogGroup as ContextGroup, DialogLink as ContextLink, DialogLinks as ContextLinks, DialogStack as ContextStack, DialogStat as ContextStat, DialogStats as ContextStats, WorkspaceConfirmDialog, WorkspaceDialog } from "@/components/workspace/WorkspaceDialog";
 import { DenseDataTable } from "@/components/workspace/DenseDataTable";
+import { researchNavigationMessages } from "@/i18n/messages/research-navigation";
 import { useI18n } from "@/i18n/provider";
 import type {
   ExperimentCandidate,
@@ -220,7 +221,7 @@ export default function ResearchExperimentPage() {
       {error||query.error||workQuery.error ? <p role="alert" className={surface.surface3}>{error||query.error||workQuery.error}</p> : null}
       {query.data?.partialErrors.map((message,index)=><p role="alert" className={styles.error} key={index}>{message}</p>)}
       {!work ? <p>{workQuery.error||f.loading}</p> : <div className={dockStyles.layout}><div className={styles.stack}>
-        <nav className={styles.contextBar} aria-label={f.source}><Link href='/research'>{isZh?'研究':'Research'}</Link>{work.project_id&&<Link href={`/research/projects/${work.project_id}`}>{work.project_name}</Link>}<Link href={safeResearchReturn(router.query.returnTo,`/research/${work.topic_id}`)}>{work.topic_title}</Link><span>{f.currentRound} R{work.round_progress?.ordinal??'—'} · {isZh?'方案':'Plan'} v{work.plan_revision??'—'}</span></nav>
+        <nav className={styles.contextBar} aria-label={f.source}><Link href='/research'>{isZh?'研究':'Research'}</Link>{work.project_id?<Link href={`/research/projects/${work.project_id}`}>{work.project_name}</Link>:<span>{researchNavigationMessages[locale].independent}</span>}<Link href={safeResearchReturn(router.query.returnTo,`/research/${work.topic_id}`)}>{work.topic_title}</Link><span>{f.currentRound} R{work.round_progress?.ordinal??'—'} · {isZh?'方案':'Plan'} v{work.plan_revision??'—'}</span></nav>
         {!work.is_current_plan&&<p role='status'>{f.history}</p>}
         <nav className={styles.tabs} role='tablist' aria-label={work.name}>{experimentTabs.map((value,i)=><Button type="submit" variant="secondary" key={value} id={domId(`experiment-tab-${value}`)} role='tab' aria-selected={tab===value} aria-controls={domId(`experiment-panel-${tab}`)} tabIndex={tab===value?0:-1} className={styles.button} onClick={()=>changeQuery({tab:value})} onKeyDown={event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?3:(i+(event.key==='ArrowRight'?1:3))%4;changeQuery({tab:experimentTabs[next]});document.getElementById(domId(`experiment-tab-${experimentTabs[next]}`))?.focus();}}>{f[value]}</Button>)}</nav>
         <div role='tabpanel' id={domId(`experiment-panel-${tab}`)} aria-labelledby={domId(`experiment-tab-${tab}`)} className={styles.stack}>

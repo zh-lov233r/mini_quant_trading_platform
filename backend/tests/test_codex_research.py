@@ -133,13 +133,16 @@ class ChatTests(TestCase):
 class BrowserSecurityTests(TestCase):
     def test_thread_preapproves_only_its_scoped_mcp_allowlist(self):
         server = SimpleNamespace(cwd='/tmp/quant-test')
-        turn = SimpleNamespace(conversation_id='conversation', id='turn', generation=1)
+        turn = SimpleNamespace(conversation_id='conversation', id='turn', generation=1, context_manifest={'project': {'id': 'assigned'}})
         config = SimpleNamespace(model='a', effort='low')
         for kind, allowed in [('topic', PLATFORM_TOOLS), ('project', PROJECT_TOOLS)]:
             with self.subTest(kind=kind):
                 with patch.dict(os.environ, {'QUANT_ENGINEERING_ROOT': '/tmp/quant-custom-engineering'}):
                     params = thread_parameters(server, turn, config, kind)
                 quant = params['config']['mcp_servers']['quant']
+                if kind == 'project':
+                    self.assertIn('Bound project: assigned.', params['developerInstructions'])
+                    self.assertEqual(quant['env']['QUANT_CODEX_CONVERSATION_ID'], 'conversation')
                 self.assertEqual(quant['env']['QUANT_ENGINEERING_ROOT'], os.path.realpath('/tmp/quant-custom-engineering'))
                 self.assertEqual(quant['enabled_tools'], sorted(allowed))
                 self.assertEqual(quant['tools'], {name: {'approval_mode': 'approve'} for name in allowed})

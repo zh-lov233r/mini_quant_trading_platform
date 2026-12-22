@@ -3,7 +3,7 @@ from unittest import TestCase
 from uuid import uuid4
 from sqlalchemy import event, select
 from backend.tests import test_research_controller as fixtures
-from src.models.tables import AITask, CodexConversation, CodexTurn, CodexRuntime, ResearchTopic, ResearchPlan, ExperimentTrial, ResearchConclusion
+from src.models.tables import AITask, CodexConversation, CodexTurn, CodexRuntime, ResearchProject, ResearchTopic, ResearchPlan, ExperimentTrial, ResearchConclusion
 from src.research import workbench, workspace
 from src.research.service import ResearchError
 from src.research.schemas import ExperimentWorkspaceOut, WorkspaceSummaryOut
@@ -68,6 +68,11 @@ class WorkbenchTests(TestCase):
         self.assertEqual(data.summary.budget.limit,12)
         self.assertEqual(data.round_progress.total,len(list(self.db.scalars(select(ExperimentTrial).where(ExperimentTrial.experiment_id==step.experiment_id)))))
         self.assertEqual(data.round_progress.completed,0)
+        self.assertEqual(data.project_id, self.project_id)
+        self.db.get(ResearchProject, self.project_id).is_independent = True
+        self.db.commit()
+        standalone = ExperimentWorkspaceOut(**workbench.experiment_workspace(self.db, step.experiment_id))
+        self.assertEqual((standalone.project_id, standalone.project_name), (None, None))
 
     def test_workspace_projections_do_not_load_full_reports(self):
         step=self.start();identity=step.experiment_id;topic_id=self.topic['id']

@@ -7,7 +7,7 @@ for(const locale of ['zh-CN','en-US'])test(`research organization and lazy panel
   const zh=locale==='zh-CN',context=await browser.newContext({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
   await context.addInitScript(value=>localStorage.setItem('quant-trading-system.locale',value),locale);
   const second={...F.project,id:F.id(2800),name:'Second project',navigation_title:'Second progress'};
-  const entries=Array.from({length:25},(_,i)=>({entry_id:`topic:${F.id(2900+i)}`,topic_id:F.id(2900+i),draft_id:null,project_id:F.project.id,kind:'topic',title:`Research ${String(i).padStart(2,'0')}`,stage:'planning',notice:i===2?'concluded':i===3?'cancelled':i%2?'awaiting_approval':'ai_working',ai_state:'idle',needs_attention:!!(i%2),progressing:!(i%2),last_activity_at:F.now}));
+  const entries=Array.from({length:25},(_,i)=>({entry_id:`topic:${F.id(2900+i)}`,topic_id:F.id(2900+i),draft_id:null,project_id:F.project.id,current_project_id:F.project.id,project_name:F.project.name,intake_project_id:null,archived:false,snippet:null,kind:'topic',title:`Research ${String(i).padStart(2,'0')}`,stage:'planning',notice:i===2?'concluded':i===3?'cancelled':i%2?'awaiting_approval':'ai_working',ai_state:'idle',needs_attention:!!(i%2),progressing:!(i%2),last_activity_at:F.now}));
   const current={...entries[0],entry_id:`topic:${F.topic.id}`,topic_id:F.topic.id,title:F.topic.title};entries[0]=current;
   const gets=[],writes=[],errors=[];let fail=false;
   await context.route('**/api/**',async route=>{
@@ -21,10 +21,12 @@ for(const locale of ['zh-CN','en-US'])test(`research organization and lazy panel
    let body;
    if(p==='/api/research/projects')body={items:[F.project,second],total:2,offset:0,limit:20};
    else if(p===`/api/research/projects/${second.id}`)body={project:second,overview:F.projectOverview,current_summary:null,counts:{},previews:{attention:[],progressing:[],conclusions:[]}};
-   else if(p.endsWith('/research')&&p.startsWith('/api/research/projects/')){
-    let list=p.includes(second.id)?[]:entries;
+   else if(p==='/api/research/conversations'){
+    let list=url.searchParams.get('project_id')===second.id||url.searchParams.get('independent_only')==='true'?[]:entries;
     const ids=url.searchParams.getAll('entry_ids'),q=url.searchParams.get('q')||'',view=url.searchParams.get('view')||'all',offset=Number(url.searchParams.get('offset')||0);
-    list=list.filter(item=>ids.length?ids.includes(item.entry_id):item.title.includes(q)&&(view==='all'||view==='attention'&&item.needs_attention||view==='running'&&item.progressing));
+    if(url.searchParams.get('include_archived')==='true')list=[...list,{...entries[0],entry_id:'topic:'+F.id(9991),topic_id:F.id(9991),archived:true,title:'Archived research'}];
+    if(q==='20 day exit')list=list.map((item,i)=>i===22?{...item,snippet:'Why use a 20 day exit?'}:item);
+    list=list.filter(item=>ids.length?ids.includes(item.entry_id):(item.title.includes(q)||item.snippet?.includes(q))&&(view==='all'||view==='attention'&&item.needs_attention||view==='running'&&item.progressing));
     const limit=Number(url.searchParams.get('limit')||20);body={items:list.slice(offset,offset+limit),total:list.length,offset,limit};
    }else body=F.response(url);
    return route.fulfill({headers,body:JSON.stringify(body)});
@@ -34,35 +36,44 @@ for(const locale of ['zh-CN','en-US'])test(`research organization and lazy panel
   const active=()=>page.locator('[data-workspace-tab]:not([hidden])');
   const nav=()=>active().getByRole('navigation',{name:zh?'项目与研究':'Projects and research',exact:true});
   await active().locator('textarea').first().fill('Keep main input');
-  await nav().locator('[data-research-entry]').first().waitFor();
-  assert.equal(await nav().locator('[data-research-entry]').count(),5);
-  assert.equal(await nav().locator('[data-research-status=concluded]').getAttribute('data-tone'),'success');
-  assert.equal(await nav().locator('[data-research-status=cancelled]').getAttribute('data-tone'),'warning');
-  for(const key of ['Home','ArrowLeft','ArrowLeft','ArrowLeft','ArrowLeft','ArrowLeft','ArrowLeft','Home','End']){
+  const tree=nav().locator('[data-project-tree]'),branch=tree.locator(`[data-project-id="${F.project.id}"]`);
+  const entriesInProject=branch.locator('[data-research-entry]');
+  await entriesInProject.nth(7).waitFor();
+  assert.equal(await branch.locator('[data-research-status=concluded]').getAttribute('data-tone'),'success');
+  assert.equal(await branch.locator('[data-research-status=cancelled]').getAttribute('data-tone'),'warning');
+  assert.equal(await nav().getByRole('link',{name:zh?'新建对话':'New conversation',exact:true}).getAttribute('href'),'/research/new');
+  assert.equal(await branch.getByRole('link',{name:/在此项目中新建对话|New conversation in this project/}).getAttribute('href'),`/research/new?project_id=${F.project.id}`);
+  for(const key of ['Home','ArrowLeft','End']){
    await page.getByRole('separator').first().press(key);
-   await page.waitForFunction(()=>{const nav=document.querySelector('[data-workspace-tab]:not([hidden]) nav[aria-label]');const tab=nav?.querySelector('[role=tab]');return tab&&Math.abs(tab.getBoundingClientRect().width-tab.parentElement.clientWidth)<2;});
-   assert.equal(await nav().getByRole('tab').first().locator('strong').evaluate(node=>getComputedStyle(node).whiteSpace),'nowrap');
+   assert.equal(await entriesInProject.first().locator('strong').evaluate(node=>getComputedStyle(node).whiteSpace),'nowrap');
+   assert(await entriesInProject.first().locator('small').isVisible());
+   assert.equal(await branch.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true);
   }
   assert.equal(gets.filter(p=>p.includes('/panels/')).length,0);
   assert.equal(gets.filter(p=>p===`/api/research/topics/${F.topic.id}`).length,1);
   await page.screenshot({path:(fs.mkdirSync(out,{recursive:true}),`${out}/after-workspace-${locale}.png`)});
-  const before=page.url();await nav().getByRole('tab',{name:/Second progress/}).click();
+  const before=page.url(),secondBranch=tree.locator(`[data-project-id="${second.id}"] > button[aria-expanded]`);
+  await secondBranch.click();assert.equal(await secondBranch.getAttribute('aria-expanded'),'true');
   assert.equal(page.url(),before);assert.equal(await active().locator('textarea').first().inputValue(),'Keep main input');
-  await nav().getByRole('button',{name:zh?'定位当前研究':'Locate current research',exact:true}).click();
-  await nav().locator('[data-research-entry]').first().waitFor();
-  await nav().getByRole('textbox',{name:zh?'搜索当前项目研究':'Search research in this project'}).fill('Research 24');
-  await nav().locator('[data-research-entry]').filter({hasText:'Research 24'}).waitFor();
-  assert.equal(await nav().locator('[data-research-entry]').count(),1);
-  await nav().getByText(zh?'当前研究（不计入筛选结果）':'Current research (outside results)',{exact:true}).waitFor();
-  await nav().getByRole('textbox',{name:zh?'搜索当前项目研究':'Search research in this project'}).fill('');
-  await page.waitForFunction(()=>document.querySelectorAll('[data-workspace-tab]:not([hidden]) [data-research-entry]').length===5);
-  assert.equal(await nav().getByRole('combobox').count(),0);
-  assert.equal(await nav().getByRole('button',{name:zh?'下一页':'Next',exact:true}).count(),0);
-  assert.equal(await nav().getByRole('link',{name:zh?'项目概览':'Project overview',exact:true}).count(),0);
-  assert.equal(await nav().locator('[data-research-entry] [data-research-status]').count(),5);
-  await nav().getByRole('button',{name:zh?'全部项目':'All projects',exact:true}).click();
-  await page.getByRole('button',{name:/Second progress Second project/}).click();assert.equal(page.url(),before);
-  await nav().getByRole('button',{name:zh?'定位当前研究':'Locate current research',exact:true}).click();assert.equal(await nav().locator('[data-research-entry]').count(),5);
+  await branch.getByRole('button',{name:zh?'加载更多':'Load more',exact:true}).click();
+  await entriesInProject.nth(15).waitFor();
+  await branch.locator(':scope > button[aria-expanded]').click();
+  await nav().getByRole('button',{name:zh?'定位当前':'Locate current',exact:true}).click();
+  await branch.locator('[aria-current=page]').waitFor();
+  assert.equal(await secondBranch.getAttribute('aria-expanded'),'true');
+  await nav().getByRole('button',{name:zh?'全部对话':'All conversations',exact:true}).click();
+  const dialog=page.getByRole('dialog'),search=dialog.getByRole('searchbox');
+  await search.fill('Research 24');
+  await dialog.locator('[data-research-entry]').filter({hasText:'Research 24'}).waitFor();
+  assert.equal(await dialog.locator('[data-research-entry]').count(),1);
+  await search.fill('20 day exit');
+  await dialog.getByText('Why use a 20 day exit?',{exact:true}).waitFor();
+  await search.fill('Archived research');
+  await dialog.getByText(zh?'没有匹配的对话。':'No matching conversations.',{exact:true}).waitFor();
+  await dialog.getByRole('checkbox',{name:zh?'包含已归档':'Include archived'}).check();
+  await dialog.locator('[data-research-entry]').filter({hasText:'Archived research'}).waitFor();
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  assert.equal(page.url(),before);
   await page.getByRole('button',{name:zh?'显示详情':'Show details',exact:true}).click();
   await active().getByRole('button',{name:zh?'方案':'Plan',exact:true}).first().click();
   const feedback=active().locator('aside textarea');await feedback.fill('Keep revision feedback');

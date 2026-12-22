@@ -28,7 +28,7 @@ test('a source-plan link opens the requested historical revision in its topic', 
  } finally { await browser.close(); }
 });
 
-test('strategy and backtest research require a project and paginate within the source',async()=>{
+test('strategy and backtest research support both ownership choices and paginate within the source',async()=>{
  const browser=await chromium.launch({channel:'chrome',headless:true});
  try{
   for(const source of ['strategy','backtest']){
@@ -42,7 +42,7 @@ test('strategy and backtest research require a project and paginate within the s
     requests.push({path:p,method,query:Object.fromEntries(u.searchParams),input:r.postData()?JSON.parse(r.postData()):null});
     let body;
     if(p==='/api/research/projects/start')body={project_id:F.project.id,draft_id:F.id(700),turn_id:F.id(701)};
-    else if(p.endsWith('/drafts/'+F.id(700)+'/workspace'))body={draft:{id:F.id(700),project_id:F.project.id,revision:1,research_kind:null,subjects:[{kind:source,id:sourceId,name:F.strategy.name,version:1}],initial_text:'验证来源版本的研究归属',proposal:null,topic_id:null,initial_turn_id:null,handoff_status:'intake',handoff_error:null,source_topic_id:null,created_at:F.now,updated_at:F.now},conversation_id:F.project.id,conversation_kind:'project',chat:{...F.chatState,current_turn:null}};
+    else if(p.endsWith('/drafts/'+F.id(700)+'/workspace'))body={draft:{id:F.id(700),project_id:F.project.id,current_project_id:source==='strategy'?F.project.id:null,codex_promoted:false,revision:1,research_kind:null,subjects:[{kind:source,id:sourceId,name:F.strategy.name,version:1}],initial_text:'验证来源版本的研究归属',proposal:null,topic_id:null,initial_turn_id:null,handoff_status:'intake',handoff_error:null,source_topic_id:null,created_at:F.now,updated_at:F.now},conversation_id:F.project.id,conversation_kind:'project',chat:{...F.chatState,current_turn:null}};
     else if(p.includes('/drafts/')&&p.endsWith('/messages'))body={items:[],total:0,offset:0,limit:10};
     else if(p.endsWith('/events'))return route.fulfill({status:200,headers:{...headers,'content-type':'text/event-stream'},body:':fixture\n\n'});
     else if(p==='/api/research/topics'&&method==='POST')body={...F.topic,...requests.at(-1).input};
@@ -63,14 +63,20 @@ test('strategy and backtest research require a project and paginate within the s
    assert(await related.getByRole('button',{name:'下一页',exact:true}).isDisabled());
    assert.equal(await related.locator('a[href^="/research?"]').count(),0);
    assert(requests.some(r=>r.path==='/api/research/topics'&&r.query.offset==='5'&&r.query.source_type===source&&r.query.source_id===sourceId));
-   await page.getByRole('button',{name:'添加到研究',exact:true}).click();await page.getByRole('dialog').getByRole('link',{name:'新建研究',exact:true}).click();
-   await page.getByRole('button',{name:'加入已有项目',exact:true}).click();
-   await page.getByLabel('你想研究什么？',{exact:true}).fill('验证来源版本的研究归属');assert(await page.getByRole('button',{name:'发送并开始讨论',exact:true}).isDisabled());
-   await page.getByRole('combobox',{name:'所属项目',exact:true}).click();await page.getByRole('option',{name:F.project.name,exact:true}).click();
+   await page.getByRole('button',{name:'添加到研究',exact:true}).click();
+   const dialog=page.getByRole('dialog'),independent=dialog.getByRole('checkbox',{name:'独立对话'});
+   assert(await independent.isChecked());
+   if(source==='strategy'){
+    await independent.uncheck();
+    await dialog.getByRole('combobox',{name:'所属项目',exact:true}).click();
+    await page.getByRole('option',{name:F.project.name,exact:true}).click();
+   }
+   await dialog.getByRole('link',{name:'新建研究',exact:true}).click();
+   await page.getByLabel('你想研究什么？',{exact:true}).fill('验证来源版本的研究归属');
    await page.getByText('后续消息持续参考；不会自动用于实验审批。',{exact:true}).waitFor();
    await page.getByRole('button',{name:'发送并开始讨论',exact:true}).click();await page.waitForURL(`**/research/projects/${F.project.id}?draft_id=${F.id(700)}`);
    const created=requests.find(r=>r.path==='/api/research/projects/start'&&r.method==='POST').input;
-   assert.equal(created.project_id,F.project.id);assert.deepEqual(created.context_references,[{kind:source,id:sourceId}]);assert.deepEqual(created.subjects,[]);assert(!('research_kind' in created));
+   assert.equal(created.project_id,source==='strategy'?F.project.id:undefined);assert.deepEqual(created.context_references,[{kind:source,id:sourceId}]);assert.deepEqual(created.subjects,[]);assert(!('research_kind' in created));
    assert.deepEqual(errors,[]);await context.close();
   }
  }finally{await browser.close();}

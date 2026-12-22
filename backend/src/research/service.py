@@ -127,7 +127,7 @@ def create_topic(db, payload: TopicCreate, key):
     if identity and not identity.get('human'):
         raise ResearchError('tool_disabled', 'Only browser confirmation can create a research topic', 403)
     def action():
-        project = projects.require_active(db, str(payload.project_id))
+        project = projects.require_active(db, str(payload.project_id), public=True)
         source = source_reference(db, payload.source_type, payload.source_id) if payload.source_type else {}
         baseline_id = payload.baseline_strategy_id
         baseline = None

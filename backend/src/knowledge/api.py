@@ -14,9 +14,12 @@ from src.research.context_file_api import ContextFileContent
 
 def require_schema(db: Session = Depends(get_db)):
     inspector = inspect(db.bind)
-    installed = {'knowledge_items', 'knowledge_revisions', 'knowledge_assets', 'knowledge_jobs', 'knowledge_job_steps', 'knowledge_workspaces', 'codex_conversations'}.issubset(inspector.get_table_names())
+    tables = set(inspector.get_table_names())
+    installed = {'knowledge_items', 'knowledge_revisions', 'knowledge_assets', 'knowledge_jobs', 'knowledge_job_steps', 'knowledge_workspaces', 'codex_conversations'}.issubset(tables)
     if not installed or 'knowledge_id' not in {c['name'] for c in inspector.get_columns('codex_conversations')}:
         raise HTTPException(503, detail=dict(error_code='knowledge_schema_missing', message='Run the reviewed explicit project-center-schema before using knowledge.', retryable=False))
+    if 'research_projects' not in tables or 'is_independent' not in {c['name'] for c in inspector.get_columns('research_projects')}:
+        raise HTTPException(503, detail=dict(error_code='research_schema_missing', message='Review the project schema upgrade before using knowledge.', retryable=False))
 
 
 router = APIRouter(prefix='/api/knowledge', tags=['knowledge'], dependencies=[Depends(require_schema), Depends(require_browser)])

@@ -197,6 +197,22 @@ class KnowledgeTests(TestCase):
         self.assertEqual(codex.token_usage(self.db,topic.id)['automatic']['total_tokens'],100)
         e.queue(self.db);self.db.flush();self.assertEqual(self.db.scalar(select(func.count()).select_from(KnowledgeJob).where(KnowledgeJob.kind=='research_extract')),1)
 
+    def test_independent_knowledge_keeps_only_the_public_topic_as_source(self):
+        topic, _ = self.conclusion(plan_enabled=True)
+        self.db.get(ResearchProject, topic.project_id).is_independent = True
+        self.db.flush()
+        for route, field in [(e.jobs, 'project_id'), (e.history_candidates, 'project_id'), (k.list_items, 'source_project_id')]:
+            with self.assertRaisesRegex(r.ResearchError, 'regular'):
+                route(self.db, **{field: topic.project_id})
+        candidate = s.HistoryCandidate.model_validate(e.history_candidates(self.db)['items'][0])
+        self.assertIsNone(candidate.project_id)
+        result = self.complete(self.extraction_turn())
+        self.assertIsNone(e.jobs(self.db)['items'][0]['source_project_id'])
+        lesson = k.detail(self.db, result['item_ids'][0])
+        self.assertEqual(lesson['source_topic_id'], topic.id)
+        self.assertIsNone(lesson['source_project_id'])
+        self.assertIsNone(lesson['sources'][0]['project_id'])
+
     def test_private_attachment_id_cannot_be_reused_as_global_asset(self):
         from src.research import context_files
         with TemporaryDirectory() as directory,patch.dict('os.environ',{'RESEARCH_CONTEXT_FILES_DIR':directory}):

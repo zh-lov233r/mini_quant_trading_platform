@@ -421,7 +421,7 @@ def create_strategy(
         if payload.project_id:
             from src.research import projects
             projects.human_only(); projects.scope_lock(db)
-            projects.require_active(db, str(payload.project_id))
+            projects.require_active(db, str(payload.project_id), public=True)
         obj = create_strategy_version(
             db,
             name=payload.name,

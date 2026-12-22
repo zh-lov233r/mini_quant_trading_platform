@@ -26,15 +26,31 @@ def human_only():
         raise r.ResearchError('tool_disabled', 'Project management is a browser operation', 403)
 
 
-def require_active(db, project_id):
-    project = r.get(db, ResearchProject, project_id)
+def require_public(db, project_id, *, lock=False):
+    project = r.get(db, ResearchProject, project_id, lock=lock)
+    if project.is_independent:
+        raise r.ResearchError('independent_project', 'Choose a regular research project', 403)
+    return project
+
+
+def require_active(db, project_id, *, public=False):
+    project = require_public(db, project_id) if public else r.get(db, ResearchProject, project_id)
     if project.archived_at:
         raise r.ResearchError('project_archived', 'Restore the project before creating new work')
     return project
 
 
+def visible_id(db, project_id):
+    return None if r.get(db, ResearchProject, project_id).is_independent else project_id
+
+
 def idle(db, identities):
-    if db.scalar(select(CodexTurn.id).where(CodexTurn.conversation_id.in_([x for x in identities if x]), CodexTurn.status.in_(BUSY)).limit(1)):
+    # A moved discussion keeps its intake conversation while it uses the target's background.
+    assigned = select(ResearchTaskDraft.project_id).where(ResearchTaskDraft.assigned_project_id.in_(identities),
+        ResearchTaskDraft.topic_id.is_(None))
+    if db.scalar(select(CodexTurn.id).where(
+            CodexTurn.conversation_id.in_(identities) | CodexTurn.conversation_id.in_(assigned),
+            CodexTurn.status.in_(BUSY)).limit(1)):
         raise r.ResearchError('project_scope_busy', 'Resolve pending AI calls before changing project scope')
 
 
@@ -43,18 +59,22 @@ def background(db, project_id):
     return {key: getattr(p, key) for key in ('id', 'name', 'goal', 'background', 'scope', 'revision')}
 
 
+def project_row(project):
+    return {key: value for key, value in r.row(project).items() if key != 'is_independent'}
+
+
 def create(db, payload, key):
     human_only()
     def action():
         p = ResearchProject(**payload.model_dump()); db.add(p); db.flush()
-        return r.row(p)
+        return project_row(p)
     return r.mutation(db, 'create_project', key, payload.model_dump(), action)
 
 
 def update(db, project_id, payload, key):
     human_only(); scope_lock(db)
     def action():
-        p = r.get(db, ResearchProject, project_id, lock=True)
+        p = require_public(db, project_id, lock=True)
         if p.revision != payload.revision:
             raise r.ResearchError('project_changed', 'Reload the current project before saving')
         if payload.archived:
@@ -73,34 +93,65 @@ def update(db, project_id, payload, key):
         from src.codex.service import now
         p.archived_at = (p.archived_at or now()) if payload.archived else None
         p.revision += 1
-        db.flush(); return r.row(p)
+        db.flush(); return project_row(p)
     return r.mutation(db, f'update_project:{project_id}', key, payload.model_dump(), action)
+
+
+def _transfer(db, previous, payload, owners):
+    if previous != str(payload.previous_project_id):
+        raise r.ResearchError('membership_changed', 'Reload the current research membership')
+    target = str(payload.project_id)
+    identities = {previous, target, *owners}
+    idle(db, identities)
+    require_active(db, target, public=True)
+    for identity in identities:
+        conversation = db.get(CodexConversation, identity)
+        if conversation:
+            conversation.thread_id = None
+            conversation.context_fingerprint = None
+            conversation.generation += 1
+    return target
+
+
+def assign_draft(db, project_id, draft_id, payload, key):
+    from src.research import task_drafts
+    from src.codex.service import now
+    human_only(); scope_lock(db)
+    def action():
+        draft = task_drafts.get(db, project_id, draft_id, lock=True)
+        if draft.topic_id:
+            raise r.ResearchError('task_already_promoted', 'Reload the topic before changing its project')
+        if not r.get(db, ResearchProject, project_id).is_independent or draft.assigned_project_id:
+            raise r.ResearchError('membership_changed', 'Only an independent discussion can be moved into a project')
+        draft.assigned_project_id = _transfer(db, project_id, payload, ())
+        draft.updated_at = now()
+        db.flush()
+        return {'draft_id': draft_id}
+    r.mutation(db, f'draft_membership:{draft_id}', key,
+        {'origin': project_id, **payload.model_dump(mode='json')}, action)
+    # A replay must apply current visibility, even if a source is now sealed.
+    return task_drafts.detail(db, project_id, draft_id)
 
 
 def assign(db, topic_id, payload, key):
     human_only(); scope_lock(db)
     def action():
         t = r.get(db, ResearchTopic, topic_id, lock=True)
-        previous = str(payload.previous_project_id)
-        target = str(payload.project_id)
-        if t.project_id != previous:
-            raise r.ResearchError('membership_changed', 'Reload the current topic membership')
-        idle(db, [topic_id, previous, target])
-        require_active(db, target)
-        t.project_id = target
+        # Moving a source can also invalidate an explicit continuation's model context.
+        owners = [topic_id, *db.scalars(select(func.coalesce(ResearchTaskDraft.topic_id, ResearchTaskDraft.project_id))
+            .where(ResearchTaskDraft.source_topic_id == topic_id))]
+        t.project_id = _transfer(db, t.project_id, payload, owners)
         from src.codex.service import now
         t.updated_at = now()
-        # New remote context must not include a previous project's evidence or background.
-        for identity in {topic_id, previous, target} - {None}:
-            c = db.get(CodexConversation, identity)
-            if c:
-                c.thread_id = None; c.context_fingerprint = None; c.generation += 1
-        db.flush(); return r.row(t)
+        db.flush()
+        # Membership replays must not carry a snapshot of protected research material.
+        return {'id': t.id, 'project_id': t.project_id}
     return r.mutation(db, f'project_membership:{topic_id}', key, payload.model_dump(mode='json'), action)
 
 
 def list_projects(db, limit=20, offset=0, q='', archived=False):
-    stmt = select(ResearchProject).where(ResearchProject.archived_at.is_not(None) if archived else ResearchProject.archived_at.is_(None))
+    stmt = select(ResearchProject).where(ResearchProject.is_independent.is_(False),
+        ResearchProject.archived_at.is_not(None) if archived else ResearchProject.archived_at.is_(None))
     if q.strip(): stmt = stmt.where(ResearchProject.name.icontains(q.strip(), autoescape=True))
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     activity = project_activity_query()
@@ -110,21 +161,28 @@ def list_projects(db, limit=20, offset=0, q='', archived=False):
     counts = project_counts(db, [p.id for p in items])
     timestamps = dict(db.execute(select(activity).where(activity.c.project_id.in_([p.id for p in items]))).all())
     titles = navigation_projections(db, items)
-    return {'items': [{**r.row(p), 'last_activity_at': timestamps[p.id], **titles[p.id],
+    return {'items': [{**project_row(p), 'last_activity_at': timestamps[p.id], **titles[p.id],
         **counts.get(p.id, {'topic_count': 0, 'attention_count': 0, 'progressing_count': 0})} for p in items], 'total': total, 'limit': limit, 'offset': offset}
 
 
 def project_activity_query():
     """Persistent user and execution events; reads and worker leases do not count."""
     from src.models.tables import CodexEvent
+    # Only independent intakes can be assigned. Each has its own conversation.
+    assigned = select(ResearchTaskDraft.project_id, ResearchTaskDraft.assigned_project_id).where(
+        ResearchTaskDraft.assigned_project_id.is_not(None), ResearchTaskDraft.topic_id.is_(None)).subquery()
+    def chat_activity(model):
+        return select(func.coalesce(assigned.c.assigned_project_id, CodexConversation.project_id, ResearchTopic.project_id),
+            model.created_at).select_from(model).join(CodexConversation).outerjoin(
+            assigned, assigned.c.project_id == CodexConversation.project_id).outerjoin(
+            ResearchTopic, ResearchTopic.id == CodexConversation.topic_id)
     events = union_all(
         select(ResearchProject.id.label('project_id'), ResearchProject.updated_at.label('at')),
         select(ResearchTopic.project_id, ResearchTopic.updated_at),
-        select(ResearchTaskDraft.project_id, ResearchTaskDraft.updated_at),
-        select(func.coalesce(CodexConversation.project_id, ResearchTopic.project_id), CodexTurn.created_at)
-            .select_from(CodexTurn).join(CodexConversation).outerjoin(ResearchTopic, ResearchTopic.id == CodexConversation.topic_id),
-        select(func.coalesce(CodexConversation.project_id, ResearchTopic.project_id), CodexEvent.created_at)
-            .select_from(CodexEvent).join(CodexConversation).outerjoin(ResearchTopic, ResearchTopic.id == CodexConversation.topic_id),
+        select(func.coalesce(ResearchTaskDraft.assigned_project_id, ResearchTaskDraft.project_id),
+            ResearchTaskDraft.updated_at).where(ResearchTaskDraft.topic_id.is_(None)),
+        chat_activity(CodexTurn),
+        chat_activity(CodexEvent),
         select(ResearchTopic.project_id, ResearchExperiment.updated_at).select_from(ResearchExperiment)
             .join(ResearchTopic, ResearchTopic.id == ResearchExperiment.research_topic_id),
         select(ResearchProjectSummary.project_id, ResearchProjectSummary.created_at),
@@ -176,16 +234,17 @@ def navigation_projections(db, project_rows):
     for item, project_id in conclusions:
         if item.topic_id in visible: add(project_id, item.created_at, item.id, item.text)
     # A transferred topic's original draft must not leak its proposal into the old project.
-    ranked = select(ResearchTaskDraft.id.label('id'), func.row_number().over(partition_by=ResearchTaskDraft.project_id,
-        order_by=(ResearchTaskDraft.updated_at.desc(), ResearchTaskDraft.id)).label('rank')).outerjoin(ResearchTopic, ResearchTopic.id == ResearchTaskDraft.topic_id)        .where(ResearchTaskDraft.project_id.in_(ids), ResearchTaskDraft.proposal['title'].as_string().is_not(None),
-            (ResearchTaskDraft.topic_id.is_(None)) | (ResearchTopic.project_id == ResearchTaskDraft.project_id)).subquery()
+    membership = func.coalesce(ResearchTopic.project_id, ResearchTaskDraft.assigned_project_id, ResearchTaskDraft.project_id)
+    ranked = select(ResearchTaskDraft.id.label('id'), membership.label('project_id'), func.row_number().over(partition_by=membership,
+        order_by=(ResearchTaskDraft.updated_at.desc(), ResearchTaskDraft.id)).label('rank')).outerjoin(ResearchTopic, ResearchTopic.id == ResearchTaskDraft.topic_id).where(
+            membership.in_(ids), ResearchTaskDraft.proposal['title'].as_string().is_not(None)).subquery()
     from src.research.task_drafts import validate_source, UNAVAILABLE
-    for draft in db.scalars(select(ResearchTaskDraft).join(ranked, ranked.c.id == ResearchTaskDraft.id).where(ranked.c.rank == 1)):
+    for draft, project_id in db.execute(select(ResearchTaskDraft, ranked.c.project_id).join(ranked, ranked.c.id == ResearchTaskDraft.id).where(ranked.c.rank == 1)):
         try: validate_source(db, draft)
         except r.ResearchError as exc:
             if exc.code not in UNAVAILABLE | {'invalid_evidence'}: raise
             continue
-        add(draft.project_id, draft.updated_at, draft.id, (draft.proposal or {}).get('title'))
+        add(project_id, draft.updated_at, draft.id, (draft.proposal or {}).get('title'))
     return {p.id: {'summary_preview': previews[p.id], 'navigation_title': navigation_sentence(
         next((text for _, _, value in sorted(candidates[p.id], reverse=True) if (text := navigation_sentence(value))), '') or navigation_sentence(p.goal) or p.name)} for p in project_rows}
 
@@ -204,10 +263,22 @@ def fingerprint(db, project_id):
 
 
 def member(db, project_id, topic_id):
+    if not topic_id:
+        raise r.ResearchError('wrong_project', 'Evidence does not belong to this project', 403)
     t = r.get(db, ResearchTopic, topic_id)
     if t.project_id != project_id:
         raise r.ResearchError('wrong_project', 'Evidence no longer belongs to this project', 403)
     return t
+
+
+def project_for_turn(db, conversation, turn):
+    """Resolve capability scope from stored membership, never from tool arguments."""
+    draft_id = turn.context_manifest.get('task_draft_id')
+    if draft_id:
+        from src.research import task_drafts
+        draft = task_drafts.get(db, conversation.project_id, draft_id)
+        return task_drafts.current_project(db, draft)
+    return conversation.project_id
 
 
 def active_turn(db, project_id):
@@ -216,7 +287,7 @@ def active_turn(db, project_id):
     if not identity or identity.get('human'):
         raise r.ResearchError('project_turn_required', 'An active project AI turn is required', 403)
     c, turn = check_active(db, identity)
-    if c.project_id != project_id:
+    if project_for_turn(db, c, turn) != project_id:
         raise r.ResearchError('wrong_project', 'This AI session belongs to another project', 403)
     return turn
 
@@ -310,7 +381,7 @@ def summary_projection(db, item):
 
 
 def detail(db, project_id):
-    p = r.get(db, ResearchProject, project_id)
+    p = require_public(db, project_id)
     counts = dict(db.execute(select(ResearchTopic.status, func.count()).where(ResearchTopic.project_id == project_id).group_by(ResearchTopic.status)).all())
     current = db.get(ResearchProjectSummary, p.current_summary_id) if p.current_summary_id else None
     from src.research.workbench import project_counts
@@ -319,7 +390,7 @@ def detail(db, project_id):
     previews['conclusions'] = [item for item in previews['conclusions'] if item['conclusion_preview']]
     activity = project_activity_query()
     from src.research.project_assets import overview
-    return {'project': {**r.row(p), 'last_activity_at': db.scalar(select(activity.c.last_activity_at).where(activity.c.project_id == project_id)),
+    return {'project': {**project_row(p), 'last_activity_at': db.scalar(select(activity.c.last_activity_at).where(activity.c.project_id == project_id)),
             **navigation_projections(db, [p])[p.id], **project_counts(db, [project_id]).get(project_id, {'topic_count': 0, 'attention_count': 0, 'progressing_count': 0})}, 'counts': counts, 'previews': previews,
             'current_summary': summary_projection(db, current) if current else None,
             'overview': overview(db, project_id)}
@@ -376,7 +447,7 @@ def context(db, project_id):
         knowledge = context_directory(db, turn)
         if turn.context_manifest.get('task_draft_id'):
             from src.research import task_drafts
-            draft_context = task_drafts.context(db, project_id, turn.context_manifest['task_draft_id'])
+            draft_context = task_drafts.context(db, turn.conversation_id, turn.context_manifest['task_draft_id'])
     return r.bounded({**draft_context, 'project': background(db, project_id), 'current_summary': preview, 'knowledge': knowledge, 'topic_count': db.scalar(select(func.count()).select_from(ResearchTopic).where(ResearchTopic.project_id == project_id)),
         'archived': p.archived_at is not None, 'summary_schema': SummaryInput.model_json_schema(),
         'instructions': 'Page through project topics, then explicitly read evidence. Cite only sources actually read this turn. State partial coverage. No computation or approvals.'})
@@ -426,7 +497,7 @@ def evidence_page(db, project_id, limit=10, offset=0):
 
 def save_summary(db, project_id, payload, key):
     scope_lock(db); turn = active_turn(db, project_id)
-    require_active(db, project_id)
+    require_active(db, project_id, public=True)
     def action():
         p = r.get(db, ResearchProject, project_id, lock=True)
         sources = list(turn.context_manifest.get('sources', {}).values())
@@ -485,12 +556,15 @@ def turn_visibility(db, turn):
             try: task_drafts.validate_source(db, task_drafts.get(db, origin['project_conversation_id'], origin['task_draft_id']))
             except r.ResearchError as exc: return exc.code
         return None
+    project_id = conversation.project_id
     if turn.context_manifest.get('task_draft_id'):
-        from src.research import task_drafts
-        try: task_drafts.validate_source(db, task_drafts.get(db, conversation.project_id, turn.context_manifest['task_draft_id']))
+        try:
+            draft = task_drafts.get(db, conversation.project_id, turn.context_manifest['task_draft_id'])
+            task_drafts.validate_source(db, draft)
+            project_id = task_drafts.current_project(db, draft)
         except r.ResearchError as exc: return exc.code
     refs = set(turn.context_manifest.get('sources', {})) | set(turn.context_manifest.get('context_sources', []))
     for uri in refs:
-        try: read_evidence(db, conversation.project_id, uri, record=False)
+        try: read_evidence(db, project_id, uri, record=False)
         except r.ResearchError as exc: return exc.code
     return None

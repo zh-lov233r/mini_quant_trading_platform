@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 from src.core.db import get_db
-from src.research import service, workspace
+from src.research import projects, service, workspace
 from src.research import adoption
 from src.research.schemas import CandidateAdoptionInput, CandidateAdoptionOut, ResearchOutcomeOut
 from src.research.schemas import TopicCreate, TopicOut, PlanSpec, AIResult, StrictModel, PlanSavedOut, PlanValidationOut, PlanApprovedOut, SignalEvidencePage, StudySummaryOut, PlanPersistLevelInput
@@ -18,11 +18,19 @@ def require_schema(db:Session=Depends(get_db)):
         "research_engineering_runs","research_runtime_artifacts","research_artifact_verifications","research_outcomes"}
     inspector = inspect(db.bind)
     columns = {'research_topics': {'project_id','research_kind','baseline_strategy_id','baseline_snapshot'},
-        'research_task_drafts': {'subjects', 'topic_id', 'initial_turn_id', 'promoted_by_turn_id', 'source_topic_id', 'config_id'},
+        'research_projects': {'is_independent'},
+        'research_task_drafts': {'assigned_project_id', 'subjects', 'topic_id', 'initial_turn_id', 'promoted_by_turn_id', 'source_topic_id', 'config_id'},
         'strategies': {'parent_strategy_id','algorithm_revision','is_current'}, 'experiment_candidates': {'is_baseline'}}
     installed = required.issubset(inspector.get_table_names())
     if not installed or any(not names.issubset({c['name'] for c in inspector.get_columns(table)}) for table, names in columns.items()):
-        raise HTTPException(503,detail={"error_code":"research_schema_missing","message":"Run the reviewed explicit research-upgrade before using research.","retryable":False})
+        raise HTTPException(503,detail={"error_code":"research_schema_missing","message":"Review the research, project and task draft schema upgrades before using research.","retryable":False})
+
+
+def require_public_project(project_id: UUID, db: Session = Depends(get_db)):
+    try:
+        projects.require_public(db, str(project_id))
+    except service.ResearchError as exc:
+        raise HTTPException(exc.status, detail=exc.payload()) from exc
 
 
 router=APIRouter(prefix="/api/research/topics",tags=["research-topics"],dependencies=[Depends(require_schema)])
@@ -47,6 +55,8 @@ def topics(db:Session=Depends(get_db),limit:int=Query(50,ge=1,le=200),offset:int
     source_type:Literal['strategy','backtest']|None=None,source_id:UUID|None=None,project_id:UUID|None=None):
     if (source_type is None) != (source_id is None):
         raise HTTPException(422,detail={"error_code":"invalid_source","message":"source_type and source_id must be supplied together","retryable":False})
+    if project_id:
+        require_public_project(project_id, db)
     return call(db,workspace.list_workspace_topics,limit,offset,status,view,q,source_type,source_id,str(project_id) if project_id else None)
 
 
@@ -182,10 +192,9 @@ def study(topic_id: UUID, step_id: UUID, db: Session = Depends(get_db)):
     return call(db, service.topic_study, str(topic_id), str(step_id))
 
 
-from src.research.project_schemas import MembershipInput
-from src.research import projects
+from src.research.project_schemas import MembershipInput, TopicMembership
 
-@router.patch('/{topic_id}/project', response_model=TopicOut, dependencies=[Depends(require_browser)])
+@router.patch('/{topic_id}/project', response_model=TopicMembership, dependencies=[Depends(require_browser)])
 def membership(topic_id: UUID, payload: MembershipInput, db: Session = Depends(get_db), idempotency_key: str = Header(..., min_length=1, max_length=128)):
     return call(db, projects.assign, str(topic_id), payload, idempotency_key)
 

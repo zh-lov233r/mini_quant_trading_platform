@@ -213,7 +213,7 @@ class ConfigOut(StrictModel):
 class HistoryCandidate(StrictModel):
     topic_id: str
     title: str
-    project_id: str
+    project_id: str | None
     status: Literal['unprocessed', 'queued', 'extracted', 'stale', 'protected']
     already_extracted: bool
     source_fingerprint: str | None

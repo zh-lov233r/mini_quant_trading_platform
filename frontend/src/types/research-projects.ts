@@ -10,6 +10,7 @@ export interface ProjectEvidencePage {items:{topic_id:string;title:string;source
 
 export interface ResearchNavigationItem {
  entry_id:string;draft_id:string|null;topic_id:string|null;project_id:string;kind:'draft'|'topic';title:string;
+ current_project_id:string|null;project_name:string|null;intake_project_id:string|null;archived:boolean;snippet:string|null;
  stage:string;notice:import('./research-topics').ResearchGuide['notice'];ai_state:string;needs_attention:boolean;progressing:boolean;last_activity_at:string;
 }
 export interface ResearchNavigationPage {items:ResearchNavigationItem[];total:number;limit:number;offset:number;}

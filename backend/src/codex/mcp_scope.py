@@ -41,6 +41,7 @@ def guard(db, name, arguments, resource=False):
     if scope is None: return
     actor.set(scope)
     from src.codex.scope import check_active
+    from src.research import projects
     conversation, turn = check_active(db, scope)
     if scope.get('knowledge_id'):
         if resource or name not in KNOWLEDGE_TOOLS: raise research.ResearchError('tool_disabled', 'Only the assigned knowledge extraction tools are available', 403)
@@ -50,7 +51,7 @@ def guard(db, name, arguments, resource=False):
     if not resource and name in KNOWLEDGE_READ_TOOLS:
         from src.models.tables import ResearchTopic
         from src.research.projects import require_active
-        project_id = conversation.project_id or research.get(db, ResearchTopic, conversation.topic_id).project_id
+        project_id = projects.project_for_turn(db, conversation, turn) or research.get(db, ResearchTopic, conversation.topic_id).project_id
         require_active(db, project_id)
         return
     if not resource and name in CONTEXT_TOOLS:
@@ -68,13 +69,13 @@ def guard(db, name, arguments, resource=False):
     if scope.get('project_id'):
         if conversation.project_id != scope['project_id'] or resource or name not in PROJECT_TOOLS:
             raise research.ResearchError('tool_disabled', 'This capability is unavailable in project chat', 403)
-        if str(arguments.get('project_id')) != scope['project_id']:
+        project_id = projects.project_for_turn(db, conversation, turn)
+        if str(arguments.get('project_id')) != project_id:
             raise research.ResearchError('wrong_project', 'This session is bound to one project', 403)
-        from src.research import projects
-        projects.require_active(db, scope['project_id'])
+        projects.require_active(db, project_id)
         if name in {'save_research_task_draft', 'promote_research_task_draft', 'search_research_sources', 'read_research_source'}:
             from src.research.task_drafts import bound_turn
-            bound_turn(db, scope['project_id'], str(arguments['draft_id']) if arguments.get('draft_id') else None)
+            bound_turn(db, project_id, str(arguments['draft_id']) if arguments.get('draft_id') else None)
         return
     check_write(db, scope["topic_id"])
     if resource:

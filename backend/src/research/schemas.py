@@ -407,6 +407,8 @@ class WorkspaceTopicIdentity(StrictModel):
     hypothesis: str | None
     status: str
     project_id: str
+    current_project_id: str | None
+    codex_promoted: bool
     research_kind: ResearchKind
     baseline_strategy_id: UUID | None
     current_plan_id: str | None
@@ -519,8 +521,8 @@ class ExperimentWorkspaceOut(StrictModel):
     status: str
     topic_id: str
     topic_title: str
-    project_id: str
-    project_name: str
+    project_id: str | None
+    project_name: str | None
     plan_id: str | None
     plan_revision: int | None
     is_current_plan: bool

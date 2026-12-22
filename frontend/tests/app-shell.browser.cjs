@@ -51,7 +51,7 @@ for (const locale of ['zh-CN', 'en-US']) {
         assert.equal(await sidebar.locator('button:visible').count(), compact ? (page.viewportSize().width >= 1280 ? 2 : 1) : 3);
         assert.equal(await sidebar.locator('[class*="localeToggleButton"]').isVisible(), compact);
         assert.equal(await resizeHandle.isVisible(), !compact);
-        assert.equal(await nav.locator('[class*="navLabel"]:visible').count(), compact ? 0 : 10);
+        assert.equal(await nav.locator('[class*="navLabel"]:visible').count(), compact ? 0 : 11);
         assert.equal(await nav.getByRole('link', { name: newResearch, exact: true }).count(), 1, 'icon-only links retain accessible names');
         assert.equal(await nav.getByRole('link',{name:zh?'知识库':'Knowledge Library',exact:true}).getAttribute('href'),'/knowledge');
         if (compact) {
@@ -147,7 +147,7 @@ for (const locale of ['zh-CN', 'en-US']) {
         await page.getByRole('button', { name: zh ? '打开导航' : 'Open navigation', exact: true }).click();
         const drawer = page.getByRole('dialog');
         await drawer.waitFor();
-        assert.equal(await drawer.locator('[class*="navLabel"]:visible').count(), 10);
+        assert.equal(await drawer.locator('[class*="navLabel"]:visible').count(), 11);
         assert.equal(await drawer.getByRole('link',{name:zh?'知识库':'Knowledge Library',exact:true}).getAttribute('href'),'/knowledge');
         assert.equal(await drawer.getByRole('link', { name: newResearch, exact: true }).isVisible(), true);
         await page.keyboard.press('Escape');

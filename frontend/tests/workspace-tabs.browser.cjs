@@ -22,7 +22,11 @@ test('workspace tabs preserve independent routes, buffers, history and lazy rest
    reads.push(url.pathname);
    if(url.pathname.endsWith('/events'))return route.fulfill({status:200,headers:{...headers,'content-type':'text/event-stream'},body:': fixture\n\n'});
    let data;
-   if(url.pathname===`/api/research/projects/${F.project.id}/research`){const first=F.response(url).items[0];data={items:[first,{...first,entry_id:`topic:${secondTopic.id}`,topic_id:secondTopic.id,title:secondTopic.title}],total:2,offset:0,limit:20};}
+   if(url.pathname==='/api/research/conversations'){
+    const first=F.response(new URL(base+url.pathname)).items[0],ids=url.searchParams.getAll('entry_ids');
+    const items=[first,{...first,entry_id:`topic:${secondTopic.id}`,topic_id:secondTopic.id,title:secondTopic.title}].filter(item=>!ids.length||ids.includes(item.entry_id));
+    data={items,total:items.length,offset:0,limit:20};
+   }
    else if(url.pathname==='/api/research/topics')data={items:[F.topic,secondTopic],total:2,offset:0,limit:20};
    else if(url.pathname===`/api/research/topics/${secondTopic.id}`)data={...F.response(new URL(base+`/api/research/topics/${F.topic.id}`)),topic:{...secondTopic,status:'completed'},summary:{...F.summary,guide:{...F.summary.guide,notice:'verifying'}}};
    else if(url.pathname==='/api/backtests')data=[F.fullRun,secondRun];
@@ -44,6 +48,12 @@ test('workspace tabs preserve independent routes, buffers, history and lazy rest
   await active().getByRole('heading',{name:secondTopic.title,exact:true}).waitFor();
   await active().locator('textarea').first().fill('second unsent question');
   const secondId=await active().getAttribute('data-workspace-tab');
+  const recentOrder=async ids=>page.waitForFunction(expected=>{
+   const nodes=document.querySelectorAll('[data-workspace-tab]:not([hidden]) [data-recent-conversations] [data-research-entry]');
+   return JSON.stringify(Array.from(nodes,node=>node.dataset.researchEntry))===JSON.stringify(expected)
+    &&localStorage.getItem('quant-trading-system.recent-conversations')===JSON.stringify(expected);
+  },ids.map(id=>`topic:${id}`));
+  await recentOrder([secondTopic.id,F.topic.id]);
   assert.equal(await tabs().count(),2);
   await tabs().nth(1).locator('[data-research-status=verifying]').waitFor();
   assert.equal(await tabs().nth(1).locator('[data-research-status]').getAttribute('data-tone'),'accent');
@@ -56,6 +66,9 @@ test('workspace tabs preserve independent routes, buffers, history and lazy rest
   await page.waitForURL('**tab=plan');assert.equal(await tabs().count(),2);
   // Native back/forward synchronize the active tab and keep the other buffer intact.
   await page.goBack();await page.goForward();await page.waitForURL('**tab=plan');
+  await recentOrder([F.topic.id,secondTopic.id]);
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await recentOrder([F.topic.id,secondTopic.id]);
   await tabs().nth(1).click();await page.waitForFunction(id=>document.querySelector('[data-workspace-tab]:not([hidden])')?.getAttribute('data-workspace-tab')===id,secondId);assert.equal(await active().locator('textarea').first().inputValue(),'second unsent question');
   // Use existing navigation links (not a document reload) to open the other workspaces.
   await active().locator('details').filter({has:page.locator('a[href="/backtests"]')}).locator('summary').click();

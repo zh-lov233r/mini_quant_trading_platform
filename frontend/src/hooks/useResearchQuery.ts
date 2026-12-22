@@ -3,7 +3,7 @@ import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** One request at a time; obsolete routes and hidden/terminal pages never poll. */
-export function useResearchQuery<T>(fetcher: () => Promise<T>, terminal: (data: T) => boolean, enabled = true) {
+export function useResearchQuery<T>(fetcher: () => Promise<T>, terminal: (data: T) => boolean, enabled = true, {refreshOnVisible=false} = {}) {
   const enabledRef=useRef(enabled);enabledRef.current=enabled;
   const active = useWorkspaceActive(); const activeRef = useRef(active); activeRef.current = active;
   const [data, setData] = useState<T | null>(null); const [error, setError] = useState('');
@@ -15,7 +15,14 @@ export function useResearchQuery<T>(fetcher: () => Promise<T>, terminal: (data: 
     if (!enabledRef.current || inFlight.current === epoch) return;
     inFlight.current = epoch; setLoading(true);
     try { const next = await fetcher(); if (generation.current === epoch) { stopPolling.current = false; dataRef.current = next; setData(next); setError(''); } }
-    catch (err) { if (generation.current === epoch) { stopPolling.current = err instanceof ApiError && [400,403,404,413,422].includes(err.status); setError(err instanceof Error ? err.message : String(err)); } }
+    catch (err) {
+      if (generation.current === epoch) {
+        stopPolling.current = err instanceof ApiError && (
+          (err.status === 503 && !!err.code?.endsWith('_schema_missing')) || [400,403,404,413,422].includes(err.status)
+        );
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    }
     finally { if (generation.current === epoch) { inFlight.current = null; setLoading(false); } }
   }, [fetcher]);
   useEffect(() => {
@@ -26,8 +33,11 @@ export function useResearchQuery<T>(fetcher: () => Promise<T>, terminal: (data: 
     if (!active || !enabled) return;
     const poll = () => { if (!stopPolling.current && !document.hidden && (!dataRef.current || !terminalRef.current(dataRef.current))) void refresh(); };
     if (!document.hidden) void refresh();
-    const timer = window.setInterval(poll, 5000); document.addEventListener('visibilitychange', poll);
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
-  }, [refresh, active, enabled]);
+    const visible = refreshOnVisible ? () => {
+      if (!document.hidden && !stopPolling.current) void refresh();
+    } : poll;
+    const timer = window.setInterval(poll, 5000); document.addEventListener('visibilitychange', visible);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
+  }, [refresh, active, enabled, refreshOnVisible]);
   return { data, error, loading, refresh };
 }

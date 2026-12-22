@@ -68,9 +68,10 @@ function response(url) {
  if(p.includes('/chart'))return {report_id:report.id,scan_id:report.scan_id,snapshot_id:id(124),instrument_id:1,symbol_as_of:'AAPL',market:'US',session_timezone:'America/New_York',price_semantics:'unadjusted',as_of_session:'2024-01-30',available_from:'2024-01-01',available_to:'2024-01-30',next_cursor:null,bars,indicator_series:[],observation};
  if(p==='/api/signal-recipients')return {items:['fixture@example.invalid','reuse@example.invalid'].filter(value=>value.includes((url.searchParams.get('q')||'').toLowerCase())).slice(0,Number(url.searchParams.get('limit')||20))};
  if(p==='/api/signal-scan-plans')return page([]);
+ if(p==='/api/event-risk/events')return page([]);
  if(p==='/api/market-data/candles')return {symbol:url.searchParams.get('symbol'),adjusted:false,start_date:bars[0].trade_date,end_date:bars.at(-1).trade_date,bar_count:bars.length,bars};
  if(p==='/api/research/browser-session')return {csrf_token:'fixture'};
- if(p==='/api/research/projects')return page([project]);
+ if(p==='/api/research/projects')return page(url.searchParams.get('archived')==='true'?[]:[project]);
  if(p===`/api/research/projects/${project.id}`)return {project,overview:projectOverview,current_summary:null,counts:{waiting_ai:1},previews:{attention:[topic],progressing:[],conclusions:[]}};
  if(p===`/api/research/projects/${project.id}/strategies`)return {...page([{strategy_key:strategy.strategy_key,name:strategy.name,current_version:1,current_strategy_id:strategy.id,versions:[{strategy_id:strategy.id,strategy_type:strategy.strategy_type,version:1,status:strategy.status,is_current:true,algorithm_revision:1,execution_unavailable_reason:null,manual_link:{purpose:'baseline',note:'Fixture baseline',revision:1},derived:[]}]}]),version_count:1};
  if(/^\/api\/research\/projects\/[^/]+\/paper$/.test(p))return {...page([]),project_id:p.split('/')[4]};
@@ -81,7 +82,11 @@ function response(url) {
  if(p.endsWith('/outcomes'))return [];
  if(p==='/api/research/topics')return page([topic]);
  if(p===`/api/research/topics/${topic.id}`){const {baseline_snapshot,creation_context,...identity}=topic;return {topic:identity,summary,source,plan:{id:plan.id,revision:plan.revision,approved_at:plan.approved_at},steps:[],intake:null,cumulative_budget:summary.cumulative_budget};}
- if(p===`/api/research/projects/${project.id}/research`)return page([{entry_id:`topic:${topic.id}`,topic_id:topic.id,draft_id:null,project_id:project.id,kind:'topic',title:topic.title,stage:summary.guide.stage,notice:summary.guide.notice,ai_state:summary.ai_state,needs_attention:summary.needs_attention,progressing:summary.progressing,last_activity_at:now}]);
+ if(p==='/api/research/conversations'){
+  const ids=url.searchParams.getAll('entry_ids'),owner=url.searchParams.get('project_id');
+  if((owner&&owner!==project.id)||url.searchParams.get('independent_only')==='true'||(ids.length&&!ids.includes(`topic:${topic.id}`)))return page([]);
+  return page([{current_project_id:project.id,project_name:project.name,intake_project_id:null,archived:false,snippet:null,entry_id:`topic:${topic.id}`,topic_id:topic.id,draft_id:null,project_id:project.id,kind:'topic',title:topic.title,stage:summary.guide.stage,notice:summary.guide.notice,ai_state:summary.ai_state,needs_attention:summary.needs_attention,progressing:summary.progressing,last_activity_at:now}]);
+ }
  if(p.startsWith(`/api/research/topics/${topic.id}/panels/`)){const panel=p.split('/').at(-1);return {panel,topic:panel==='overview'?topic:null,steps:[],ai_tasks:[],activity:[],events:[],experiments:panel==='evidence'?[experiment]:[],evidence:[],studies:[],conclusion:null,latest_analysis:panel==='evidence'?analysis:null,conclusion_unavailable_reason:null,total:0,offset:0,limit:10,text_offset:0,text_total:0,next_text_offset:null};}
  if(p.endsWith('/plans'))return {...page([plan]),previous_approved:null};
  if(/^\/api\/research\/context\/(draft|topic)\/[^/]+$/.test(p))return {scope_kind:p.split('/')[4],scope_id:p.split('/')[5],revision:0,items:[],documents:[]};

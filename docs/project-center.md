@@ -4,6 +4,8 @@
 
 Projects organize long-term goals, research, strategy references, Paper deployments and lessons. Strategy families and versions remain independent library assets; multiple projects can reference an exact version. A project neither owns nor copies strategy parameters.
 
+The project tree shows regular projects and lets you expand several at once. Choose **New conversation in this project** beside a project to start there. **New conversation** at the top starts independently. You can move that work into an active project during discussion or after topic creation. Each independent conversation has a private internal record, unavailable as a target for project management, project strategy links or Paper deployments. Moving a conversation preserves history, strategy versions, approvals, backtests and deployments. See [research projects](research-experiments.md#research-projects).
+
 ## Workspace
 
 Project tabs provide overview, research, strategies, Paper, knowledge and settings. The overview reads persisted server state for attention and progressing topics, conclusions, executable versions, Paper status, computation and token usage, and pending knowledge. Lists are paginated with complete counts. Unknown usage is not zero; results from different windows, universes or costs are not reranked together.
@@ -41,7 +43,9 @@ flowchart TB
 
 Project strategies use `/api/research/projects/{id}/strategies`, defaulting to 20 families per page. Adding a reference specifies an exact version and purpose; editing and removal include the reference revision. Deployments use `/api/research/projects/{id}/paper`. Global Portfolio lists filter by project or unassigned state; `PATCH /api/strategy-portfolios/{id}/project` checks the previous owner.
 
-This release adds project strategy references, the Portfolio project field and draft state, and [knowledge library](knowledge-library.md) persistence. There is no Alembic workflow or schema mutation on startup/read. Stop relevant workers, verify the exact connection and counts read-only, back up and rehearse recovery, then obtain authorization before applying:
+Project filters for knowledge items, extraction jobs and historical candidates accept only regular projects. Independent research yields `null` for the candidate’s `project_id` and for `source_project_id` on extraction jobs and knowledge items. The original topic remains traceable. Moving it later preserves the saved knowledge provenance.
+
+Check the project and task draft schemas first using the [conversation query and membership upgrade](research-operations.md#conversation-query-and-membership-upgrade). Project Center also needs project strategy references, the Portfolio project field and draft state, and [knowledge library](knowledge-library.md) persistence. There is no Alembic workflow or schema mutation on startup or read. Stop relevant workers, verify the exact connection and counts read-only, back up and rehearse recovery, then obtain authorization before applying changes.
 
 ```bash
 make project-center-schema

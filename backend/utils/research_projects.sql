@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS research_projects (
 	id VARCHAR(64) NOT NULL,
+	is_independent BOOLEAN DEFAULT false NOT NULL,
 	name VARCHAR(160) NOT NULL,
 	goal TEXT NOT NULL,
 	background TEXT NOT NULL,
@@ -16,6 +17,7 @@ CREATE TABLE IF NOT EXISTS knowledge_workspaces (
 	created_at TIMESTAMP WITH TIME ZONE NOT NULL,
 	PRIMARY KEY (id)
 );
+ALTER TABLE research_projects ADD COLUMN IF NOT EXISTS is_independent boolean NOT NULL DEFAULT false;
 ALTER TABLE research_topics ADD COLUMN IF NOT EXISTS project_id varchar(64) REFERENCES research_projects(id);
 ALTER TABLE research_topics ADD COLUMN IF NOT EXISTS creation_context jsonb NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS ix_research_topics_project_id ON research_topics(project_id);

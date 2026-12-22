@@ -52,6 +52,11 @@ class MembershipInput(StrictModel):
     previous_project_id: UUID
 
 
+class TopicMembership(StrictModel):
+    id: str
+    project_id: str
+
+
 class Finding(StrictModel):
     text: str = Field(min_length=1, max_length=2000)
     evidence_refs: list[str] = Field(min_length=1, max_length=15)
@@ -147,6 +152,11 @@ class ResearchNavigationItem(StrictModel):
     draft_id: str | None
     topic_id: str | None
     project_id: str
+    current_project_id: str | None
+    project_name: str | None
+    intake_project_id: str | None
+    archived: bool
+    snippet: str | None = Field(max_length=200)
     kind: Literal['draft', 'topic']
     title: str
     stage: str

@@ -200,6 +200,7 @@ def enqueue_message(db, topic_id, payload, key, owner_hash=None):
             draft = task_drafts.get(db, conversation.project_id, draft_id)
             if draft.topic_id:
                 raise research.ResearchError('task_already_promoted', 'Continue the existing research workspace')
+            require_active(db, task_drafts.current_project(db, draft))
             task_drafts.validate_source(db, draft)
         if conversation.driver != "platform_codex":
             raise research.ResearchError("external_owned", "Switch to platform Codex before sending")
@@ -311,9 +312,13 @@ def history(db, topic_id, limit=20, offset=0, kind="topic", task_draft_id=None):
 def history_query(db, query, limit=20, offset=0):
     rows = list(db.scalars(query.order_by(CodexTurn.created_at.desc(), CodexTurn.id).limit(limit).offset(offset)))
     from src.research.projects import turn_visibility
+    from src.research.history import visible_kind
     items = []
     for turn in reversed(rows):
         item = {key: value for key, value in research.row(turn).items() if key != 'context_manifest'}
+        item['kind'] = visible_kind(db, turn)
+        if item['kind'] == 'handoff':
+            item['user_text'] = ''
         item["task_draft_id"] = turn.context_manifest.get("task_draft_id")
         from src.research import context_service as context
         item['context_references'] = context.references_for_turn(turn)
@@ -398,7 +403,7 @@ def claim(db):
         if first and first.id != turn.id and not first.started_at:
             continue
         prerequisite = turn.context_manifest.get('handoff_source_turn_id')
-        if prerequisite:
+        if prerequisite and not turn.context_manifest.get('retry_of_turn_id'):
             origin = research.get(db, CodexTurn, prerequisite)
             if origin.status != 'completed':
                 continue
@@ -430,7 +435,7 @@ def claim(db):
         except research.ResearchError as exc:
             turn.status = "failed"; turn.error_code = exc.code
             conversation.paused = True; conversation.block_reason = exc.code; continue
-        from src.research.projects import background, fingerprint
+        from src.research.projects import background, fingerprint, require_active
         from src.services.research_read_service import sealed_windows
         project_id = conversation.project_id or (topic.project_id if topic else None)
         draft_id = turn.context_manifest.get('task_draft_id')
@@ -439,18 +444,20 @@ def claim(db):
             bound_plan = db.get(ResearchPlan, turn.plan_id)
             if bound_plan and bound_plan.approved_at:
                 manifest['knowledge_refs'] = bound_plan.snapshot.get('knowledge_refs', [])
-        manifest.update(project=background(db, project_id), sources={})
         if draft_id:
             from src.research import task_drafts
             try:
                 draft = task_drafts.get(db, project_id, draft_id)
                 if draft.topic_id:
                     turn.status = 'cancelled'; continue
+                project_id = task_drafts.current_project(db, draft)
+                require_active(db, project_id)
                 task_drafts.validate_source(db, draft)
             except research.ResearchError as exc:
                 turn.status = 'failed'; turn.error_code = exc.code; continue
             manifest['task_draft_id'] = draft_id
             manifest['task_subjects'] = draft.subjects
+        manifest.update(project=background(db, project_id), sources={})
         fingerprint_value = research.canonical_hash(research.json_value([
             fingerprint(db, project_id), draft_id, manifest.get('task_subjects'), manifest.get('research_context')])) if conversation.project_id else research.canonical_hash(research.json_value([manifest['project'], sealed_windows(db), manifest.get('research_context')]))
         if conversation.context_fingerprint != fingerprint_value:

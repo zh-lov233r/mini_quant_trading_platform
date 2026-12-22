@@ -1238,6 +1238,7 @@ class SignalDataReady(Base):
 class ResearchProject(Base):
     __tablename__ = "research_projects"
     id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    is_independent = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     name = Column(String(160), nullable=False)
     goal = Column(Text, nullable=False)
     background = Column(Text, nullable=False, default="")
@@ -1269,6 +1270,8 @@ class ResearchTaskDraft(Base):
     __table_args__ = (CheckConstraint("research_kind IN ('new_strategy','improve_strategy','diagnosis','signal_effectiveness','strategy_comparison')", name="ck_task_draft_kind"),)
     id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
     project_id = Column(String(64), ForeignKey("research_projects.id"), nullable=False, index=True)
+    # Keep the original conversation address stable when an independent draft moves.
+    assigned_project_id = Column(String(64), ForeignKey("research_projects.id"))
     source_topic_id = Column(String(64), ForeignKey("research_topics.id"))
     config_id = Column(String(64), ForeignKey("codex_configurations.id"))
     revision = Column(Integer, nullable=False, default=1)

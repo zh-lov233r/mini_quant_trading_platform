@@ -18,6 +18,7 @@ def new_table(model):
 
 def ddl():
     return new_table(ResearchProject) + '\n' + new_table(KnowledgeWorkspace) + '''
+ALTER TABLE research_projects ADD COLUMN IF NOT EXISTS is_independent boolean NOT NULL DEFAULT false;
 ALTER TABLE research_topics ADD COLUMN IF NOT EXISTS project_id varchar(64) REFERENCES research_projects(id);
 ALTER TABLE research_topics ADD COLUMN IF NOT EXISTS creation_context jsonb NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS ix_research_topics_project_id ON research_topics(project_id);
@@ -66,17 +67,21 @@ CREATE TRIGGER project_summary_immutable BEFORE UPDATE ON research_project_summa
 
 def preflight(connection):
     inspector = inspect(connection)
-    missing = set(TABLES) - set(inspector.get_table_names())
+    present = set(inspector.get_table_names())
+    missing = set(TABLES) - present
     if missing: raise RuntimeError('Deploy the base research and chat schemas first: ' + ', '.join(sorted(missing)))
     target = dict(connection.execute(text('SELECT current_database() AS database,current_schema() AS schema,inet_server_port() AS port')).mappings().one())
     counts = {name: connection.scalar(text(f'SELECT count(*) FROM {name}')) for name in TABLES}
     active = connection.scalar(text("SELECT count(*) FROM codex_turns WHERE status IN ('queued','dispatching','running','uncertain')"))
     columns = {c['name'] for c in inspector.get_columns('codex_conversations')}
+    project_columns = {c['name'] for c in inspector.get_columns('research_projects')} if 'research_projects' in present else set()
     owner_query = 'SELECT count(*) FROM codex_conversations WHERE topic_id IS NULL AND project_id IS NULL'
     if 'knowledge_id' in columns: owner_query += ' AND knowledge_id IS NULL'
     return {'target': target, 'counts': counts, 'active_codex_calls': active,
         'conversation_owner_rows_to_fill': connection.scalar(text(owner_query)) if 'project_id' in columns else counts['codex_conversations'],
-        'new_tables': ['research_projects', 'research_project_summaries'], 'deletes': 0}
+        'new_tables': sorted({'research_projects', 'research_project_summaries', 'knowledge_workspaces'} - present),
+        'project_rows': connection.scalar(text('SELECT count(*) FROM research_projects')) if project_columns else 0,
+        'add_columns': ['is_independent'] if project_columns and 'is_independent' not in project_columns else [], 'deletes': 0}
 
 
 def apply(connection):
@@ -89,7 +94,8 @@ def apply(connection):
     if before['active_codex_calls']: raise RuntimeError('Resolve pending Codex calls before schema upgrade')
     connection.execute(text(ddl()))
     after = preflight(connection)
-    if before['counts'] != after['counts']: raise RuntimeError('Upgrade changed existing record counts')
+    if before['counts'] != after['counts'] or before['project_rows'] != after['project_rows']:
+        raise RuntimeError('Upgrade changed existing record counts')
     return after
 
 

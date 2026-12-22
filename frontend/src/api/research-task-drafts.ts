@@ -1,13 +1,13 @@
 import type {ContextReference} from '@/types/research-context';
 import {researchBrowser} from './research-browser';
-import type {ResearchDraftPage,ResearchTaskDraft,ResearchTaskProposal,StartResearchInput,ResearchDiscussionStarted,ResearchDraftWorkspace,ResearchDraftScope} from '@/types/research-task-drafts';
+import type {ResearchTaskDraft,ResearchTaskProposal,StartResearchInput,ResearchDiscussionStarted,ResearchDraftWorkspace,ResearchDraftScope} from '@/types/research-task-drafts';
 import type {ConfigurationInput,CodexConfiguration,TurnPage} from '@/types/codex';
 const project=(id:string)=>`/api/research/projects/${encodeURIComponent(id)}`;
 const draft=(projectId:string,draftId:string)=>`${project(projectId)}/drafts/${encodeURIComponent(draftId)}`;
 export const researchDraftPath=(scope:ResearchDraftScope)=>draft(scope.projectId,scope.draftId);
 function write(body:unknown,key:string,method='POST'):RequestInit{return {method,headers:{'Idempotency-Key':key},body:JSON.stringify(body)};}
 export const startResearchDiscussion=(input:StartResearchInput,key:string)=>researchBrowser<ResearchDiscussionStarted>('/api/research/projects/start',write(input,key));
-export const listResearchTaskDrafts=(projectId:string,offset=0)=>researchBrowser<ResearchDraftPage>(`${project(projectId)}/drafts?limit=20&offset=${offset}`);
+export const assignResearchDraft=(scope:ResearchDraftScope,project_id:string,previous_project_id:string,key:string)=>researchBrowser<ResearchTaskDraft>(`${researchDraftPath(scope)}/project`,write({project_id,previous_project_id},key,'PATCH'));
 export const getResearchTaskDraft=(projectId:string,draftId:string)=>researchBrowser<ResearchTaskDraft>(draft(projectId,draftId));
 export const updateResearchTaskDraft=(projectId:string,draftId:string,revision:number,proposal:ResearchTaskProposal,key:string)=>researchBrowser<ResearchTaskDraft>(draft(projectId,draftId),write({revision,proposal},key,'PATCH'));
 export const getResearchDraftWorkspace=(scope:ResearchDraftScope)=>researchBrowser<ResearchDraftWorkspace>(`${researchDraftPath(scope)}/workspace`);

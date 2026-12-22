@@ -86,7 +86,7 @@ id: string; step_id: string | null; task_type: string; executor_type: string; st
 }
 export interface ResearchEvidence { uri: string; kind: 'experiment' | 'backtest' | 'strategy' | 'study'; id: string; available: boolean; name: string; status: string; start_date: string | null; end_date: string | null; sample_size: number | null; metrics: Record<string, number | null>; }
 export interface TopicState {
-  topic: Omit<ResearchTopic, 'baseline_snapshot' | 'creation_context'>;
+  topic: Omit<ResearchTopic, 'baseline_snapshot' | 'creation_context'> & { current_project_id: string | null; codex_promoted: boolean };
   source: ResearchSource;
   summary: WorkspaceSummary;
   cumulative_budget: CumulativeResearchBudget;
@@ -116,7 +116,7 @@ export interface TopicDetail {
 }
 
 export interface ExperimentWorkspace {
-  id: string; name: string; status: string; topic_id: string; topic_title: string; project_id: string; project_name: string;
+  id: string; name: string; status: string; topic_id: string; topic_title: string; project_id: string | null; project_name: string | null;
   plan_id: string | null; plan_revision: number | null; is_current_plan: boolean; summary: WorkspaceSummary; round_progress: RoundProgress | null;
   analysis: AnalysisPage | null; next_steps: {id: string; type: string; status: string; experiment_id: string | null}[];
   events: {round: number; status: string; at: string | null}[];

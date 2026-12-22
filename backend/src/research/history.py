@@ -7,6 +7,27 @@ from src.models.tables import CodexTurn, ResearchPlan, ResearchTaskDraft
 from src.research import service as r
 
 
+def is_handoff(db, turn):
+    """Retries used to retain only the link to the previous planning request."""
+    seen = set()
+    while not turn.context_manifest.get('handoff_source_turn_id'):
+        previous = turn.context_manifest.get('retry_of_turn_id')
+        if not previous:
+            return False
+        if previous in seen:
+            raise r.ResearchError('wrong_history_scope', 'Invalid retry chain', 403)
+        seen.add(previous)
+        source = r.get(db, CodexTurn, previous)
+        if source.conversation_id != turn.conversation_id:
+            raise r.ResearchError('wrong_history_scope', 'Retry belongs to another conversation', 403)
+        turn = source
+    return True
+
+
+def visible_kind(db, turn):
+    return 'handoff' if turn.kind == 'chat' and is_handoff(db, turn) else turn.kind
+
+
 def history_query(db, turn):
     from src.research.task_chat import turn_scope
     draft_id = turn.context_manifest.get('task_draft_id')
@@ -36,9 +57,11 @@ def _card(db, source):
     from src.research.context_service import references_for_turn, turn_artifact_directory
     from src.research.projects import turn_visibility
     reason = turn_visibility(db, source)
-    return dict(id=source.id, status=source.status, kind=source.kind, created_at=source.created_at,
-        request_chars=len(source.user_text), reply_chars=0 if reason else len(source.assistant_text),
-        request_preview=source.user_text[:240], reply_preview='' if reason else source.assistant_text[:240],
+    kind = visible_kind(db, source)
+    request = '' if kind == 'handoff' else source.user_text
+    return dict(id=source.id, status=source.status, kind=kind, created_at=source.created_at,
+        request_chars=len(request), reply_chars=0 if reason else len(source.assistant_text),
+        request_preview=request[:240], reply_preview='' if reason else source.assistant_text[:240],
         context_references=[] if reason else references_for_turn(source),
         artifacts=[] if reason else turn_artifact_directory(db, source), unavailable_reason=reason)
 
@@ -52,6 +75,8 @@ def read_research_history(db, payload, turn=None):
         source = db.scalar(query.where(CodexTurn.id == str(payload.turn_id)))
         if source is None:
             raise r.ResearchError('wrong_history_scope', 'This message is outside the current research history', 403)
+        if payload.field == 'user_text' and visible_kind(db, source) == 'handoff':
+            raise r.ResearchError('wrong_history_scope', 'This step has no user request', 403)
         reason = turn_visibility(db, source)
         if reason and payload.field == 'assistant_text':
             raise r.ResearchError(reason, 'This historical answer contains unavailable references', 403)
@@ -73,9 +98,10 @@ def read_research_history(db, payload, turn=None):
 def _pending_rows(db, turn, plan):
     if plan is None or plan.approved_at is None:
         return []
-    return list(db.scalars(history_query(db, turn).where(CodexTurn.kind == 'chat',
+    rows = db.scalars(history_query(db, turn).where(CodexTurn.kind == 'chat',
         CodexTurn.status != 'cancelled', CodexTurn.created_at > plan.approved_at)
-        .order_by(CodexTurn.created_at, CodexTurn.id)))
+        .order_by(CodexTurn.created_at, CodexTurn.id))
+    return [source for source in rows if not is_handoff(db, source)]
 
 
 def pending_user_revisions(db, turn, plan):

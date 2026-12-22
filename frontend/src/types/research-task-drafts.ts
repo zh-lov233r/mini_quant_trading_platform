@@ -7,10 +7,10 @@ export interface ResearchSubject {kind:ResearchSubjectInput['kind'];id?:string;n
 export interface ResearchTaskProposal {requires_new_computation:boolean;title:string;question:string;objective:string;scope:string;constraints:string;open_questions:string[];discussion_summary:string;}
 export interface ResearchTaskDraft {
  id:string;project_id:string;source_topic_id:string|null;revision:number;research_kind:ResearchKind|null;subjects:ResearchSubject[];
+ current_project_id:string|null;codex_promoted:boolean;
  initial_text:string;proposal:ResearchTaskProposal|null;topic_id:string|null;initial_turn_id:string|null;
  handoff_status:'intake'|'waiting'|'ready'|'blocked';handoff_error:string|null;created_at:string;updated_at:string;
 }
-export interface ResearchDraftPage {items:ResearchTaskDraft[];total:number;limit:number;offset:number;}
 export interface StartResearchInput {context_references?:ContextReference[];project_id?:string;source_topic_id?:string;text:string;configuration:ConfigurationInput;subjects?:ResearchSubjectInput[];}
 export interface ResearchDiscussionStarted {project_id:string;draft_id:string;turn_id:string;}
 export interface ResearchDraftScope {projectId:string;draftId:string;}

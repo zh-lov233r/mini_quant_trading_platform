@@ -14,6 +14,7 @@ TABLE = ResearchTaskDraft.__tablename__
 
 def ddl():
     return new_table(ResearchTaskDraft) + '''
+ALTER TABLE research_task_drafts ADD COLUMN IF NOT EXISTS assigned_project_id varchar(64) REFERENCES research_projects(id);
 ALTER TABLE research_task_drafts ADD COLUMN IF NOT EXISTS subjects jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE research_task_drafts ADD COLUMN IF NOT EXISTS promoted_by_turn_id varchar(64) REFERENCES codex_turns(id);
 ALTER TABLE research_task_drafts ADD COLUMN IF NOT EXISTS source_topic_id varchar(64) REFERENCES research_topics(id);
@@ -55,7 +56,7 @@ def preflight(connection):
     counts = {name: connection.scalar(text(f'SELECT count(*) FROM {name}')) for name in (*PARENTS, TABLE) if name in present}
     columns = {item['name'] for item in inspect(connection).get_columns(TABLE)} if TABLE in present else set()
     return {'target': target, 'counts': counts, 'new_tables': [] if TABLE in present else [TABLE],
-        'add_columns': sorted({'subjects', 'promoted_by_turn_id', 'source_topic_id', 'config_id'} - columns) if columns else [],
+        'add_columns': sorted({'assigned_project_id', 'subjects', 'promoted_by_turn_id', 'source_topic_id', 'config_id'} - columns) if columns else [],
         'rename_columns': {'confirmed_topic_id': 'topic_id', 'confirmed_turn_id': 'initial_turn_id'} if 'confirmed_topic_id' in columns else {},
         'remove_columns': sorted(columns & {'source', 'baseline_strategy_id'}),
         'active_calls': connection.scalar(text("SELECT count(*) FROM codex_turns WHERE status IN ('queued','dispatching','running','uncertain')")), 'deletes': 0}

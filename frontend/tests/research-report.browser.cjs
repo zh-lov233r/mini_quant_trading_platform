@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const base=process.env.QUANT_UI_TEST_URL||'http://localhost:3000';
 const {execFileSync}=require('node:child_process');
-const fixture=JSON.parse(execFileSync('.venv/bin/python',['-c',`
+const fixture=JSON.parse(execFileSync(process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python',['-c',`
 import json
 from src.services.research_report_view import report_preview, report_section
 row={'paramsHash':'p1','inSampleReturn':.15,'outOfSampleReturn':.12,'outMinusIn':-.03,'backtestRunId':'00000000-0000-4000-8000-000000000004','series':list(range(1000))}
@@ -15,7 +15,7 @@ for path,offset in [([],0),(['sampleGeneralization'],0),(['sampleGeneralization'
 preview=report_preview(report)
 measurement={'rawReportBytes':len(json.dumps(report).encode()),'summaryBytes':len(json.dumps(preview).encode()),'pageBytes':len(json.dumps(report_section(report,['sampleGeneralization'],0,20)).encode())}
 print(json.dumps({'sections':sections,'preview':preview,'measurement':measurement}))
-`],{env:{...process.env,PYTHONPATH:'backend'},encoding:'utf8'}));
+`],{env:{...process.env,PYTHONPATH:['backend',process.env.PYTHONPATH].filter(Boolean).join(require('node:path').delimiter)},encoding:'utf8'}));
 const out=process.env.QUANT_UI_TEST_OUTPUT||'/tmp/quant-report-ui-qa';
 const id='00000000-0000-4000-8000-000000000002';
 const now='2026-09-10T20:00:00Z';

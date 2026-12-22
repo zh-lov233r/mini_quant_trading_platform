@@ -7,7 +7,7 @@ from src.research.task_draft_schemas import DraftUpdate, TaskProposal
 from src.codex import service as chat
 from src.codex.schemas import ConfigurationInput, MessageInput
 
-UNAVAILABLE = {'sealed_holdout', 'not_found', 'source_changed', 'baseline_snapshot_unavailable', 'baseline_version_unavailable', 'unsupported_strategy', 'wrong_project', 'study_not_available'}
+UNAVAILABLE = {'sealed_holdout', 'not_found', 'source_changed', 'baseline_snapshot_unavailable', 'baseline_version_unavailable', 'unsupported_strategy', 'wrong_project', 'study_not_available', 'invalid_evidence'}
 
 
 def get(db, project_id, draft_id, *, lock=False):
@@ -15,6 +15,13 @@ def get(db, project_id, draft_id, *, lock=False):
     if draft.project_id != project_id:
         raise r.ResearchError('wrong_project', 'This research belongs to another project', 403)
     return draft
+
+
+def current_project(db, draft):
+    """The entry URL and intake conversation always retain draft.project_id."""
+    if draft.topic_id:
+        return r.get(db, ResearchTopic, draft.topic_id).project_id
+    return draft.assigned_project_id or draft.project_id
 
 
 def subject_reference(item):
@@ -58,9 +65,20 @@ def validate_frozen_subject(db, subject):
 
 def followup_context(db, draft):
     if not draft.source_topic_id: return None
-    topic = projects.member(db, draft.project_id, draft.source_topic_id)
+    topic = r.get(db, ResearchTopic, draft.source_topic_id)
+    independent = r.get(db, ResearchProject, draft.project_id).is_independent
+    if topic.status != 'completed':
+        raise r.ResearchError('source_changed', 'The original research is no longer complete')
+    if topic.project_id != current_project(db, draft):
+        # The sole cross-project grant is the conclusion explicitly linked at independent intake.
+        if not independent or not r.get(db, ResearchProject, topic.project_id).is_independent:
+            raise r.ResearchError('wrong_project', 'The original conclusion is no longer in scope', 403)
     conclusion = db.scalar(select(ResearchConclusion).where(ResearchConclusion.topic_id == topic.id))
     if conclusion: r.validate_evidence(db, topic.id, conclusion.evidence_refs)
+    if independent:
+        if not conclusion:
+            raise r.ResearchError('not_found', 'No saved conclusion for this research', 404)
+        return {'topic_id': topic.id, 'conclusion': {'id': conclusion.id, 'text': conclusion.text}}
     return {'topic_id': topic.id, 'title': topic.title, 'question': topic.question,
         'research_kind': topic.research_kind, 'conclusion': r.row(conclusion) if conclusion else None}
 
@@ -83,7 +101,7 @@ def handoff(db, draft):
     origin = db.get(CodexTurn, prerequisite) if prerequisite else None
     if turn.status in {'cancelled', 'failed', 'interrupted'}:
         return 'blocked', turn.error_code or turn.status
-    if origin and origin.status != 'completed':
+    if origin and origin.status != 'completed' and not turn.context_manifest.get('retry_of_turn_id'):
         if origin.status in {'failed', 'interrupted', 'cancelled', 'uncertain'}:
             return 'blocked', 'handoff_' + origin.status
         return 'waiting', None
@@ -91,7 +109,10 @@ def handoff(db, draft):
 
 
 def out(db, draft):
-    value = {key: item for key, item in r.row(draft).items() if key not in {'generated_by_turn_id', 'promoted_by_turn_id', 'config_id'}}
+    value = {key: item for key, item in r.row(draft).items()
+        if key not in {'assigned_project_id', 'generated_by_turn_id', 'promoted_by_turn_id', 'config_id'}}
+    value.update(current_project_id=projects.visible_id(db, current_project(db, draft)),
+        codex_promoted=bool(draft.promoted_by_turn_id))
     if value['proposal'] and 'requires_new_computation' not in value['proposal']:
         # Describe the already-persisted capability without rewriting its historical intent.
         value['proposal'] = {**value['proposal'], 'requires_new_computation': draft.research_kind != 'diagnosis'}
@@ -119,10 +140,11 @@ def detail(db, project_id, draft_id):
 
 
 def list_drafts(db, project_id, limit=20, offset=0):
-    r.get(db, ResearchProject, project_id)
-    query = select(ResearchTaskDraft).where(ResearchTaskDraft.project_id == project_id)
+    projects.require_public(db, project_id)
+    query = select(ResearchTaskDraft).outerjoin(ResearchTopic, ResearchTopic.id == ResearchTaskDraft.topic_id).where(
+        func.coalesce(ResearchTopic.project_id, ResearchTaskDraft.assigned_project_id, ResearchTaskDraft.project_id) == project_id)
     rows = db.scalars(query.order_by(ResearchTaskDraft.updated_at.desc(), ResearchTaskDraft.id).limit(limit).offset(offset))
-    return {'items': [detail(db, project_id, item.id) for item in rows],
+    return {'items': [detail(db, item.project_id, item.id) for item in rows],
         'total': db.scalar(select(func.count()).select_from(query.subquery())), 'limit': limit, 'offset': offset}
 
 
@@ -137,19 +159,21 @@ def start(db, payload, key, owner_hash=None):
     def action():
         require_ready(db, payload.configuration)
         subjects = [freeze_subject(db, subject) for subject in payload.subjects]
-        if payload.project_id: project = projects.require_active(db, str(payload.project_id))
+        if payload.project_id: project = projects.require_active(db, str(payload.project_id), public=True)
         else:
-            project = ResearchProject(name=f'Research · {chat.now().date()}', goal=payload.text.strip(), background='', scope='')
+            project = ResearchProject(name=f'Research · {chat.now().date()}', goal=payload.text.strip(), background='', scope='', is_independent=True)
             db.add(project); db.flush()
         origin = None
         if payload.source_topic_id:
             origin = r.get(db, ResearchTopic, str(payload.source_topic_id))
-            if origin.project_id != project.id or origin.status != 'completed':
-                raise r.ResearchError('invalid_followup', 'Follow-up requires a completed topic in this project', 422)
-            if not subjects:
+            source_project = projects.require_active(db, origin.project_id)
+            if origin.status != 'completed' or not (origin.project_id == project.id or project.is_independent and source_project.is_independent):
+                raise r.ResearchError('invalid_followup', 'Choose a completed independent research or a topic in this project', 422)
+            if not subjects and not project.is_independent:
                 subjects = [validate_frozen_subject(db, item) for item in origin.creation_context.get('subjects', [])]
         draft = ResearchTaskDraft(project_id=project.id, source_topic_id=origin.id if origin else None, subjects=subjects, initial_text=payload.text.strip())
         db.add(draft); db.flush()
+        followup_context(db, draft)
         if payload.context_references:
             from src.research.context_service import set_references
             set_references(db, 'draft', draft.id, payload.context_references, 0, owner_hash=owner_hash)
@@ -168,7 +192,7 @@ def bound_turn(db, project_id, draft_id=None):
     bound_id = turn.context_manifest.get('task_draft_id')
     if not bound_id or (draft_id and bound_id != draft_id):
         raise r.ResearchError('wrong_task_draft', 'This call is bound to one research', 403)
-    get(db, project_id, bound_id)
+    get(db, turn.conversation_id, bound_id)
     return turn
 
 
@@ -176,12 +200,13 @@ def update(db, project_id, draft_id, payload, key, *, ai=False):
     projects.scope_lock(db)
     if not ai: projects.human_only()
     turn = bound_turn(db, project_id, draft_id) if ai else None
+    intake_id = turn.conversation_id if ai else project_id
     def action():
-        projects.require_active(db, project_id)
-        draft = get(db, project_id, draft_id, lock=True)
+        draft = get(db, intake_id, draft_id, lock=True)
+        projects.require_active(db, current_project(db, draft))
         if draft.topic_id: raise r.ResearchError('task_already_promoted', 'Continue the topic conversation')
         if draft.revision != payload.revision: raise r.ResearchError('task_draft_changed', 'Reload the current research before saving')
-        if draft.revision == 1:
+        if draft.revision == 1 and not draft.assigned_project_id:
             initial = db.scalar(select(CodexTurn).where(CodexTurn.conversation_id == project_id,
                 CodexTurn.context_manifest['task_draft_id'].as_string() == draft.id).order_by(CodexTurn.created_at, CodexTurn.id).limit(1))
             project = r.get(db, ResearchProject, project_id)
@@ -194,10 +219,10 @@ def update(db, project_id, draft_id, payload, key, *, ai=False):
         draft.revision += 1
         draft.generated_by_turn_id = turn.id if turn else None
         draft.updated_at = chat.now(); db.flush()
-        chat.event(db, project_id, 'task_draft_saved', {'draft_id': draft.id, 'revision': draft.revision}, turn.id if turn else None)
+        chat.event(db, intake_id, 'task_draft_saved', {'draft_id': draft.id, 'revision': draft.revision}, turn.id if turn else None)
         return out(db, draft)
     result = r.mutation(db, f'save_task_draft:{draft_id}', key, payload.model_dump(mode='json'), action)
-    validate_source(db, get(db, project_id, draft_id))
+    validate_source(db, get(db, intake_id, draft_id))
     return result
 
 
@@ -218,16 +243,15 @@ def promote(db, payload):
     origin = bound_turn(db, project_id, draft_id)
     def action():
         projects.require_active(db, project_id)
-        draft = get(db, project_id, draft_id, lock=True)
+        draft = get(db, origin.conversation_id, draft_id, lock=True)
         if draft.topic_id:
             return {'project_id': project_id, 'draft_id': draft.id, 'topic_id': draft.topic_id, 'turn_id': draft.initial_turn_id}
         if draft.revision != payload.revision: raise r.ResearchError('task_draft_changed', 'Reload the latest research task before promotion')
         if not draft.proposal: raise r.ResearchError('task_proposal_missing', 'Save the structured research task first', 422)
-        if db.scalar(select(CodexTurn.id).where(CodexTurn.conversation_id == project_id, CodexTurn.status == 'queued',
+        if db.scalar(select(CodexTurn.id).where(CodexTurn.conversation_id == draft.project_id, CodexTurn.status == 'queued',
                 CodexTurn.context_manifest['task_draft_id'].as_string() == draft.id).limit(1)):
             raise r.ResearchError('newer_user_message', 'Read the queued user clarification before creating a topic')
         validate_source(db, draft)
-        conversation = r.get(db, CodexConversation, project_id)
         if draft.config_id != origin.config_id: raise r.ResearchError('configuration_changed', 'Use the latest user-selected configuration in the next research turn')
         old_config = r.get(db, CodexConfiguration, origin.config_id)
         configuration = ConfigurationInput.model_validate({key: getattr(old_config, key) for key in ConfigurationInput.model_fields})
@@ -235,7 +259,7 @@ def promote(db, payload):
         proposal = TaskProposal.model_validate(draft.proposal)
         topic = r.create_topic_from_intake(db, project_id=project_id, proposal=proposal.model_dump(mode='json'), subjects=draft.subjects,
             creation_context={'source_topic_id': draft.source_topic_id, 'task_draft_id': draft.id, 'task_draft_revision': draft.revision, 'promoted_task': draft.proposal,
-                'project_conversation_id': project_id, 'generated_by_turn_id': draft.generated_by_turn_id, 'promoted_by_turn_id': origin.id})
+                'project_conversation_id': draft.project_id, 'generated_by_turn_id': draft.generated_by_turn_id, 'promoted_by_turn_id': origin.id})
         config = chat.configure(db, topic.id, configuration, f'task-draft:{draft.id}')
         text = '继续用户的研究。先读取 get_research_context 中的完整研究任务、对象和讨论摘要。诊断任务给出有依据的诊断；其它研究按研究目的拟定方案，必要时在聊天中澄清一个关键问题。研发使用工程规格草案。所有计算及研发仍待人工预算审批。\n' + proposal.question
         initial = chat.enqueue_message(db, topic.id, MessageInput(text=text, config_id=config['id']), f'task-draft:{draft.id}')
@@ -243,7 +267,7 @@ def promote(db, payload):
         first.context_manifest = {**first.context_manifest, 'handoff_source_turn_id': origin.id,
             **({'research_context': origin.context_manifest['research_context']} if 'research_context' in origin.context_manifest else {})}
         draft.topic_id = topic.id; draft.initial_turn_id = first.id; draft.promoted_by_turn_id = origin.id; draft.updated_at = chat.now()
-        db.flush(); chat.event(db, project_id, 'task_promoted', {'draft_id': draft.id, 'topic_id': topic.id}, origin.id)
+        db.flush(); chat.event(db, draft.project_id, 'task_promoted', {'draft_id': draft.id, 'topic_id': topic.id}, origin.id)
         return {'project_id': project_id, 'draft_id': draft.id, 'topic_id': topic.id, 'turn_id': first.id}
     return r.mutation(db, f'promote_task_draft:{draft_id}', payload.idempotency_key, {'revision': payload.revision}, action)
 

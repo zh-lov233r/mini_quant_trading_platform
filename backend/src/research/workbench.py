@@ -126,7 +126,8 @@ def experiment_workspace(db, experiment_id):
         summary = {**summary, 'budget': plan_budget(db, plan)}
     next_steps = [] if not step else list(db.scalars(select(ResearchStep).where(ResearchStep.plan_id == step.plan_id, ResearchStep.sequence > step.sequence).order_by(ResearchStep.sequence)))
     return dict(id=str(e.id), name=e.spec.get('name', str(e.id)), status=e.status, topic_id=topic.id, topic_title=topic.title,
-        project_id=topic.project_id, project_name=project.name, plan_id=step.plan_id if step else None,
+        project_id=None if project.is_independent else project.id,
+        project_name=None if project.is_independent else project.name, plan_id=step.plan_id if step else None,
         plan_revision=plan.revision if plan else None, is_current_plan=bool(step and topic.current_plan_id == step.plan_id),
         summary=summary, round_progress=round_progress(db, [e.id]).get(str(e.id)),
         analysis=latest_analysis(db, topic.id, step.id) if step else None,

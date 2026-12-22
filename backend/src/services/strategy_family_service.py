@@ -337,7 +337,7 @@ def strategy_usage(db, strategy_id, *, limit=20):
     origin = _origins(db, [strategy])[strategy.id]
     if origin['visibility'] == 'visible' and origin.get('topic_id') in topic_projects:
         project_ids.add(topic_projects[origin['topic_id']])
-    draft_projects = dict(db.execute(select(ResearchTaskDraft.id, ResearchTaskDraft.project_id)
+    draft_projects = dict(db.execute(select(ResearchTaskDraft.id, func.coalesce(ResearchTaskDraft.assigned_project_id, ResearchTaskDraft.project_id))
         .where(ResearchTaskDraft.topic_id.is_(None))).all())
     for ref in research:
         if ref['id'] in draft_projects: project_ids.add(draft_projects[ref['id']])
@@ -356,7 +356,7 @@ def strategy_usage(db, strategy_id, *, limit=20):
         if outcome.topic_id in topic_projects: project_ids.add(topic_projects[outcome.topic_id])
     linked_projects = [dict(id=row.id, title=row.name, status='archived' if row.archived_at else 'active',
         href=f'/research/projects/{row.id}?project_tab=strategies') for row in db.scalars(select(ResearchProject)
-            .where(ResearchProject.id.in_(project_ids)).order_by(ResearchProject.name, ResearchProject.id))]
+            .where(ResearchProject.id.in_(project_ids), ResearchProject.is_independent.is_(False)).order_by(ResearchProject.name, ResearchProject.id))]
     current_id = db.scalar(select(Strategy.id).where(Strategy.strategy_key == strategy.strategy_key, Strategy.is_current.is_(True)))
     return dict(strategy_id=strategy.id, strategy_key=strategy.strategy_key, version=strategy.version,
         is_current=strategy.id == current_id, current_strategy_id=current_id, origin=origin,

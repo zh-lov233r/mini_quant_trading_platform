@@ -112,6 +112,8 @@ class ResearchSourceRead(StrictModel):
 class TaskDraftOut(StrictModel):
     id: str
     project_id: str
+    current_project_id: str | None
+    codex_promoted: bool
     source_topic_id: str | None
     revision: int
     research_kind: ResearchKind | None

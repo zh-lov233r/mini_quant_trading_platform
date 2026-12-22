@@ -17,8 +17,7 @@ def owner(draft):
 
 
 def require_active_project(db, draft):
-    identity = r.get(db, ResearchTopic, draft.topic_id).project_id if draft.topic_id else draft.project_id
-    projects.require_active(db, identity)
+    projects.require_active(db, drafts.current_project(db, draft))
 
 
 def turn_scope(draft):
@@ -53,6 +52,8 @@ def configuration(db, project_id, draft_id, payload, key):
     draft = drafts.get(db, project_id, draft_id)
     identity, kind = owner(draft)
     def action():
+        if kind == 'project' and draft.assigned_project_id:
+            require_active_project(db, draft)
         result = chat.configure(db, identity, payload, f'draft-config:{draft.id}:{r.canonical_hash(key)[:32]}', kind)
         if kind == 'project': draft.config_id = result['id']
         chat.event(db, project_id, 'research_configuration', {'draft_id': draft.id, 'config_id': result['id']})
@@ -139,6 +140,7 @@ def control(db, project_id, draft_id, payload, key):
             new = CodexTurn(conversation_id=old.conversation_id, config_id=current.id, generation=conversation.generation,
                 kind=old.kind, plan_id=old.plan_id, ai_task_id=old.ai_task_id if old.kind == 'analysis' else None, task_version=task_version if old.kind == 'analysis' else None, user_text=old.user_text,
                 context_manifest={**({'task_draft_id': draft.id} if kind == 'project' else {}), 'retry_of_turn_id': old.id,
+                    **({'handoff_source_turn_id': draft.promoted_by_turn_id} if old.id == draft.initial_turn_id else {}),
                     **({'research_context': old.context_manifest['research_context']} if 'research_context' in old.context_manifest else {})})
             db.add(new); db.flush()
             if old.id == draft.initial_turn_id: draft.initial_turn_id = new.id

@@ -132,9 +132,9 @@ make research-upgrade RESEARCH_UPGRADE_ARGS='--apply --expected-database DB_NAME
 
 `backend.tests.test_research_dual_path_postgres` 仅在 `DATABASE_URL` 与 `RESEARCH_DUAL_PATH_TEST_DATABASE_URL` 同时指向本机已部署结构的 `quant_ai_research_upgrade_<suffix>` 专用库时启用。它追加合成记录，验证 PostgreSQL 触发器和并发版本选择，并执行 13 次真实 native 计算，覆盖基线、候选、holdout、完整验证与幂等采纳。使用单个确定性标的及完整工作日日线／特征，不调用真实 AI、行情供应商或券商。测试不重置或删除数据库；结果证明流程与可复现性，不代表投资表现。
 
-## 项目内研究与显式测试数据清理
+## 课题归属约束与显式测试数据清理
 
-每个课题必须具有项目归属和研究类型。新建 SQL 包含非空约束；现有可丢弃研究工作台通过明确授权的清理命令，在同一事务中删除研究记录并施加两项约束。没有启动迁移、历史课题转换或 Alembic 流程。
+每个课题都有存储归属和研究类型。独立对话使用专属的内部项目。下列历史清理操作与对话导航升级无关。新建 SQL 包含非空约束；现有可丢弃研究工作台通过明确授权的清理命令，在同一事务中删除研究记录并施加两项约束。没有启动迁移、历史课题转换或 Alembic 流程。
 
 ```bash
 make research-project-reset > /tmp/research-cleanup-manifest.json
@@ -150,7 +150,7 @@ make research-project-reset RESEARCH_PROJECT_RESET_ARGS="--apply --manifest /tmp
 
 ## 对话研究任务草案升级
 
-在研究、Codex、项目和双路径结构就绪后，显式新增 `research_task_drafts`。草案始终属于项目，保存准确入口来源、任务卡修订、生成调用及自动建立课题／首次规划调用的引用。现有聊天表和执行状态不另建一套。没有 Alembic 或启动迁移。
+在研究、Codex、项目和双路径结构就绪后，显式新增 `research_task_drafts`。草案使用固定的初始会话入口，保存准确入口来源、任务卡修订、生成调用及自动建立课题／首次规划调用的引用。现有聊天表和执行状态不另建一套。没有 Alembic 或启动迁移。
 
 ```bash
 make research-task-draft-schema
@@ -166,6 +166,15 @@ make research-task-draft-schema RESEARCH_TASK_DRAFT_SCHEMA_ARGS='--apply --expec
 验收使用独立隔离数据库。仅验证入口的真实模型验收结束于未批准方案，停止 research/engineering/backtest worker，两个 Paper scheduler 开关均为 false；另行批准的工程验收使用前述信号 runner 流程。分别报告真实调用、数据库事务和拦截浏览器夹具结果，不向日常研究库写入验收记录。
 
 可选的入口事务测试使用 `RESEARCH_INTAKE_TEST_DATABASE_URL`，指向具有当前结构的独立本地 `quant_research_chat_*` 数据库。执行 `PYTHONPATH=backend:. .venv/bin/python -m unittest backend.tests.test_research_task_drafts.TaskDraftPostgresTests`，覆盖并发首次发送、不同请求键自动建立课题及排队失败回滚。测试期间关闭该库的 Codex worker，避免合成排队记录调用模型。
+## 对话查询与归属升级
+
+1. 先停止相关写入和 worker，关闭两个 Paper 调度开关。运行 `make project-schema` 和 `make research-task-draft-schema` 只读预检。记录实际数据库、schema、现有列、项目、草案、课题、聊天与审批数量，确认活动调用为零。用上文的 `--sql` 命令审阅两个脚本，留意旧版列重命名、约束替换及移除字段。
+2. 确认目标与影响并取得部署授权，在隔离库验证备份可恢复后，按项目、任务草案顺序使用上文的显式应用命令。无需重置。没有 Alembic 或启动自动升级。既有项目的 `research_projects.is_independent` 默认为 `false`，草案的 `research_task_drafts.assigned_project_id` 默认为空，外键引用普通项目。建题后以课题归属为准。
+3. 重跑预检确认不再缺列，核对记录数及抽样历史和审批。同步发布 API、worker 与前端后再恢复服务。缺列返回 503 和 `research_schema_missing`，页面不会自动建表。提交前出错回滚事务，提交后有问题则停止写入，用已验证的备份和匹配版本的程序恢复。
+
+浏览器会话访问 `GET /api/research/conversations?q=双底&independent_only=true`。可改用 `project_id` 指定项目，两者互斥。归档需显式传 `include_archived=true`。关键词最多 200 字符，分页最多 20 条。最近列表按 `entry_ids=draft:<UUID>&entry_ids=topic:<UUID>` 批量读取，每批最多 20 个，不混用搜索词、非默认状态或偏移。结果的 `current_project_id` 在独立时为 `null`，`intake_project_id` 指向原草案入口，`snippet` 仅用于命中的可见正文。
+
+首发省略 `project_id` 即创建独立对话。继续研究另传 `source_topic_id`，项目内继续时保留同一项目。移动讨论调用 `PATCH /api/research/projects/{project_id}/drafts/{draft_id}/project`，建题后调用 `PATCH /api/research/topics/{topic_id}/project`。两个请求都需要浏览器会话、CSRF 和幂等键，正文传 `previous_project_id`（当前实际归属 ID）和 `project_id`（目标项目 ID）。遇到 409 时先刷新归属，确认项目可用且没有活动调用。
 
 ## 对话上下文与可编辑产物
 

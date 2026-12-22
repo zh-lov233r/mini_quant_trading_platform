@@ -5,18 +5,73 @@ import {Button,buttonClassName} from '@/components/workspace/Button';
 import {WorkspaceDialog} from '@/components/workspace/WorkspaceDialog';
 import {useI18n} from '@/i18n/provider';
 import {researchContextMessages} from '@/i18n/messages/research-context';
-import {listResearchTopics} from '@/api/research-topics';
-import {listResearchTaskDrafts} from '@/api/research-task-drafts';
+import {listConversations} from '@/api/research-projects';
+import {conversationHref,sourceConversationHref} from '@/utils/researchNavigation';
+import {researchNavigationMessages} from '@/i18n/messages/research-navigation';
 import {getResearchContext,updateResearchContext} from '@/api/research-context';
 import {useResearchQuery} from '@/hooks/useResearchQuery';
 import type {ContextScope} from '@/types/research-context';
 import ProjectSelect from './ProjectSelect';
 import styles from '@/styles/Research.module.css';
-export default function ResearchLaunchButton({sourceType,sourceId,sourceName,sourceVersion}:{sourceType:'strategy'|'backtest';sourceId:string;sourceName:string;sourceVersion:number}){
- const {locale}=useI18n(),m=researchContextMessages[locale],router=useRouter();
- const [open,setOpen]=useState(false),[project,setProject]=useState<string|null>(null),[offset,setOffset]=useState(0),[choice,setChoice]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const entries=useResearchQuery(useCallback(async()=>{const [drafts,topics]=await Promise.all([listResearchTaskDrafts(project||'',offset),listResearchTopics({project_id:project||'',offset,limit:20})]);return {drafts,topics};},[project,offset]),()=>true,open&&!!project);
- const choices=[...(entries.data?.drafts.items||[]).map(draft=>({key:`draft:${draft.id}`,scope:{kind:'draft',id:draft.id} as ContextScope,title:draft.proposal?.title||draft.initial_text,path:`/research/projects/${project}?draft_id=${draft.id}`})),...(entries.data?.topics.items||[]).filter(topic=>!entries.data?.drafts.items.some(draft=>draft.topic_id===topic.id)).map(topic=>({key:`topic:${topic.id}`,scope:{kind:'topic',id:topic.id} as ContextScope,title:topic.title||topic.question,path:`/research/${topic.id}`}))];
- async function attach(){const item=choices.find(value=>value.key===choice);if(!item)return;setBusy(true);setError('');try{const context=await getResearchContext(item.scope),reference={kind:sourceType,id:sourceId};await updateResearchContext(item.scope,context.revision,[...context.items.map(value=>value.reference).filter(value=>!(value.kind===sourceType&&value.id===sourceId)),reference],crypto.randomUUID());await router.push(item.path);}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}
- return <WorkspaceDialog open={open} onOpenChange={setOpen} triggerLabel={m.addToResearch} title={m.addToResearch} size='form'><div className={styles.stack}><p>{sourceName} · v{sourceVersion}</p><Link className={buttonClassName('primary')} href={{pathname:'/research/new',query:{context_kind:sourceType,context_id:sourceId,context_title:sourceName}}}>{m.newResearch}</Link><h3>{m.existingResearch}</h3><ProjectSelect value={project} onChange={value=>{setProject(value);setOffset(0);setChoice('');}}/>{project&&<><label className={styles.label}>{m.chooseResearch}<select className={styles.input} value={choice} onChange={e=>setChoice(e.target.value)}><option value=''>{m.chooseResearch}</option>{choices.map(item=><option key={item.key} value={item.key}>{item.title}</option>)}</select></label><div className={styles.toolbar}><Button disabled={!offset} onClick={()=>{setOffset(Math.max(0,offset-20));setChoice('');}}>{m.previous}</Button><Button disabled={!entries.data||offset+20>=Math.max(entries.data.drafts.total,entries.data.topics.total)} onClick={()=>{setOffset(offset+20);setChoice('');}}>{m.next}</Button></div><Button variant='primary' disabled={busy||!choice} onClick={()=>void attach()}>{m.addToResearch}</Button></>}{(error||entries.error)&&<p role='alert' className={styles.error}>{error||entries.error}</p>}</div></WorkspaceDialog>;
+export default function ResearchLaunchButton({sourceType,sourceId,sourceName,sourceVersion}:{
+  sourceType:'strategy'|'backtest';sourceId:string;sourceName:string;sourceVersion:number;
+}) {
+  const {locale}=useI18n(),m=researchContextMessages[locale],n=researchNavigationMessages[locale],router=useRouter();
+  const [open,setOpen]=useState(false),[project,setProject]=useState<string|null>(null);
+  const [offset,setOffset]=useState(0),[choice,setChoice]=useState('');
+  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [independent,setIndependent]=useState(true);
+  const scopeReady=independent||!!project;
+  const entries=useResearchQuery(useCallback(()=>listConversations(independent?
+    {independent_only:true,offset,limit:20}:{project_id:project!,offset,limit:20}
+  ),[project,offset,independent]),()=>true,open&&scopeReady);
+  const chosen=entries.data?.items.find(item=>item.entry_id===choice);
+  function changePage(value:number) {
+    setOffset(value);
+    setChoice('');
+    setError('');
+  }
+  async function attach() {
+    if(!chosen||busy)return;
+    setBusy(true);
+    setError('');
+    try {
+      const scope:ContextScope=chosen.draft_id?{kind:'draft',id:chosen.draft_id}:{kind:'topic',id:chosen.topic_id!};
+      const context=await getResearchContext(scope);
+      const references=context.items.map(item=>item.reference).filter(ref=>ref.kind!==sourceType||ref.id!==sourceId);
+      await updateResearchContext(scope,context.revision,[...references,{kind:sourceType,id:sourceId}],crypto.randomUUID());
+      await router.push(conversationHref(chosen));
+    } catch(e) {
+      setError(e instanceof Error?e.message:String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <WorkspaceDialog open={open} onOpenChange={setOpen} triggerLabel={m.addToResearch} title={m.addToResearch} size="form">
+    <div className={styles.stack}>
+      <p>{sourceName} · v{sourceVersion}</p>
+      <label><input type="checkbox" checked={independent} disabled={busy}
+        onChange={e=>{setIndependent(e.target.checked);changePage(0);}}/> {n.independent}</label>
+      {!independent&&<ProjectSelect value={project} onChange={value=>{setProject(value);changePage(0);}}/>}
+      {scopeReady&&<>
+        <Link className={buttonClassName('primary')} href={sourceConversationHref(sourceType,sourceId,sourceName,independent?null:project)}>
+          {m.newResearch}
+        </Link>
+        <h3>{m.existingResearch}</h3>
+        <label className={styles.label}>{m.chooseResearch}
+          <select className={styles.input} value={choice} disabled={busy||entries.loading} onChange={e=>setChoice(e.target.value)}>
+            <option value="">{m.chooseResearch}</option>
+            {entries.data?.items.map(item=><option key={item.entry_id} value={item.entry_id}>{item.title}</option>)}
+          </select>
+        </label>
+        <div className={styles.toolbar}>
+          <Button disabled={busy||!offset} onClick={()=>changePage(Math.max(0,offset-20))}>{m.previous}</Button>
+          <Button disabled={busy||!entries.data||offset+20>=entries.data.total} onClick={()=>changePage(offset+20)}>{m.next}</Button>
+        </div>
+        {entries.data&&!entries.data.total&&<p>{n.noConversations}</p>}
+        <Button variant="primary" disabled={busy||!chosen||entries.loading} onClick={()=>void attach()}>{m.addToResearch}</Button>
+      </>}
+      {(error||entries.error)&&<p role="alert" className={styles.error}>{error||entries.error}</p>}
+    </div>
+  </WorkspaceDialog>;
 }

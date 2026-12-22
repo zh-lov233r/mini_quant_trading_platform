@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import joinedload
 
-from src.models.tables import PaperTradingAccount, ResearchProject, Strategy, StrategyAllocation, StrategyPortfolio, StrategyRun
+from src.models.tables import PaperTradingAccount, Strategy, StrategyAllocation, StrategyPortfolio, StrategyRun
 from src.research import projects, service as r
 from src.services.paper_execution_service import account_lock, assert_paper_records_removable
 from src.services.strategy_registry import strategy_execution_issue
@@ -14,7 +14,7 @@ def create_portfolio(db, payload, idempotency_key=None):
     projects.human_only(); projects.scope_lock(db)
     def action():
         if payload.project_id is not None:
-            projects.require_active(db, str(payload.project_id))
+            projects.require_active(db, str(payload.project_id), public=True)
         account = r.get(db, PaperTradingAccount, payload.paper_account_id)
         name = payload.name.strip()
         if db.scalar(select(StrategyPortfolio.id).where(StrategyPortfolio.name == name).limit(1)):
@@ -52,7 +52,7 @@ def assign_portfolio(db, portfolio_id, previous_project_id, project_id, idempote
         if portfolio.project_id != previous:
             raise r.ResearchError('membership_changed', 'Reload the current portfolio membership')
         if target is not None:
-            projects.require_active(db, target)
+            projects.require_active(db, target, public=True)
         if target != previous:
             # First assignment only organizes existing deployments.
             if previous is not None:
@@ -85,7 +85,7 @@ def assign_portfolio(db, portfolio_id, previous_project_id, project_id, idempote
 
 
 def paper_page(db, project_id, limit=20, offset=0):
-    project = r.get(db, ResearchProject, project_id)
+    project = projects.require_public(db, project_id)
     stmt = select(StrategyPortfolio).where(StrategyPortfolio.project_id == project_id)
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     portfolios = list(db.scalars(stmt.options(joinedload(StrategyPortfolio.paper_account))

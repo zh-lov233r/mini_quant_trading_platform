@@ -40,7 +40,7 @@ export function cancelResearch(topicId: string, targetType: "topic" | "step" | "
 
 
 export function assignResearchTopic(id:string,project_id:string,previous_project_id:string,key:string) {
- return researchBrowser<ResearchTopic>(`/api/research/topics/${encodeURIComponent(id)}/project`,{...post({project_id,previous_project_id},key),method:'PATCH'});
+ return researchBrowser<Pick<ResearchTopic,'id'|'project_id'>>(`/api/research/topics/${encodeURIComponent(id)}/project`,{...post({project_id,previous_project_id},key),method:'PATCH'});
 }
 
 export function getTaskAnalysis(topicId: string, taskId: string, offset=0, signal?: AbortSignal): Promise<import('@/types/research-topics').AnalysisPage> {

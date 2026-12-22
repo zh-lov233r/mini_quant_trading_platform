@@ -73,8 +73,9 @@ def _source_uris(db, topic):
 
 def source(db, topic):
     errors = []
+    project_id = projects.visible_id(db, topic.project_id)
     for uri in _source_uris(db, topic):
-        value = dict(kind='research', uri=uri, project_id=topic.project_id, topic_id=topic.id)
+        value = dict(kind='research', uri=uri, project_id=project_id, topic_id=topic.id)
         try: current = source_value(db, value)
         except r.ResearchError as exc:
             if uri.endswith('/conclusion'): raise
@@ -134,7 +135,9 @@ def list_items(db, q='', kind=None, status=None, source_project_id=None, strateg
         (KnowledgeItem.published_revision if published else KnowledgeItem.current_revision)))
     if published: stmt = stmt.where(KnowledgeItem.withdrawn_at.is_(None), KnowledgeRevision.status == 'published')
     if kind: stmt = stmt.where(KnowledgeItem.kind == kind)
-    if source_project_id: stmt = stmt.where(KnowledgeItem.source_project_id == source_project_id)
+    if source_project_id:
+        projects.require_public(db, source_project_id)
+        stmt = stmt.where(KnowledgeItem.source_project_id == source_project_id)
     rows = db.execute(stmt.order_by(KnowledgeItem.updated_at.desc(), KnowledgeItem.id)).all()
     # Visibility and effective status depend on live evidence. Filter before paging,
     # so sealed sources cannot leak through the count or leave sparse result pages.
@@ -331,8 +334,11 @@ def prefetch(db, turn):
     topic = db.get(ResearchTopic, c.topic_id) if c.topic_id else None
     current_plan = db.get(ResearchPlan, topic.current_plan_id) if topic and topic.current_plan_id else None
     from src.models.tables import ResearchProject
-    owner = db.get(ResearchProject, topic.project_id if topic else c.project_id)
-    query = ' '.join(value for value in (turn.user_text, topic.question if topic else '',
+    from src.research.projects import project_for_turn
+    owner = db.get(ResearchProject, topic.project_id if topic else project_for_turn(db, c, turn))
+    from src.research.history import visible_kind
+    request = '' if visible_kind(db, turn) == 'handoff' else turn.user_text
+    query = ' '.join(value for value in (request, topic.question if topic else '',
         owner.goal if owner else '', owner.scope if owner else '') if value)
     types = _strategy_types(query)
     if current_plan and current_plan.spec.get('strategy_type'): types.add(current_plan.spec['strategy_type'])
