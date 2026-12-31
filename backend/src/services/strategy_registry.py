@@ -8,6 +8,7 @@ from typing import Any, Dict
 import quant_kernel
 
 from src.services.strategy_types import RuntimeStrategy
+from src.services.strategy_research_presets import PRESETS
 
 
 _NATIVE_CATALOG = tuple(dict(item) for item in quant_kernel.catalog())
@@ -16,6 +17,23 @@ _NATIVE_DESCRIPTOR_BY_TYPE = {
 }
 ENGINE_SUPPORTED_TYPES = set(_NATIVE_DESCRIPTOR_BY_TYPE)
 MEAN_REVERSION_SUPPORTED_LOOKBACK_WINDOWS = (5, 10, 20)
+
+# Exclusive endpoints missing from native normalization. Both BUY scorers
+# require a nonempty interval from the gate to twice the gate, or to 1 for
+# the rebound ratio. Preserve the catalog's existing upper bound on buffers.
+_STRENGTH_BOUNDS = {
+    "trend": {"volume_multiplier": (0.0, None)},
+    "mean_reversion": {"zscore_entry": (0.0, None)},
+    "momentum_breakout": {
+        "volume_multiplier": (0.0, None),
+        "minimum_return_20d": (0.0, None),
+        "breakout_buffer_pct": (0.0, 1.0),
+    },
+    "double_bottom": {
+        "breakout_buffer_pct": (0.0, 1.0),
+        "rebound_up_day_ratio_min": (None, 1.0),
+    },
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +76,18 @@ V_REVERSAL_DEFAULTS = _native_defaults("v_reversal")
 SUPPORT_RESISTANCE_DEFAULTS = _native_defaults("support_resistance")
 
 def build_strategy_catalog() -> list[Dict[str, Any]]:
-    return [copy.deepcopy(item) for item in _NATIVE_CATALOG]
+    catalog = [copy.deepcopy(item) for item in _NATIVE_CATALOG]
+    for item in catalog:
+        item["research_presets"] = copy.deepcopy(PRESETS.get(item["strategy_type"], []))
+        for field, (lower, upper) in _STRENGTH_BOUNDS.get(item["strategy_type"], {}).items():
+            schema = item["parameter_schema"]["properties"]["signal"]["properties"][field]
+            if lower is not None:
+                schema.pop("minimum", None)
+                schema["exclusiveMinimum"] = lower
+            if upper is not None:
+                schema.pop("maximum", None)
+                schema["exclusiveMaximum"] = upper
+    return catalog
 
 
 def get_trend_engine_supported_windows() -> Dict[str, list[int]]:
@@ -80,7 +109,14 @@ def normalize_strategy_params(
                 metadata = {}
                 raw["metadata"] = metadata
             metadata["description"] = description.strip()
-        return dict(quant_kernel.normalize_strategy(strategy_type, raw))
+        normalized = dict(quant_kernel.normalize_strategy(strategy_type, raw))
+        for field, (lower, upper) in _STRENGTH_BOUNDS.get(strategy_type, {}).items():
+            value = normalized["signal"][field]
+            if lower is not None and value <= lower:
+                raise ValueError(f"signal.{field} must be greater than {lower:g}")
+            if upper is not None and value >= upper:
+                raise ValueError(f"signal.{field} must be less than {upper:g}")
+        return normalized
     raise ValueError(f"unsupported strategy_type: {strategy_type}")
 
 def extract_description(params: Dict[str, Any] | None) -> str | None:

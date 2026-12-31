@@ -67,7 +67,8 @@ WITH feature_rows AS (
     ) seed
 ), windowed AS (
     SELECT f.*, {lag} FROM feature_rows f
-    WINDOW w AS (PARTITION BY f.instrument_id ORDER BY f.dt_ny)
+    JOIN instruments i ON i.id = f.instrument_id
+    WINDOW w AS (PARTITION BY f.instrument_id, (f.dt_ny < i.listed_at) ORDER BY f.dt_ny)
 )
 SELECT {', '.join(values)} FROM windowed f
 JOIN eod_bars bars ON bars.instrument_id = f.instrument_id AND bars.dt_ny = f.dt_ny

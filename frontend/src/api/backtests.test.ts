@@ -151,6 +151,21 @@ describe("support/resistance client cache", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("caches each security independently of other IDs and the symbol fallback", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => completedDetail });
+    vi.stubGlobal("fetch", fetchMock);
+    const request = (instrument_id: number) => getBacktestSupportResistance("run-identity", { instrument_id });
+    const first = request(71);
+    const second = request(72);
+    const bySymbol = getBacktestSupportResistance("run-identity", { symbol: "OLD" });
+    expect(request(71)).toBe(first);
+    await Promise.all([first, second, bySymbol]);
+    expect(request(72)).toBe(second);
+    expect(fetchMock.mock.calls.map(([url]) => String(url).split("?")[1])).toEqual([
+      "instrument_id=71", "instrument_id=72", "symbol=OLD",
+    ]);
+  });
+
   it("does not retain incomplete or failed requests", async () => {
     const incompleteFetch = vi.fn().mockResolvedValue({
       ok: true,

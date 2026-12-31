@@ -199,6 +199,15 @@ class BacktestPerformanceComponentTests(unittest.TestCase):
             "array_write_ms": 0.0,
         })
 
+    def test_sr_snapshot_cannot_remove_a_historical_member(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"missing \[7\]"):
+            _load_prepared_dataset(MagicMock(), runtime={"strategy_type": "support_resistance"},
+                symbols=[], resolved_universe=SimpleNamespace(instrument_ids=[1, 7]),
+                start_date=date(2025, 1, 2), end_date=date(2025, 1, 3),
+                universe_policy={"type": "point_in_time_liquid"},
+                supplied={"manifest": {"instrument_ids": [1]}, "artifact_dataset_path": "frozen"},
+                performance={})
+
     def test_cold_preparation_uses_columnar_builder_without_count(self) -> None:
         db, cache = MagicMock(), MagicMock()
         cache.metadata.return_value = None
@@ -324,6 +333,7 @@ class BacktestPerformanceComponentTests(unittest.TestCase):
             self.assertIn("ORDER BY EQUITY DESC, TS DESC", sql)
             self.assertIn("LIMIT GREATEST(:MAX_POINTS - 2, 0)", sql)
         self.assertNotIn("POSITIONS", chart_sql)
+        self.assertIn("ORDERED.ROW_NUM AS TRADING_DAY", chart_sql)
 
     def test_available_details_distinguish_unpersisted_from_empty(self) -> None:
         self.assertEqual(_available_details("summary"), ["summary", "equity"])
@@ -357,7 +367,7 @@ class BacktestPerformanceComponentTests(unittest.TestCase):
         self.assertEqual(result, {date(2025, 1, 3): {7: 2.0}})
         params = db.execute.call_args.args[1]
         self.assertEqual(json.loads(params['events']), [{'instrument_id': 7, 'ex_date': '2025-01-03'}])
-        actions.assert_called_once_with(db, [7], date(2025, 1, 1), date(2025, 1, 4))
+        actions.assert_called_once_with(db, [7], date(2025, 1, 1), date(2025, 1, 4), flat_start=True)
 
     @patch('src.services.corporate_action_service.load_effective_actions', return_value=[
         {'instrument_id': 7, 'action_type': 'split', 'ex_date': date(2025, 6, 10), 'split_from': 1, 'split_to': 15}])

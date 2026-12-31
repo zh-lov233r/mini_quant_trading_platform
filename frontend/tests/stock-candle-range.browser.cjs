@@ -45,7 +45,7 @@ test('Stock Candles fits new date ranges and keeps the zoom when reloading the s
     });
 
     const page = await context.newPage();
-    await page.goto(base + '/backtests');
+    await page.goto(base + '/dashboard');
     await page.getByRole('button', { name: 'Stock Candles', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Stock Candles' });
     const chart = dialog.getByRole('group', { name: 'Daily OHLC' });

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, defer
 from src.models.tables import ResearchTopic, ResearchPlan, ResearchStep, AITask, ResearchConclusion, ResearchOperation, ResearchAudit, ResearchExperiment, ExperimentCandidate, ExperimentTrial, ExperimentRound, Strategy, StrategyRun
 from src.research.schemas import CreationOrigin, TopicCreate, PlanDraft, PlanSpec, AIResult, parse_plan, plan_json_schema
 from src.schemas.research import ExperimentRoundSubmit
+from src.services.research_read_service import ensure_run_visible
 from src.services.adaptive_research_service import _apply_scalar_overrides, _normalize_candidate, submit_experiment_round, build_adaptive_report
 from src.services.research_experiment_service import _load_universe, canonical_hash, cancel_experiment
 from src.services.strategy_registry import build_strategy_catalog, required_feature_keys
@@ -93,8 +94,12 @@ def source_reference(db, kind, identity):
     run = get(db, StrategyRun, identity)
     if run.mode != "backtest":
         raise ResearchError("invalid_source", "Only backtests can be research evidence", 422)
-    guard_window(db, run.window_start, run.window_end)
-    return {"type": kind, "id": str(run.id), "name":f"{get(db, Strategy, run.strategy_id).name} · {run.window_start} — {run.window_end}", "strategy_id": str(run.strategy_id),
+    ensure_run_visible(db, run)
+    return backtest_reference(run, get(db, Strategy, run.strategy_id).name)
+
+
+def backtest_reference(run, strategy_name):
+    return {"type": "backtest", "id": str(run.id), "name":f"{strategy_name} · {run.window_start} — {run.window_end}", "strategy_id": str(run.strategy_id),
         "version": run.strategy_version, "uri": f"quant://backtest/{run.id}/summary"}
 
 
@@ -306,10 +311,14 @@ def validate_plan(db, topic_id: str, draft: PlanSpec, *, frozen_universe=None):
     reserve = len(draft.cost_scenarios) * (2 if baseline else 1) if draft.sealed_holdout else 0
     verification_reserve = 1
     discovery_budget = draft.search_policy.max_trials - reserve - verification_reserve
-    initial_count = len(hashes) * 2 * len(draft.cost_scenarios)
+    batch = None
+    if draft.batch_search:
+        from src.research.batch_search import bind_ranker, enumerate_grid
+        batch, _ = enumerate_grid(db, draft, params, symbols, baseline)
+    initial_count = (batch["formal"] if batch else len(hashes)) * 2 * len(draft.cost_scenarios)
     if discovery_budget < max(4, initial_count):
-        raise ResearchError("budget_exceeded", "Budget must cover initial trials and reserved holdout trials", 422)
-    snapshot = {"strategy": {"id": str(strategy.id) if strategy else None,
+        raise ResearchError("budget_exceeded", f"Budget must cover initial trials and reserved holdout trials. Required {initial_count + reserve + verification_reserve}, short by {initial_count - discovery_budget}", 422)
+    snapshot = {"batch_search": batch, "strategy": {"id": str(strategy.id) if strategy else None,
         "version": strategy.version if strategy else 1, "strategy_type": draft.strategy_type,
         "params": params, "algorithm_revision": catalog.get("algorithm_revision"),
         "required_features": catalog.get('required_features', []) if draft.runtime_artifact_id else required_feature_keys(draft.strategy_type, params)},
@@ -319,6 +328,8 @@ def validate_plan(db, topic_id: str, draft: PlanSpec, *, frozen_universe=None):
         "discovery_budget": discovery_budget, "holdout_reserved": reserve}
     from src.research.preflight import check_plan, execution_protocol
     snapshot['preflight'] = check_plan(db, draft, snapshot)
+    if batch:
+        bind_ranker(batch, draft, snapshot['preflight'])
     snapshot['execution_protocol'] = execution_protocol([item.model_dump(mode='json') for item in draft.search_policy.objectives])
     if draft.selection_policy:
         from src.research.selection import EXECUTION_RULES
@@ -455,14 +466,20 @@ def save_plan(db, topic_id, draft: PlanSpec, key):
     return mutation(db, f"save_plan:{topic_id}", key, draft.model_dump(mode="json", by_alias=True), action)
 
 
-def save_plan_persist_level(db, topic_id, plan_id, persist_level, key):
+def save_plan_persist_level(db, topic_id, plan_id, persist_level, key, options=None):
     def action():
         topic = get(db, ResearchTopic, topic_id, lock=True)
         plan = get(db, ResearchPlan, plan_id)
         if (plan.topic_id != topic.id or topic.current_plan_id != plan.id or plan.approved_at
                 or topic.status != 'waiting_user' or plan.spec.get('kind') != 'adaptive_backtest'):
             raise ResearchError('stale_plan', 'Choose the current unapproved backtest plan')
-        draft = PlanDraft.model_validate({**plan.spec, 'persist_level': persist_level})
+        spec = {**plan.spec, "persist_level": persist_level}
+        if options:
+            spec["batch_search"] = options["batch_search"]
+            spec["search_policy"] = {**spec["search_policy"], "maxTrials": options["max_trials"]}
+            if spec["batch_search"]:
+                spec["search_policy"]["maxRounds"] = 1
+        draft = PlanDraft.model_validate(spec)
         refs = copy.deepcopy(plan.snapshot.get('knowledge_refs', []))
         from src.knowledge.service import validate_refs
         reason = validate_refs(db, refs)
@@ -474,7 +491,7 @@ def save_plan_persist_level(db, topic_id, plan_id, persist_level, key):
             revised.snapshot = {**revised.snapshot, 'knowledge_refs': refs}
         return result
     return mutation(db, f'plan_persist_level:{topic_id}', key,
-        {'plan_id': plan_id, 'persist_level': persist_level}, action)
+        {'plan_id': plan_id, 'persist_level': persist_level, 'options': options}, action)
 
 
 def queue_plan_steps(db, topic, plan, draft):
@@ -491,7 +508,7 @@ def queue_plan_steps(db, topic, plan, draft):
             step_type='holdout', executor_type='signal' if is_signal else 'quant', status='pending'))
 
 
-def approve_plan(db, topic_id, plan_id, key):
+def approve_plan(db, topic_id, plan_id, key, auto_verify=False, *, analysis_budget=None):
     from src.research.projects import scope_lock
     scope_lock(db)
     def action():
@@ -501,12 +518,21 @@ def approve_plan(db, topic_id, plan_id, key):
             raise ResearchError("stale_plan", "Only the current waiting plan can be approved")
         if plan.approved_at: return {"plan_id":plan.id, "status":topic.status}
         draft = parse_plan(plan.spec)
+        if auto_verify and draft.kind != 'adaptive_backtest':
+            raise ResearchError('verification_not_supported', 'Only candidate studies support verification', 422)
         # Freeze at approval, after checking current data and strategy inputs again.
+        reviewed_batch = plan.snapshot.get("batch_search")
         knowledge_refs = plan.snapshot.get('knowledge_refs', [])
         extraction = plan.snapshot.get('knowledge_extraction')
         plan.snapshot = {**validate_plan(db, topic_id, draft), 'knowledge_refs': knowledge_refs}
+        if reviewed_batch != plan.snapshot.get("batch_search"):
+            raise ResearchError("grid_changed", "Grid changed after review. Save a new revision.")
         if extraction: plan.snapshot = {**plan.snapshot, 'knowledge_extraction': extraction}
         plan.snapshot = {**plan.snapshot, 'universe': freeze_universe(db, draft, plan.snapshot['universe'])}
+        if analysis_budget is not None:
+            plan.snapshot = {**plan.snapshot, 'analysis_budget': analysis_budget}
+        if auto_verify:
+            plan.snapshot = {**plan.snapshot, 'auto_verify': True}
         if draft.kind == 'adaptive_backtest':
             from src.research.preflight import require_ready
             require_ready(plan.snapshot['preflight'])
@@ -516,7 +542,7 @@ def approve_plan(db, topic_id, plan_id, key):
         queue_plan_steps(db, topic, plan, draft)
         topic.status = "running"
         return {"plan_id":plan.id, "status":topic.status}
-    return mutation(db, f"approve_plan:{topic_id}", key, {"plan_id":plan_id}, action)
+    return mutation(db, f"approve_plan:{topic_id}", key, {"plan_id":plan_id, "auto_verify":auto_verify}, action)
 
 
 def plan_preview(plan):
@@ -531,6 +557,23 @@ def plan_preview(plan):
         data['snapshot']['universe_summary'].update(session_count=len(universe['sessions']),
             holdout_session_count=len(universe['holdout_sessions']), calendar_fingerprint=canonical_hash(universe['closes_at']))
     return data
+
+
+def screen_page(db, topic_id, step_id, offset, limit):
+    step = get(db, ResearchStep, step_id)
+    evidence = step.output_manifest.get("screen")
+    if str(step.topic_id) != str(topic_id) or step.sequence != 1 or not evidence:
+        raise ResearchError("screen_unavailable", "No verified screen for this step", 404)
+    rows = evidence["scores"]
+    selected = set(evidence["selected"])
+    empty = dict(training_return=None, training_fills=None, training_drawdown=None,
+                 window_returns=None, quality_score=None, exploration_score=None, rolling_adjustment=None,
+                 model_adjustment=None, model_through=None, market_regime=None, top_k_probability=None,
+                 unique_first_probability=None, coverage_penalty=None, model_confidence=None, neighbor_count=None,
+                 neighbor_dispersion=None, neighbor_adjustment=None, selected_window=None, selected_by=None)
+    items = [{**empty, **x, "selected": x["params_hash"] in selected} for x in rows[offset:offset+limit]]
+    return dict(offset=offset, limit=limit, total=len(rows), items=items,
+                next_offset=offset+limit if offset+limit < len(rows) else None)
 
 
 def topic_detail(db, topic_id):
@@ -568,7 +611,7 @@ def topic_detail(db, topic_id):
         'intake': {'project_id': origin['project_conversation_id'], 'draft_id': origin['task_draft_id']} if origin.get('task_draft_id') else None,
         'studies': studies,
         "steps":[{**row(s), 'output_manifest': {key: value for key, value in (s.output_manifest or {}).items()
-            if key != 'study_result'}} for s in steps], "ai_tasks":task_rows,
+            if key not in ('study_result', 'screen', 'screen_partial')}} for s in steps], "ai_tasks":task_rows,
         "activity":[row(event) for event in activity],
         "experiments":[{"id":str(e.id),"status":e.status,"progress":e.progress} for e in experiments],
         "evidence":evidence, "conclusion":row(conclusion) if conclusion else None})
@@ -645,7 +688,7 @@ def validate_evidence(db, topic_id, refs):
         raise ResearchError("invalid_evidence", "Evidence must belong to this topic", 422)
     for ref in refs:
         if ref.startswith("quant://backtest/"):
-            run=get(db,StrategyRun,UUID(ref.split('/')[3]));guard_window(db,run.window_start,run.window_end)
+            ensure_run_visible(db, get(db, StrategyRun, UUID(ref.split('/')[3])))
         elif ref.startswith("quant://experiment/"):
             experiment_summary(db,ref.split('/')[3])
         elif ref.startswith("quant://strategy/"):
@@ -700,6 +743,10 @@ def submit_result(db, task_id, result: AIResult, key):
             raise ResearchError("plan_required", "Use validate_research_plan and save_research_plan", 422)
         if task.task_type == 'extract_knowledge':
             raise ResearchError('extraction_result_required', 'Use the bound knowledge extraction result tool', 422)
+        if result.screening and (not task.step_id or task.task_type not in ("analyze", "final_review")):
+            raise ResearchError("invalid_screening", "Screening requires a research analysis task", 422)
+        if result.retention and (not task.step_id or task.task_type not in ("analyze", "final_review")):
+            raise ResearchError("invalid_retention", "Retention requires an assigned analysis task", 422)
         if task.task_type == 'diagnose':
             if topic.research_kind != 'diagnosis' or result.outcome not in {'conclude', 'blocked'}:
                 raise ResearchError('diagnosis_read_only', 'Diagnosis can conclude or request input; it cannot start computation', 422)
@@ -707,6 +754,8 @@ def submit_result(db, task_id, result: AIResult, key):
                 if result.analysis_basis is None or (result.analysis_basis == 'observed_evidence' and not result.evidence_refs):
                     raise ResearchError('diagnosis_basis_required', 'State the reasoning or provide observed evidence', 422)
                 validate_evidence(db, topic.id, result.evidence_refs)
+                from src.research.retention import retain_references
+                retain_references(db, result.evidence_refs)
                 db.add(ResearchConclusion(topic_id=topic.id, task_id=task.id, text=result.analysis, evidence_refs=result.evidence_refs))
                 topic.status, topic.closed_at = 'completed', datetime.now(UTC)
                 task.status, task.completed_at, task.result = 'completed', datetime.now(UTC), result.model_dump(mode='json')
@@ -726,6 +775,14 @@ def submit_result(db, task_id, result: AIResult, key):
         if any((manifest or {}).get('technical_failure') for manifest in manifests):
             raise ResearchError('research_technical_failure', 'Research stopped after a technical failure; fix the cause and approve a new plan')
         validate_evidence(db, topic.id, result.evidence_refs)
+        if result.retention:
+            from src.research.retention import retain_analysis
+            retain_analysis(db, task, step, result)
+        if result.screening:
+            if not step.experiment_id or plan.spec.get("selection_policy"):
+                raise ResearchError("invalid_screening", "Only adaptive backtest candidates can be assessed", 422)
+            from src.services.exploration_screening import sync_analysis
+            sync_analysis(db, get(db, ResearchExperiment, step.experiment_id, lock=True), step, result)
         if result.outcome == 'conclude' and not result.evidence_refs:
             raise ResearchError('evidence_required', 'Computed research conclusions require saved evidence', 422)
         if result.outcome == "blocked":
@@ -760,9 +817,8 @@ def submit_result(db, task_id, result: AIResult, key):
                     e.status="completed";e.finished_at=datetime.now(UTC);e.report=build_adaptive_report(db,e)
                 if e.status not in TERMINAL:
                     raise ResearchError("computation_running","Wait for the computation to finish")
-                insufficient_evidence = db.scalar(select(ExperimentCandidate.id).where(
-                    ExperimentCandidate.experiment_id == e.id, ExperimentCandidate.is_baseline.is_(False),
-                    ExperimentCandidate.pareto_rank.is_not(None)).limit(1)) is None
+                from src.services.exploration_screening import eligible_champion
+                insufficient_evidence = eligible_champion(db, e) is None
             elif not (step.output_manifest or {}).get('study_result'):
                 raise ResearchError('computation_running', 'Wait for the saved study result')
             selection = (step.output_manifest or {}).get('selection')
@@ -774,6 +830,10 @@ def submit_result(db, task_id, result: AIResult, key):
                     if insufficient_evidence and not plan.spec.get('selection_policy') else result.analysis)
                 db.add(ResearchConclusion(topic_id=topic.id,task_id=task.id,text=conclusion,evidence_refs=result.evidence_refs))
                 topic.status="completed";topic.closed_at=datetime.now(UTC)
+                from src.research.retention import retain_conclusion
+                retain_conclusion(db, plan, step, result)
+                if plan.snapshot.get('auto_verify') is True:
+                    step.output_manifest = {**(step.output_manifest or {}), 'auto_verification': 'pending'}
                 origin = plan.snapshot.get('approval_origin', {})
                 if origin.get('kind') == 'engineering_design':
                     from src.research.engineering_models import EngineeringRun

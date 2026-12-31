@@ -4,6 +4,8 @@ import { strategyCreateZhCN } from "./strategy-create/zh-CN";
 export const zhCNMessages = {
   dashboard: dashboardZhCN,
   lifecycleZones: {
+    ambiguousChart: "该证券在回测中出现更名或代码复用。行情接口仅按代码查询，暂不叠加无法核对证券身份的 K 线。",
+    ambiguousAudit: "无法确认支撑压力记录对应的证券，已隐藏这些记录。",
     showAll: "显示全部区域",
     all: "显示窗口内全部支撑/压力区域历史。",
     tradeOnly: "仅显示本笔交易明确关联的支撑/压力区域历史。",
@@ -12,6 +14,7 @@ export const zhCNMessages = {
   },
   common: {
     appName: "量化策略工作台",
+    frontendBuild: "前端构建",
     language: "语言",
     chinese: "中文",
     english: "English",

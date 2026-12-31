@@ -76,7 +76,7 @@
 .apps summary,.apps a { padding:8px; cursor:pointer; color:var(--muted); }
 .apps a { display:block; text-decoration:none; }
 .browser { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); }
-.browser input[type=search],.filters select {
+.browser input[type=search] {
   min-width:0;
   border:1px solid var(--control-line);
   border-radius:var(--radius-control);
@@ -85,13 +85,18 @@
   font:inherit;
   padding:8px;
 }
-.filters select { flex:1 1 120px; max-width:100%; }
+.filters [role=combobox] { flex:1 1 120px; max-width:100%; }
 .filters label { display:flex; gap:4px; align-items:center; color:var(--muted); }
 .match { padding:10px 0; border-bottom:1px solid var(--line); }
 .match > a { display:grid; min-width:0; flex:1; gap:4px; text-decoration:none; color:var(--ink); overflow-wrap:anywhere; }
 .match > a:hover { color:var(--accent); }
 .match small,.match span { color:var(--muted); }
 .match button { flex-shrink:0; }
+@container (max-width:310px) {
+  .item { flex-wrap:wrap; row-gap:2px; }
+  .item strong { flex:1 0 100%; }
+  .item small { max-width:55%; }
+}
 @container (max-width:235px) {
   .nav .actions > :is(button,a) { padding-inline:6px; font-size:12px; }
 }

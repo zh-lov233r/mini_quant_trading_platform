@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import argparse
 import math
+import hashlib
+import json
 import os
 import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import date
+from itertools import groupby
 from pathlib import Path
 from typing import Iterable, Iterator
 
@@ -23,17 +26,18 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 BARS_SQL = """
 SELECT
-  instrument_id,
-  dt_ny,
+  b.instrument_id,
+  b.dt_ny,
   COALESCE(close_fa, close_u) AS close_p,
   COALESCE(high_fa, high_u) AS high_p,
   COALESCE(low_fa, low_u) AS low_p,
   close_u,
-  volume
-FROM eod_bars
-WHERE (%(end_date)s::date IS NULL OR dt_ny <= %(end_date)s::date)
+  volume,
+  COALESCE(b.dt_ny < i.listed_at, FALSE) AS before_listing
+FROM eod_bars b JOIN instruments i ON i.id = b.instrument_id
+WHERE (%(end_date)s::date IS NULL OR b.dt_ny <= %(end_date)s::date)
   {instrument_filter}
-ORDER BY instrument_id, dt_ny;
+ORDER BY b.instrument_id, b.dt_ny;
 """
 
 CREATE_STAGE_SQL = """
@@ -246,6 +250,7 @@ class Bar:
     low_p: float | None
     close_u: float | None
     volume: int | None
+    before_listing: bool = False
 
 
 class RollingStats:
@@ -303,6 +308,9 @@ class RollingStats:
     def std(self) -> float | None:
         if len(self.values) < self.window:
             return None
+        # Even a constant price such as 14.46 can differ from sum(values) / n.
+        if self.values.count(self.values[0]) == self.window:
+            return 0.0
         # Recompute variance from the active window values to avoid catastrophic
         # cancellation after long histories with large split-adjusted prices.
         mean = sum(self.values) / self.window
@@ -438,10 +446,22 @@ def _compute_features_for_instrument(
     bars: list[Bar],
     start_date: date | None,
     end_date: date | None,
+    state: dict | None = None,
 ) -> list[tuple]:
-    if not bars:
-        return []
+    # Keep one feature row per bar, but never carry prior listing state across the boundary.
+    rows = []
+    for before, segment in groupby(bars, key=lambda bar: bar.before_listing):
+        if state and state["before"] != before:
+            state.clear()
+        rows.extend(_feature_rows(segment, start_date, end_date, state))
+        if state is not None:
+            state["before"] = before
+    return rows
 
+
+def _feature_rows(
+    bars: Iterable[Bar], start_date: date | None, end_date: date | None, state: dict | None = None
+) -> Iterator[tuple]:
     close_hist: list[float | None] = []
     rolling_price = {n: RollingStats(n) for n in (5, 10, 20, 50, 100, 200)}
     rolling_volume = {n: RollingStats(n) for n in (20, 60)}
@@ -455,9 +475,23 @@ def _compute_features_for_instrument(
     rsi_value: dict[int, float | None] = {2: None, 5: None, 14: None}
 
     prev_close: float | None = None
-    feature_rows: list[tuple] = []
 
-    for idx, bar in enumerate(bars):
+    windows = [*rolling_price.values(), *rolling_volume.values(), rolling_dollar_volume,
+               *rolling_return.values(), *rolling_high.values(), *rolling_low.values(), rolling_tr]
+    if state:
+        close_hist = state["close"][:]
+        prev_close = close_hist[-1]
+        for stats, saved in zip(windows, state["rolling"], strict=True):
+            values, stats.sum, stats.sum_sq, stats.evictions = saved
+            stats.values = deque(values)
+        for span, saved in zip(ema_state, state["ema"], strict=True):
+            ema_state[span] = saved
+        for span, saved in zip(rsi_state, state["rsi"], strict=True):
+            level = rsi_state[span]
+            level.avg_gain, level.avg_loss, gains, losses, rsi_value[span] = saved
+            level.gains, level.losses = gains[:], losses[:]
+
+    for idx, bar in enumerate(bars, len(close_hist)):
         close_hist.append(bar.close_p)
 
         delta = None if prev_close is None or bar.close_p is None else bar.close_p - prev_close
@@ -503,6 +537,16 @@ def _compute_features_for_instrument(
         sma_50 = rolling_price[50].mean()
         sma_100 = rolling_price[100].mean()
         sma_200 = rolling_price[200].mean()
+
+        if start_date and bar.dt_ny < start_date:
+            # Means also repair cancellation in the running sums.
+            rolling_price[5].mean()
+            rolling_tr.mean()
+            rolling_volume[20].mean()
+            rolling_volume[60].mean()
+            rolling_dollar_volume.mean()
+            prev_close = bar.close_p
+            continue
 
         std_5 = rolling_price[5].std()
         std_10 = rolling_price[10].std()
@@ -564,11 +608,31 @@ def _compute_features_for_instrument(
 
         if ((start_date is None or bar.dt_ny >= start_date) and
                 (end_date is None or bar.dt_ny <= end_date)):
-            feature_rows.append(row)
+            yield row
 
         prev_close = bar.close_p
 
-    return feature_rows
+
+    if state is not None:
+        state.update(close=close_hist[-252:], ema=list(ema_state.values()),
+            rolling=[[list(w.values), w.sum, w.sum_sq, w.evictions] for w in windows],
+            rsi=[[s.avg_gain, s.avg_loss, s.gains, s.losses, rsi_value[n]] for n, s in rsi_state.items()])
+
+
+STATE_VERSION = 1
+
+
+def encode_state(key, day, state):
+    raw = json.dumps([key, day.isoformat(), state], separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest() + raw
+
+
+def decode_state(key, day, payload):
+    raw = payload[64:]
+    if hashlib.sha256(raw.encode()).hexdigest() != payload[:64]:
+        return None
+    stored, cutoff, state = json.loads(raw)
+    return state if (key, day.isoformat()) == (stored, cutoff) else None
 
 
 def _iter_bars(
@@ -576,6 +640,7 @@ def _iter_bars(
     start_date: str | None,
     end_date: str | None,
     instrument_ids: list[int] | None,
+    cutoffs: dict | None = None,
 ) -> Iterator[Bar]:
     with conn.cursor(name="bars_cursor") as cur:
         cur.itersize = 50_000
@@ -585,11 +650,19 @@ def _iter_bars(
             "end_date": end_date,
         }
         if instrument_ids:
-            instrument_filter = "AND instrument_id = ANY(%(instrument_ids)s)"
+            instrument_filter = "AND b.instrument_id = ANY(%(instrument_ids)s)"
             params["instrument_ids"] = instrument_ids
 
+        query = BARS_SQL
+        if cutoffs:
+            query = query.replace("FROM eod_bars b", """
+                FROM unnest(%(ids)s::bigint[], %(days)s::date[]) AS s(id, cutoff)
+                CROSS JOIN LATERAL (SELECT * FROM eod_bars
+                    WHERE instrument_id=s.id AND dt_ny>s.cutoff OFFSET 0) b""")
+            params.update(ids=instrument_ids, days=[cutoffs.get(k, date.min) for k in instrument_ids])
+            instrument_filter = ""
         cur.execute(
-            BARS_SQL.format(instrument_filter=instrument_filter),
+            query.format(instrument_filter=instrument_filter),
             params,
         )
         for row in cur:
@@ -612,7 +685,7 @@ def _group_by_instrument(rows: Iterable[Bar]) -> Iterator[list[Bar]]:
         yield current_rows
 
 
-def _flush_stage(conn: psycopg.Connection, stage_rows: list[tuple]) -> None:
+def _flush_stage(conn: psycopg.Connection, stage_rows: list[tuple], states: list) -> None:
     if not stage_rows:
         return
     with conn.cursor() as cur:
@@ -621,6 +694,11 @@ def _flush_stage(conn: psycopg.Connection, stage_rows: list[tuple]) -> None:
                 copy.write_row(row)
         cur.execute(UPSERT_SQL)
         cur.execute(TRUNCATE_STAGE_SQL)
+        if states:
+            cur.executemany("""INSERT INTO daily_feature_states(instrument_id,through_date,version,payload)
+                VALUES (%s,%s,%s,%s) ON CONFLICT(instrument_id) DO UPDATE SET
+                through_date=excluded.through_date, version=excluded.version, payload=excluded.payload,
+                dirty=false""", states)
     conn.commit()
 
 
@@ -639,15 +717,31 @@ def backfill_daily_features(
 
     with psycopg.connect(_psycopg_dsn(database_url)) as read_conn, psycopg.connect(_psycopg_dsn(database_url)) as write_conn:
         started = time.perf_counter()
+        # Keep bar and listing revisions out of the read snapshot until the last batch commits.
+        read_conn.execute("LOCK TABLE instruments, eod_bars IN SHARE MODE")
+        saved, cutoffs, states = {}, {}, []
+        if repair_from:
+            repair_from = repair_from.copy()
+            with read_conn.cursor(name="feature_states") as cur:
+                cur.execute("""SELECT instrument_id,through_date,payload FROM daily_feature_states
+                    WHERE NOT dirty AND version=%s AND instrument_id=ANY(%s)""",
+                    (STATE_VERSION, instrument_ids))
+                for key, day, payload in cur:
+                    if repair_from[key] > day and (state := decode_state(key, day, payload)):
+                        saved[key], cutoffs[key] = state, day
+            for key in repair_from.keys() - saved.keys():
+                repair_from[key] = date.min
+            print(f"[features:resume] append={len(saved)} rebuild={len(repair_from)-len(saved)}", flush=True)
         expected = read_conn.execute("""WITH scope AS (
             SELECT instrument_id, count(*) AS input_rows,
                    count(*) FILTER (WHERE (%s::date IS NULL OR dt_ny >= %s)) AS output_rows
-            FROM eod_bars
-            WHERE (%s::date IS NULL OR dt_ny <= %s)
+            FROM eod_bars b
+            LEFT JOIN unnest(%s::bigint[],%s::date[]) AS c(identity_key,cutoff) ON b.instrument_id=c.identity_key
+            WHERE (c.cutoff IS NULL OR b.dt_ny>c.cutoff) AND (%s::date IS NULL OR dt_ny <= %s)
               AND (%s::bigint[] IS NULL OR instrument_id=ANY(%s))
             GROUP BY instrument_id ORDER BY instrument_id LIMIT %s
         ) SELECT count(*),coalesce(sum(input_rows),0),coalesce(sum(output_rows),0) FROM scope""",
-            (start_bound, start_bound, end_bound, end_bound,
+            (start_bound, start_bound, list(cutoffs), list(cutoffs.values()), end_bound, end_bound,
              instrument_ids or None, instrument_ids or None, instrument_limit)).fetchone()
         count_label = "output_upper_bound" if repair_from else "expected_output_rows"
         print(f"[features:input_validation] expected_instruments={expected[0]} "
@@ -660,6 +754,7 @@ def backfill_daily_features(
         staged_rows: list[tuple] = []
         processed_instruments = 0
         upserted_rows = 0
+        input_rows = 0
         reading_seconds = computation_seconds = persistence_seconds = 0.0
 
         bar_groups = _group_by_instrument(
@@ -667,7 +762,7 @@ def backfill_daily_features(
                 read_conn,
                 start_date,
                 end_date,
-                instrument_ids,
+                instrument_ids, cutoffs,
             )
         )
         while instrument_limit is None or processed_instruments < instrument_limit:
@@ -677,22 +772,29 @@ def backfill_daily_features(
             if bars is None:
                 break
             processed_instruments += 1
+            input_rows += len(bars)
 
             phase_started = time.perf_counter()
+            key = bars[0].instrument_id
+            state = saved.pop(key, {})
             feature_rows = _compute_features_for_instrument(
                 bars=bars,
                 start_date=repair_from[bars[0].instrument_id] if repair_from else start_bound,
-                end_date=end_bound,
+                end_date=end_bound, state=state,
             )
+            if start_bound is None and end_bound is None:
+                day = bars[-1].dt_ny
+                states.append((key, day, STATE_VERSION, encode_state(key, day, state)))
             computation_seconds += time.perf_counter() - phase_started
             staged_rows.extend(feature_rows)
             upserted_rows += len(feature_rows)
 
             if len(staged_rows) >= batch_rows:
                 phase_started = time.perf_counter()
-                _flush_stage(write_conn, staged_rows)
+                _flush_stage(write_conn, staged_rows, states)
                 persistence_seconds += time.perf_counter() - phase_started
                 staged_rows.clear()
+                states.clear()
                 print(
                     f"Processed instruments={processed_instruments} upserted_rows={upserted_rows}",
                     flush=True,
@@ -700,18 +802,38 @@ def backfill_daily_features(
 
         if staged_rows:
             phase_started = time.perf_counter()
-            _flush_stage(write_conn, staged_rows)
+            _flush_stage(write_conn, staged_rows, states)
             persistence_seconds += time.perf_counter() - phase_started
             print(
                 f"Processed instruments={processed_instruments} upserted_rows={upserted_rows}",
                 flush=True,
             )
-        print(f"[features:completed] instruments={processed_instruments} committed_rows={upserted_rows} "
+        print(f"[features:completed] input_rows={input_rows} instruments={processed_instruments} committed_rows={upserted_rows} "
               f"input_loading_seconds={reading_seconds:.3f} computation_seconds={computation_seconds:.3f} "
               f"persistence_seconds={persistence_seconds:.3f} elapsed_seconds={time.perf_counter() - started:.3f}",
               flush=True)
 
     return processed_instruments, upserted_rows
+
+
+def stale_starts(conn, currency, ids, vendor=None):
+    scope = (currency, currency, ids, ids)
+    orphan = conn.execute("""SELECT f.instrument_id,f.dt_ny FROM daily_features f
+        JOIN instruments i ON i.id=f.instrument_id LEFT JOIN eod_bars b USING(instrument_id,dt_ny)
+        WHERE (%s::text IS NULL OR i.currency=%s) AND (%s::bigint[] IS NULL OR f.instrument_id=ANY(%s))
+          AND b.instrument_id IS NULL LIMIT 1""", scope).fetchone()
+    if orphan:
+        raise RuntimeError(f"Feature without source bar {orphan}; review before publication")
+    return dict(conn.execute("""SELECT b.instrument_id,min(b.dt_ny) FROM eod_bars b
+        JOIN instruments i ON i.id=b.instrument_id
+        LEFT JOIN daily_features f ON f.instrument_id=b.instrument_id AND f.dt_ny=b.dt_ny
+        LEFT JOIN daily_feature_states s ON s.instrument_id=b.instrument_id
+        WHERE (%s::text IS NULL OR i.currency=%s)
+          AND (%s::bigint[] IS NULL OR b.instrument_id=ANY(%s))
+          AND (%s::text IS NULL OR b.vendor=%s)
+          AND (f.instrument_id IS NULL OR f.asof<b.asof OR s.dirty OR s.version IS DISTINCT FROM %s)
+        GROUP BY b.instrument_id ORDER BY b.instrument_id""",
+        (*scope, vendor, vendor, STATE_VERSION)).fetchall())
 
 
 def main() -> None:
@@ -726,19 +848,20 @@ def main() -> None:
     if args.repair_stale or args.market:
         with psycopg.connect(_psycopg_dsn(args.database_url)) as conn:
             conn.execute("SET TRANSACTION READ ONLY")
-            rows = conn.execute("""SELECT b.instrument_id, min(b.dt_ny) FROM eod_bars b
+            currency = {"US":"USD","CN":"CNY"}.get(args.market)
+            if args.repair_stale:
+                repair_from = stale_starts(conn, currency, instrument_ids)
+                instrument_ids = list(repair_from)
+            else:
+                rows = conn.execute("""SELECT b.instrument_id, min(b.dt_ny) FROM eod_bars b
                 JOIN instruments i ON i.id=b.instrument_id
-                LEFT JOIN daily_features f ON f.instrument_id=b.instrument_id AND f.dt_ny=b.dt_ny
                 WHERE (%s::text IS NULL OR i.currency=%s)
                   AND (%s::bigint[] IS NULL OR b.instrument_id=ANY(%s))
-                  AND (NOT %s OR f.instrument_id IS NULL OR f.asof < b.asof)
                 GROUP BY b.instrument_id ORDER BY b.instrument_id""", (
-                    args.market, {"US":"USD","CN":"CNY"}.get(args.market),
-                    instrument_ids, instrument_ids, args.repair_stale,
+                    currency, currency,
+                    instrument_ids, instrument_ids,
                 )).fetchall()
-            instrument_ids = [row[0] for row in rows]
-            if args.repair_stale:
-                repair_from = dict(rows)
+                instrument_ids = [row[0] for row in rows]
         if not instrument_ids:
             print("No stale market features to rebuild.", flush=True)
             return

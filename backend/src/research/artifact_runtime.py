@@ -122,8 +122,11 @@ def run_container(*, image, operation, mounts, output, request, timeout=600, can
         for host, target in [(Path(temporary), "/request"), *mounts]:
             host = Path(host).resolve(strict=True)
             command += ["--mount", f"type=bind,source={host},target={target},readonly"]
-        command += ["--mount", f"type=bind,source={output},target=/output", image,
-            "python", "/opt/quant/backend/src/research/engineering_container.py", operation]
+        command += ["--mount", f"type=bind,source={output},target=/output", image]
+        if operation == "native-replay":
+            command += ["python", "-I", "-B", "/replay.py"]
+        else:
+            command += ["python", "/opt/quant/backend/src/research/engineering_container.py", operation]
         log_path = output / "execution.log"
         descriptor = os.open(log_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(descriptor, "w+b") as log:

@@ -8,9 +8,9 @@
 .content { composes: enter from "../styles/Motion.module.css"; }
 .dialogOverlay { composes: overlay from "../styles/Motion.module.css"; z-index: var(--layer-dialog); }
 .navDialogContent { composes: drawer from "../styles/Motion.module.css"; }
-.shell { --workspace-sidebar-width: var(--workspace-sidebar-expanded-width, 188px); min-height: 100vh; color: var(--ink); background: var(--canvas); font-family: var(--font-ui); }
-.shellCollapsed { --workspace-sidebar-width: 72px; }
-.shellCollapsed .sidebarResizeHandle { display: none; }
+.shell { --workspace-sidebar-width: 168px; min-height: 100vh; color: var(--ink); background: var(--canvas); font-family: var(--font-ui); }
+.shellCollapsed { --workspace-sidebar-width: 58px; }
+
 .shellResizing { cursor: col-resize; user-select: none; }
 .shellResizing .sidebar,.shellResizing .main { transition: none; }
 .sidebarResizeHandle { position: absolute; inset: 0 -5px 0 auto; width: 10px; cursor: col-resize; touch-action: none; z-index: 1; }
@@ -76,18 +76,6 @@
 .navGroup { padding: 12px 8px 4px; font-size: var(--font-meta); color: var(--muted); letter-spacing: .06em; }
 .shellCollapsed .primaryNav .navGroup { font-size: 0; height: 10px; padding: 0; border-top: 1px solid var(--line); margin: 8px; }
 
-@media (max-width: 1279px) {
-  .shell { --workspace-sidebar-width: 72px; }
-  .sidebarResizeHandle { display: none; }
-  .brand,.navLabel,.quickCreateLabel,.sidebar .collapseDesktop,.localeLongLabel { display: none; }
-  .brandRow,.navLink,.quickCreate { justify-content: center; }
-  .primaryNav .navGroup { font-size: 0; height: 10px; padding: 0; border-top: 1px solid var(--line); margin: 8px; }
-  .sidebarFooter { align-items: center; padding-bottom: 60px; }
-  .sidebarFooter .localeSwitch { width: 44px; }
-  .sidebarFooter .localeChoiceButton { display: none; }
-  .sidebarFooter .localeToggleButton { display: inline-flex; }
-}
-
 @media (max-width: 767px) {
   .sidebar { display: none; box-shadow: none; backdrop-filter: none; background: var(--canvas); padding: 16px 8px; }
   .main { --workspace-topbar-height: 56px; margin-left: 0; padding: 0 8px calc(64px + env(safe-area-inset-bottom)); }
@@ -111,38 +99,15 @@
 .conversationShell .main { height:100dvh; min-height:0; display:flex; flex-direction:column; padding-bottom:16px; }
 .conversationShell .contentGrid { flex:1; min-height:0; display:flex; }
 .conversationShell .content { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; }
-.conversationShell .sidebarSpacer { display:none; }
-.conversationShell .sidebarContent { flex:1; }
-.conversationShell.shellCollapsed .sidebarContent { display:none; }
-.conversationShell .sidebarFooter { padding-bottom:60px; }
-@media (min-width:768px) and (max-width:1279px) {
- .conversationShell.shellCollapsed { --workspace-sidebar-width:72px; }
- .conversationShell .brand { display:block; }
- .conversationShell .collapseDesktop { display:inline-flex; }
- .conversationShell.shellCollapsed .brand { display:none; }
-}
-@media (max-width:767px) {
- .conversationShell .main { padding:8px 12px; }
- .conversationShell .sidebarContent { display:none; }
-}
-@media(max-width:767px) {
- .conversationShell .mobileTopbar { min-width:0; flex-shrink:0; width:calc(100% + 16px); }
- .conversationShell .mobileBrand { flex:1; }
- .conversationShell .pageHeader { flex-shrink:0; }
-}
 .conversationShell .contentGrid { align-items:stretch; overflow:hidden; }
-.conversationShell .sidebar { background:var(--canvas); padding:18px 12px; }
+
 .conversationShell .brand { font-size:12px; font-weight:600; letter-spacing:.03em; }
 .conversationShell .main { padding:12px; }
 .conversationShell .pageHeader { border:0; padding-bottom:16px; margin-bottom:0; }
 .conversationShell .pageHeader :is(h1) { font-size:20px; font-weight:600; letter-spacing:-.025em; }
 .conversationShell .iconButton { background:transparent; border-color:transparent; }
 .conversationShell .sidebarFooter { padding-bottom:54px; }
-@media(min-width:768px) and (max-width:1279px) { .conversationShell:not(.shellCollapsed) { --workspace-sidebar-width:var(--workspace-sidebar-expanded-width,240px); } }
 @media(max-width:767px) { .conversationShell .main { padding:0 8px 8px; }.conversationShell .pageHeader { padding:4px 0 12px; }.conversationShell .pageHeader :is(h1){font-size:18px}.conversationShell .mobileTopbar{background:var(--canvas);margin-bottom:0}.conversationShell .mobileBrand{font-size:12px} }
-@media (min-width: 768px) and (max-width: 959px) {
-  .conversationShell:not(.shellCollapsed) { --workspace-sidebar-width: 200px; }
-}
 @media (max-height: 600px) {
   .sidebar, .conversationShell .sidebar { padding-block: 6px; gap: 6px; }
   .mobileTopbar { position: static; }
@@ -152,3 +117,52 @@
 }
 /* Leave the existing market launcher its own space below the mobile composer. */
 @media(max-width:767px) { .conversationShell .main { padding-bottom:calc(58px + env(safe-area-inset-bottom)); } }
+
+.navRule { height:1px; margin:8px; background:var(--line); }
+.navChoice { display:flex; align-items:center; gap:4px; padding:6px 0; border-bottom:1px solid var(--line); cursor:grab; }
+.navChoice label { flex:1; }
+.frontendBuild { align-self:center; margin-inline-end:auto; color:var(--muted); font-size:var(--font-meta); }
+.frontendBuild code { color:var(--ink); user-select:all; }
+.navChoice button[aria-pressed=true] { color:var(--accent); }
+button.navLink { background:none; cursor:pointer; }
+.shellCollapsed .navLink:focus-visible::after { content:attr(data-name); position:fixed; left:54px; background:var(--raised); padding:6px; border:1px solid var(--line); color:var(--ink); z-index:10; }
+.shell .sidebarContent { flex:1; }
+.shell .sidebarSpacer { display:none; }
+.dock { position:fixed; top:0; bottom:0; left:var(--workspace-sidebar-width); width:var(--workspace-sidebar-expanded-width); z-index:var(--layer-nav); background:var(--panel); transition:width .2s ease,left .2s ease; }
+.dockClip { overflow:hidden; height:100%; }
+.dockClip>strong { display:flex; align-items:center; width:var(--workspace-sidebar-expanded-width); height:54px; padding-left:52px; font-size:14px; }
+.dockClip>div { height:calc(100% - 54px); overflow:auto; scrollbar-width:thin; width:var(--workspace-sidebar-expanded-width); padding:6px 10px 32px; }
+.dockToggle { position:fixed; top:11px; left:calc(var(--workspace-sidebar-width) + 10px); border:1px solid var(--control-line); color:var(--accent); background:var(--selected); border-radius:7px; width:34px; height:34px; display:grid; place-items:center; z-index:calc(var(--layer-nav) + 1); cursor:pointer; transition:left .2s ease; }
+.dock .sidebarResizeHandle::after { inset:0 5px 0 4px; background:var(--line); }
+.dock .sidebarResizeHandle:hover::after,.shellResizing .dock .sidebarResizeHandle::after { background:var(--accent); }
+.withDock .main { margin-left:calc(var(--workspace-sidebar-width) + var(--workspace-sidebar-expanded-width)); transition:margin-left .2s ease; }
+.closedDock .main { margin-left:var(--workspace-sidebar-width); }
+.closedDock .dock { width:0; }
+.closedDock .dockClip { visibility:hidden; transition:visibility 0s .2s; }
+.closedDock .sidebarResizeHandle { display:none; }
+.tabRow { flex:none; min-width:0; position:sticky; top:0; z-index:30; background:var(--canvas); }
+.closedDock.withDock .tabRow { padding-left:42px; min-height:40px; }
+.shellResizing .dock,.shellResizing .main { transition:none; }
+.shell .brand { display:block; font-size:18px; letter-spacing:0; text-transform:none; }
+.shellCollapsed .brand { display:none; }
+@media(max-width:767px){
+ .shell { --workspace-sidebar-width:0px; }
+ .withDock .main { margin-left:0; transition:none; }
+ .dock { top:56px; max-width:94vw; box-shadow:var(--surface-shadow); }
+ .dockClip>div { max-width:94vw; }
+ .dockToggle { top:59px; left:5px; width:44px;height:44px; }
+ .withDock .tabRow { padding-left:42px; min-height:44px; }
+ .tabRow { top:56px; }
+ .withDock .mobileTopbar { flex-shrink:0; }
+}
+@media(prefers-reduced-motion:reduce){ .shell .dock,.shell .main,.shell .dockToggle,.shell .dockClip {transition:none;} }
+
+@media (max-height:600px) {
+  .shell .tabRow { position:static; }
+}
+@media (max-width:767px) {
+  .dock button { min-height:44px; }
+}
+@media(prefers-reduced-motion:reduce){
+  .shell.closedDock .dockClip { transition:none; }
+}

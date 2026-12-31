@@ -47,9 +47,11 @@ function response(url) {
  if(/^\/api\/strategies\/[^/]+\/usage$/.test(p))return strategyUsage({...strategy,id:p.split('/')[3]});
  if(p==='/api/strategies')return [{...strategy,is_current:true,algorithm_revision:1,execution_unavailable_reason:null}];
  if(p===`/api/strategies/${strategy.id}/versions`)return [{...strategy,parent_strategy_id:null,algorithm_revision:1,is_current:true,execution_unavailable_reason:null}];
+ if(/^\/api\/strategies\/[^/]+\/history$/.test(p))return {versions:[{...strategy,id:p.split('/')[3],parent_strategy_id:null,algorithm_revision:1,is_current:true,execution_unavailable_reason:null}],current_id:p.split('/')[3],refs:[],events:[],verified_ids:[],released_ids:[],preview_token:"0".repeat(64),runs:[]};
  if(p===`/api/strategies/${strategy.id}`||p.endsWith('/runtime'))return {...strategy,strategy_id:strategy.id};
  if(p==='/api/stock-baskets')return [basket];
  if(p==='/api/backtests/worker-status')return worker;
+ if(p==='/api/backtests/catalog')return page(url.searchParams.has('source')&&url.searchParams.get('source')!=='manual'?[]:[{...fullRun,source:'manual',run_id:run.id}]);
  if(p==='/api/backtests/tasks')return {...page([task]),counts:{failed:1,total:1}};
  if(p==='/api/backtests')return [fullRun];
  if(p===`/api/backtests/${run.id}/summary`)return fullRun;
@@ -72,6 +74,7 @@ function response(url) {
  if(p==='/api/event-risk/events')return page([]);
  if(p==='/api/market-data/candles')return {symbol:url.searchParams.get('symbol'),adjusted:false,start_date:bars[0].trade_date,end_date:bars.at(-1).trade_date,bar_count:bars.length,bars};
  if(p==='/api/research/browser-session')return {csrf_token:'fixture'};
+ if(p==='/api/research/explorations')return [];
  if(p==='/api/research/projects')return page(url.searchParams.get('archived')==='true'?[]:[project]);
  if(p===`/api/research/projects/${project.id}`)return {project,overview:projectOverview,current_summary:null,counts:{waiting_ai:1},previews:{attention:[topic],progressing:[],conclusions:[]}};
  if(p===`/api/research/projects/${project.id}/strategies`)return {...page([{strategy_key:strategy.strategy_key,name:strategy.name,current_version:1,current_strategy_id:strategy.id,versions:[{strategy_id:strategy.id,strategy_type:strategy.strategy_type,version:1,status:strategy.status,is_current:true,algorithm_revision:1,execution_unavailable_reason:null,manual_link:{purpose:'baseline',note:'Fixture baseline',revision:1},derived:[]}]}]),version_count:1};

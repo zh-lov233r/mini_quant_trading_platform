@@ -8,7 +8,7 @@ const labels={
 };
 
 test('event registry review, immutable revisions, pagination and coverage gates work in both locales and sizes with mocked writes',async()=>{
- fs.mkdirSync(output,{recursive:true});const browser=await chromium.launch({channel:'chrome',headless:true});
+ fs.mkdirSync(output,{recursive:true});const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try{for(const locale of Object.keys(labels))for(const width of [1440,390]){
   const m=labels[locale],context=await browser.newContext({viewport:{width,height:1000}}),calls=[],errors=[];let current={...revision};let previous={...revision,id:F.id(903),revision:1,current_revision:2,status:'approved',title:'Approved earlier window',reviewed_at:'2026-11-22T00:00:00Z',review_reason:'Fixture review'};
   await context.addInitScript(locale=>localStorage.setItem('quant-trading-system.locale',locale),locale);
@@ -29,14 +29,18 @@ test('event registry review, immutable revisions, pagination and coverage gates 
   });
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));await page.goto(`${base}/event-risk`);
   await page.getByRole('button',{name:'RZLT · Pending pivotal result',exact:true}).waitFor();
-  await Promise.all([page.waitForResponse(response=>response.url().includes('event_type=clinical_result')), page.getByRole('combobox',{name:locale==='zh-CN'?'按事件类型筛选':'Filter event type'}).selectOption('clinical_result')]);
+  await page.getByRole('combobox',{name:locale==='zh-CN'?'按事件类型筛选':'Filter event type'}).click();
+  await Promise.all([page.waitForResponse(response=>response.url().includes('event_type=clinical_result')), page.getByRole('option',{name:locale==='zh-CN'?'临床结果':'Clinical result',exact:true}).click()]);
   await page.getByRole('button',{name:m.next,exact:true}).click();await page.getByRole('button',{name:'RZLT · Second page record',exact:true}).waitFor();assert(calls.some(c=>c.query.includes('offset=20')));
   await page.getByRole('button',{name:m.previous,exact:true}).click();await page.getByRole('button',{name:'RZLT · Pending pivotal result',exact:true}).click();
   await page.getByRole('button',{name:m.edit,exact:true}).waitFor();assert(await page.getByRole('button',{name:m.approve,exact:true}).isDisabled());
   assert.equal((await page.getByText('Approved earlier window',{exact:false}).count()),1);
   await page.getByRole('button',{name:m.edit,exact:true}).click();await page.getByLabel(m.title,{exact:true}).fill('Revised official window');
+  await page.getByRole('combobox',{name:locale==='zh-CN'?'来源主体':'Source authority'}).click();
+  await page.getByRole('option',{name:locale==='zh-CN'?'监管机构':'Regulator',exact:true}).click();
   await page.getByRole('button',{name:m.save,exact:true}).click();await page.getByRole('button',{name:'RZLT · Revised official window',exact:true}).waitFor();
   const put=calls.find(c=>c.method==='PUT');assert.equal(put.body.expected_revision,2);assert.equal(put.body.date_precision,'month');assert(put.headers['idempotency-key']);assert.equal(put.headers['x-research-csrf'],'fixture-csrf');
+  assert.equal(put.body.source_authority,'regulator');
   await page.getByLabel(m.reason,{exact:true}).first().fill('Fixture human review; no live record');await page.getByRole('button',{name:m.approve,exact:true}).first().click();await page.getByRole('button',{name:m.withdraw,exact:true}).waitFor();
   assert(calls.some(c=>c.path.endsWith('/revisions/3/review')&&c.body.expected_status==='pending_review'));
   await page.screenshot({path:`${output}/registry-${locale}-${width}.png`});
@@ -52,7 +56,7 @@ test('event registry review, immutable revisions, pagination and coverage gates 
 });
 
 test('a backtest reads only its frozen event pages and only after the sources panel opens',async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});try{
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});try{
   const context=await browser.newContext({viewport:{width:1440,height:1000}}),calls=[],errors=[];
   await context.addInitScript(()=>localStorage.setItem('quant-trading-system.locale','en-US'));
   const risk={policy:{version:'event-risk-v1',entry_blackout_sessions:5,resume_after_complete_sessions:2},context_sha256:'b'.repeat(64),snapshot_sha256:'c'.repeat(64),coverage_qualified:true,coverage_counts:{unknown:0,covered_no_event:1,known_events:1},covered_instruments:2,blocked_entries:7,exit_signals:3};

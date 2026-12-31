@@ -14,6 +14,7 @@ This index contains the maintained documentation for developers and local operat
 - [Signal Center: US/A-share daily market buy signals, immutable charts and operations](signal-center.md)
 - [System architecture](architecture.md): subsystem boundaries, data flow, execution timing, and safety invariants.
 - [Research experiments](research-experiments.md): research projects, project AI and summaries, research workspace, candidate comparison, evidence lineage, trial lifecycle, reports and recovery.
+- [Portfolio backtests](portfolio-backtests.md) — shared capital, risk, fee attribution and replay.
 - [Strategy development](research-development.md): dual entry points, approved engineering, isolated artifacts and human adoption.
 - [Strategy versions](strategy-versions.md): immutable rules, explicit family history, current selection and algorithm availability.
 - [Backtest performance and worker operations](backtest-performance.md): shared native-kernel boundaries, typed COPY persistence, durable jobs, benchmark gates, and recovery.

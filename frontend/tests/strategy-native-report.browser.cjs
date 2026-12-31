@@ -9,12 +9,14 @@ test('open frozen and current native reports from their exact strategy versions'
   skip: !manifest && 'requires the isolated PostgreSQL strategy-family acceptance output',
 }, async t => {
   const base = process.env.QUANT_UI_TEST_URL;
+  const api = process.env.QUANT_NATIVE_TEST_API;
+  if (api) assert.match(api, /^http:\/\/127\.0\.0\.1:\d+$/);
   const evidence = JSON.parse(readFileSync(manifest, 'utf8'));
   assert.match(evidence.database, /^quant_strategy_family_test_/);
   const cases = evidence.cases.filter(item => item.case === 'real_native_backtest');
   assert.deepEqual(cases.map(item => [item.strategy_type, item.strategy_version]).sort(),
     [['support_resistance', 1], ['support_resistance', 2], ['trend', 1], ['trend', 2]]);
-  const browser = await chromium.launch({channel: 'chrome', headless: true});
+  const browser = await chromium.launch({channel: process.env.QUANT_UI_BROWSER || 'chrome', headless: true});
   try {
     for (const item of cases) {
       for (const locale of ['zh-CN', 'en-US']) {
@@ -25,7 +27,9 @@ test('open frozen and current native reports from their exact strategy versions'
             await context.addInitScript(value => localStorage.setItem('quant-trading-system.locale',value), locale);
             await context.route('**/api/**', route => {
               assert.ok(['GET', 'OPTIONS'].includes(route.request().method()));
-              return route.continue();
+              if (!api) return route.continue();
+              const request = new URL(route.request().url());
+              return route.continue({url: api + request.pathname + request.search});
             });
             const page = await context.newPage();
             const errors = [];
@@ -45,6 +49,8 @@ test('open frozen and current native reports from their exact strategy versions'
             assert.equal(summary.strategy_version, item.strategy_version);
             assert.equal(summary.status, 'completed');
             await page.getByText(zh ? '回测概览' : 'Backtest Overview', {exact: true}).first().waitFor();
+            // Let the remaining report requests finish before disposing the isolated API client.
+            if (api) await page.waitForLoadState('networkidle');
             assert.deepEqual(errors, []);
           } finally {
             await context.close();

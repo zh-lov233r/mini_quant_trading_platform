@@ -24,6 +24,7 @@ from src.services.native_result_repository import (
     persist_native_result,
 )
 from src.services.backtest_engine import (
+    _closed_batch_metrics,
     _native_research_metrics,
     _native_universe_membership,
 )
@@ -78,7 +79,7 @@ def _result(*, signal_reason: str = "native buy") -> SimpleNamespace:
             "equity": [1_000.0, 1_010.0],
             "gross_exposure": [0.0, 261.0],
             "drawdown": [0.0, 0.0],
-            "positions_json": ["{}", '{"AAA":{"quantity":10.0}}'],
+            "positions_json": ["{}", '{"AAA":{"instrument_id":101,"quantity":10.0,"market_value":261.0}}'],
             "metrics_json": ['{"session":1}', '{"session":2}'],
         },
         universe_membership={
@@ -299,18 +300,81 @@ class NativeResultRepositoryTests(unittest.TestCase):
 
     def test_cash_merger_closes_position_without_strategy_signal_or_traded_turnover(self) -> None:
         result = _result()
-        result.trades.update(reason=["merger_cash_settlement"], side=[-1], net_cash_flow=[250.0],
-                             position_quantity_before=[10.0], position_quantity_after=[0.0],
-                             fee=[0.0], slippage_cost=[0.0], slippage_bps=[0.0])
+        for values in result.trades.values():
+            values.append(values[0])
+        result.trades.update(reason=["buy", "merger_cash_settlement"], side=[1, -1], net_cash_flow=[-251.0, 250.0],
+                             position_quantity_before=[0.0, 10.0], position_quantity_after=[10.0, 0.0],
+                             fee=[1.0, 0.0], slippage_cost=[0.5, 0.0], slippage_bps=[20.0, 0.0])
         result.equity["positions_json"][-1] = "{}"
         persist_native_result(self.db, run_id=self.run.id, strategy_id=self.strategy.id,
                               result=result, persist_level="trades")
-        txn = self.db.scalars(select(Transaction)).one()
+        txn = self.db.scalars(select(Transaction).where(Transaction.side == "SELL")).one()
         self.assertEqual(txn.meta["source"], "corporate_action")
         self.assertIsNone(txn.meta["signal_ts"])
         metrics = _native_research_metrics(result, 1_000.0)
-        self.assertEqual(metrics["turnover"], 0.0)
-        self.assertEqual(metrics["symbol_return_contribution"], {"AAA": 0.25})
+        self.assertAlmostEqual(metrics["turnover"], 250 / 1005)
+        self.assertEqual(metrics["symbol_return_contribution"], {"AAA": -0.001})
+        self.assertEqual(metrics["closed_batch_count"], 1)
+        self.assertEqual(metrics["profit_factor"], 0.0)
+
+    def test_lifecycle_metrics_include_adds_and_ignore_unrealized_pnl(self):
+        from src.services.backtest_engine import lifecycle_metrics
+        fills = [(1, -100, 10), (1, -30, 25), (2, -80, 2), (1, 170, 0),
+                 (2, 60, 0), (1, -50, 1), (1, 60, 0), (3, -100, 10)]
+        values = lifecycle_metrics(fills, [(100, 10), (200, 100)])
+        self.assertEqual(values, dict(closed_lifecycle_count=3, lifecycle_win_rate=2/3,
+                                     payoff_ratio=1.25, capital_utilization=.3))
+        self.assertIsNone(lifecycle_metrics([], [(0, 1)])["capital_utilization"])
+        self.assertIsNone(lifecycle_metrics(fills[:4], [])["payoff_ratio"])
+
+    def test_closed_batches_use_net_cash_and_entry_fractions_across_splits(self) -> None:
+        # Split 2:1 before adding 5 shares, then reverse split 1:5. The
+        # unrelated holding remains open and contributes no realized P&L.
+        trades = dict(instrument_id=[101, 202, 101, 101], side=[1, 1, 1, -1],
+                      quantity=[10, 8, 5, 5], position_quantity_before=[0, 0, 20, 5],
+                      position_quantity_after=[10, 8, 25, 0], net_cash_flow=[-101, -500, -45, 158])
+        reasons = {}
+        metrics = _closed_batch_metrics(trades, reasons)
+        self.assertEqual(metrics["closed_batch_count"], 2)
+        self.assertEqual(metrics["win_rate"], .5)
+        self.assertAlmostEqual(metrics["profit_factor"], 25.4 / 13.4)
+        self.assertEqual(reasons, {})
+        trades["position_quantity_after"][-1] = 1
+        with self.assertRaisesRegex(ValueError, "full exit"):
+            _closed_batch_metrics(trades, {})
+
+    def test_flat_closed_batch_is_not_a_win_or_an_infinite_profit_factor(self) -> None:
+        trades = dict(instrument_id=[101, 101, 101], side=[1, 1, -1], quantity=[3, 7, 10],
+                      position_quantity_before=[0, 3, 10], position_quantity_after=[3, 10, 0],
+                      net_cash_flow=[-27, -63, 90])
+        reasons = {}
+        metrics = _closed_batch_metrics(trades, reasons)
+        self.assertEqual(metrics["win_rate"], 0.0)
+        self.assertIsNone(metrics["profit_factor"])
+        self.assertEqual(reasons, {"profit_factor": "all_closed_trades_flat"})
+        trades.update(quantity=[.001, 1, 1.001], position_quantity_before=[0, .001, 1.001],
+                      position_quantity_after=[.001, 1.001, 0], net_cash_flow=[-.009, -9, 9.009])
+        self.assertIsNone(_closed_batch_metrics(trades, {})["profit_factor"])
+        self.assertEqual(reasons, {"profit_factor": "all_closed_trades_flat"})
+        trades["net_cash_flow"] = [-0.000000003, -0.000000007, 0]
+        self.assertEqual(_closed_batch_metrics(trades, {})["profit_factor"], 0.0)
+
+    def test_contributions_follow_renames_and_distinguish_reused_tickers(self) -> None:
+        result = _result()
+        result.symbols = ["OLD", "NEW", "OTHER"]
+        result.trades = dict(instrument_id=[101, 101, 202], symbol_id=[0, 1, 2],
+                             side=[1, -1, 1], quantity=[10, 10, 5],
+                             position_quantity_before=[0, 10, 0], position_quantity_after=[10, 0, 5],
+                             gross_notional=[250, 270, 50], net_cash_flow=[-250, 270, -50],
+                             reason=["buy", "sell", "buy"])
+        result.equity["positions_json"][-1] = '{"NEW":{"instrument_id":202,"market_value":40}}'
+        metrics = _native_research_metrics(result, 1_000.0)
+        self.assertEqual(metrics["symbol_return_contribution"], {"NEW#101": .02, "NEW#202": -.01})
+        self.assertEqual(metrics["symbol_activity_share"], {"NEW#101": 520 / 570, "NEW#202": 50 / 570})
+        self.assertAlmostEqual(metrics["pnl_concentration"], 2 / 3)
+        self.assertEqual(metrics["win_rate"], 1.0)
+        self.assertIsNone(metrics["profit_factor"])
+        self.assertEqual(metrics["metric_unavailable_reasons"]["profit_factor"], "no_losing_trades")
 
     def test_typed_result_produces_research_and_universe_summary_metrics(self) -> None:
         result = _result()

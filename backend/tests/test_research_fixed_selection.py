@@ -28,7 +28,7 @@ class FixedSelectionTests(TestCase):
         self.payload['search_policy'].update(maxRounds=1, maxTrials=25)
         self.db.commit()
 
-    def finish(self, step, *, positive=True, missing=False, tie=False):
+    def finish(self, step, *, positive=True, missing=False, tie=False, archive=False):
         experiment = self.db.get(ResearchExperiment, step.experiment_id)
         candidates = {row.id: row for row in self.db.scalars(select(ExperimentCandidate)
             .where(ExperimentCandidate.experiment_id == experiment.id))}
@@ -38,6 +38,10 @@ class FixedSelectionTests(TestCase):
             trial.status = 'completed'
             trial.metrics = dict(total_return=.1, sharpe=1.2, max_drawdown=.1 if candidate.is_baseline else .09,
                 excess_return=.01 if candidate.is_baseline else (.02 if strict or tie else .03) if positive else 0)
+            if archive:
+                from src.models.tables import ParameterExploration
+                trial.metrics["exploration"] = {"key": trial.id.hex}
+                self.db.add(ParameterExploration(key=trial.id.hex, trial_id=trial.id))
             if missing and not candidate.is_baseline and trial.cost_scenario == 'stress':
                 trial.metrics = {key: value for key, value in trial.metrics.items() if key != 'excess_return'}
         self.db.flush()
@@ -97,6 +101,17 @@ class FixedSelectionTests(TestCase):
         self.finish(holdout)
         self.assertEqual(self.db.scalar(select(func.count()).select_from(AITask)
             .where(AITask.topic_id == self.topic['id'], AITask.task_type != 'plan')), 1)
+
+    def test_fixed_screening_is_synchronized_only_for_evaluated_samples(self):
+        from src.services.exploration_catalog import visible_rows
+        self.finish(self.start(), positive=False, archive=True)
+        rows = list(visible_rows(self.db))
+        self.assertEqual({r["decision"] for r in rows}, {"baseline", "pending", "reject"})
+        for row in rows:
+            if row["decision"] == "reject":
+                self.assertEqual(row["conditions"]["sample"], "out_of_sample")
+                self.assertIn("excess_return", row["reason"])
+                self.assertEqual(row["screening"]["source"], "fixed")
 
     def test_zero_excess_cancels_holdout_and_records_each_failed_check(self):
         self.payload['sealed_holdout'] = {'startDate': '2025-01-02', 'endDate': '2025-06-30'}

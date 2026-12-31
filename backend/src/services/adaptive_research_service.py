@@ -25,7 +25,7 @@ from src.services.strategy_service import validate_strategy_params
 
 
 MAX_ADAPTIVE_ROUNDS = 5
-MAX_ADAPTIVE_TRIALS = 100
+MAX_ADAPTIVE_TRIALS = 10010
 MAX_CANDIDATES_PER_ROUND = 5
 _ALLOWED_PREFIXES = ("signal.", "risk.")
 _TERMINAL = {"completed", "partially_failed", "failed", "cancelled"}
@@ -289,6 +289,7 @@ def _create_round(
     baseline_hash = baseline['params_hash'] if baseline else None
     if baseline and baseline_hash not in existing_hashes:
         normalized.append((AdaptiveCandidateProposal.model_construct(overrides={}, rationale='Frozen original strategy baseline'), baseline['params'], baseline_hash))
+    seen = existing_hashes.union(item[2] for item in normalized)
     for proposal in proposals:
         if spec.runtime_artifact_id:
             from src.research.artifact_runtime import normalize_candidate
@@ -306,8 +307,9 @@ def _create_round(
             universe_policy=universe_policy,
         )
         params_hash = canonical_hash(params)
-        if params_hash in existing_hashes or any(item[2] == params_hash for item in normalized):
+        if params_hash in seen:
             continue
+        seen.add(params_hash)
         normalized.append((proposal, params, params_hash))
     if not normalized:
         raise ValueError("no_novel_candidates")
@@ -323,7 +325,8 @@ def _create_round(
     remaining = _remaining_trial_budget(db, experiment, spec, current_trials)
     if remaining < per_candidate:
         raise ExperimentConflictError("max_trials_reached")
-    normalized = normalized[: min(MAX_CANDIDATES_PER_ROUND + int(bool(baseline and baseline_hash not in existing_hashes)), remaining // per_candidate)]
+    if len(normalized) * per_candidate > remaining:
+        raise ExperimentConflictError("max_trials_reached")
 
     round_row = ExperimentRound(
         experiment_id=experiment.id,
@@ -375,6 +378,7 @@ def create_category_study(
     parent_experiment_id: UUID | None = None,
     study_kind: str = "adaptive_category",
     frozen: dict[str, Any] | None = None,
+    batch_proposals: list[AdaptiveCandidateProposal] | None = None,
     commit: bool = True,
 ) -> ResearchExperiment:
     existing = db.execute(
@@ -420,6 +424,8 @@ def create_category_study(
         spec=spec.model_dump(mode="json", by_alias=True) | {"researchMode": "adaptive_category"},
         run_manifest={
             "requestHash": request_hash,
+            **({"batchSearch": frozen["batch_search"], "expectedCandidates": len(batch_proposals)
+                + int(bool(frozen.get("baseline")))} if batch_proposals is not None else {}),
             "strategyId": str(strategy.id) if strategy else None,
             "strategyVersion": frozen["strategy"]["version"] if frozen else strategy.version,
             "strategyType": spec.strategy_type,
@@ -440,7 +446,7 @@ def create_category_study(
         experiment=experiment,
         spec=spec,
         round_ordinal=1,
-        proposals=spec.initial_candidates,
+        proposals=batch_proposals if batch_proposals is not None else spec.initial_candidates,
     )
     _refresh_progress(db, experiment)
     if commit:
@@ -507,6 +513,12 @@ def _finite(value: Any) -> float | None:
 
 def _candidate_aggregate(candidate: ExperimentCandidate) -> dict[str, Any]:
     completed = [item for item in candidate.trials if item.status == "completed"]
+    # Keep rejected observations for audit, but do not promote an explicitly
+    # excluded execution to a new champion. Approved baseline comparisons remain visible.
+    if not getattr(candidate, "is_baseline", False) and any(
+        ((item.metrics or {}).get("exploration") or {}).get("decision") == "reject" for item in completed
+    ):
+        return {"archive_rejected": True}
     indexed = {(item.sample_kind, item.cost_scenario.lower()): item for item in completed}
     base_oos = indexed.get(("out_of_sample", "base"))
     base_is = indexed.get(("in_sample", "base"))
@@ -652,8 +664,23 @@ def finalize_adaptive_round_if_ready(db: Session, experiment: ResearchExperiment
             .order_by(ExperimentCandidate.params_hash)
         ).scalars()
     )
+    from src.services.exploration_screening import rejections, synchronize
+    db.flush()
+    expected = experiment.run_manifest.get("expectedCandidates")
+    if expected is not None:
+        required = expected * len(experiment.spec["sampleKinds"]) * len(experiment.spec["costScenarios"])
+        complete = db.scalar(select(func.count()).select_from(ExperimentTrial).where(
+            ExperimentTrial.experiment_id == experiment.id, ExperimentTrial.status == "completed"))
+        if len(candidates) != expected or complete != required:
+            _refresh_progress(db, experiment)
+            experiment.status = "cancelled" if experiment.status == "cancel_requested" else "partially_failed"
+            experiment.run_manifest = {**experiment.run_manifest, "termination": {
+                "reason":"batch_incomplete", "required":required, "completed":complete}}
+            experiment.finished_at = datetime.now(UTC)
+            return True
+    excluded = rejections(db, experiment, candidates)
     for candidate in candidates:
-        candidate.aggregate_metrics = _candidate_aggregate(candidate)
+        candidate.aggregate_metrics = {"archive_rejected": True} if candidate.id in excluded else _candidate_aggregate(candidate)
     objectives = list((experiment.spec.get("searchPolicy") or {}).get("objectives") or [])
     ranks = nondominated_sort(
         [(item.params_hash, item.aggregate_metrics or {}) for item in candidates],
@@ -661,6 +688,8 @@ def finalize_adaptive_round_if_ready(db: Session, experiment: ResearchExperiment
     )
     for candidate in candidates:
         candidate.pareto_rank = ranks[candidate.params_hash]
+    if experiment.status != "cancel_requested" and not experiment.run_manifest.get("selection_policy"):
+        synchronize(db, experiment, candidates)
 
     current_round = db.execute(
         select(ExperimentRound)
@@ -725,13 +754,15 @@ def list_rounds(db: Session, experiment_id: UUID) -> list[ExperimentRound]:
     )
 
 
-def list_candidates(db: Session, experiment_id: UUID) -> list[ExperimentCandidate]:
+def list_candidates(db: Session, experiment_id: UUID, *, offset=0, limit=None) -> list[ExperimentCandidate]:
     if db.get(ResearchExperiment, experiment_id) is None:
         raise ExperimentNotFoundError(str(experiment_id))
     return list(
         db.execute(
             select(ExperimentCandidate)
             .where(ExperimentCandidate.experiment_id == experiment_id)
-            .order_by(ExperimentCandidate.pareto_rank.nulls_last(), ExperimentCandidate.params_hash)
+            .order_by(ExperimentCandidate.params_hash if limit is not None else ExperimentCandidate.pareto_rank.nulls_last(),
+                      ExperimentCandidate.id if limit is not None else ExperimentCandidate.params_hash)
+            .offset(offset).limit(limit)
         ).scalars()
     )

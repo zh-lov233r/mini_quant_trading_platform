@@ -100,7 +100,7 @@ test('many restored tabs remain searchable and lazy in a short mobile window',as
  const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});try{
   const context=await browser.newContext({viewport:{width:390,height:600},reducedMotion:'reduce'}),reads=[],errors=[];
   const tabs=Array.from({length:36},(_,i)=>({id:`saved-${i}`,href:`/research/${i?F.id(3100+i):F.topic.id}`,title:`Long research ${i} — a stable project identity and a meaningful research summary`}));
-  await context.addInitScript(tabs=>{localStorage.setItem('quant-trading-system.locale','en-US');sessionStorage.setItem('quant.workspace.tabs.v1',JSON.stringify({tabs,activeId:tabs[0].id}));},tabs);
+  await context.addInitScript(tabs=>{localStorage.setItem('quant-trading-system.locale','en-US');localStorage.setItem('quant.workspace.tabs.v1',JSON.stringify({tabs,activeId:tabs[0].id}));},tabs);
   await context.route('**/api/**',route=>{
    const url=new URL(route.request().url()),p=url.pathname,headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'Content-Type,X-Research-CSRF','content-type':'application/json'};
    if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});

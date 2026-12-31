@@ -1,9 +1,15 @@
 """Read-only research lineage and visibility, using saved ownership and frozen windows."""
 from datetime import date
-from sqlalchemy import and_, func, select
+import os
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import defer
-from src.models.tables import (ExperimentCandidate, ExperimentRound, ExperimentTrial,
+from src.models.tables import (BacktestJob, ExperimentCandidate, ExperimentRound, ExperimentTrial,
     ResearchConclusion, ResearchExperiment, ResearchPlan, ResearchStep, ResearchTopic, Strategy, StrategyRun)
+
+
+def reserved_windows():
+    year = os.environ.get("QUANT_BLIND_YEAR")
+    return [(date(int(year), 1, 1), date(int(year), 12, 31))] if year else []
 
 
 def sealed_windows(db):
@@ -13,7 +19,7 @@ def sealed_windows(db):
         .join(approved, and_(ResearchPlan.topic_id == approved.c.topic_id, ResearchPlan.revision == approved.c.revision))
         .outerjoin(ResearchStep, and_(ResearchStep.plan_id == ResearchPlan.id, ResearchStep.step_type == 'holdout'))
     )
-    return [(date.fromisoformat(holdout['startDate']), date.fromisoformat(holdout['endDate']))
+    return reserved_windows() + [(date.fromisoformat(holdout['startDate']), date.fromisoformat(holdout['endDate']))
         for holdout, opened_at in rows if holdout and not opened_at]
 
 
@@ -27,6 +33,72 @@ def window_sealed(windows, start, end):
 def experiment_sealed(windows, spec):
     return any(window_sealed(windows, spec[key]['startDate'], spec[key]['endDate'])
         for key in ('inSample', 'outOfSample') if spec.get(key))
+
+
+def sealed_backtests(db, windows):
+    """Separate direct date overlap from ownership, so a trial cannot reveal a sealed study."""
+    from uuid import UUID
+    from src.research.service import ResearchError
+    if not windows:
+        return set(), set()
+
+    def overlaps(first, last):
+        return or_(*(and_(first <= end, last >= start) for start, end in windows))
+
+    # These frozen JSON fields are ISO dates. Compare them in SQL without loading
+    # whole manifests, result metrics or trial parameters into the API process.
+    spec = ResearchExperiment.spec
+    manifest = ResearchExperiment.run_manifest["preparedDataset"]["manifest"]
+    ranges = [(spec[key]["startDate"], spec[key]["endDate"]) for key in ("inSample", "outOfSample")]
+    for dates in (manifest["date_range"], manifest["support_market_context"]["source_date_range"]):
+        ranges.append((dates[0], dates[1]))
+    hidden = set(db.scalars(select(ResearchExperiment.id).where(or_(*(
+        and_(first.as_string() <= end.isoformat(), last.as_string() >= start.isoformat())
+        for first, last in ranges for start, end in windows)))))
+    runs = set(db.scalars(select(StrategyRun.id).where(overlaps(StrategyRun.window_start, StrategyRun.window_end))))
+    trial = ExperimentTrial
+    sealed_trial = overlaps(trial.window_start, trial.window_end)
+    if runs:
+        sealed_trial = or_(sealed_trial, trial.backtest_run_id.in_(runs))
+    hidden.update(db.scalars(select(trial.experiment_id).where(sealed_trial).distinct()))
+
+    # The candidate keeps the latest verification only. Earlier attempts retain
+    # their ownership on the job, even when a later retry replaces the saved ID.
+    candidate = ExperimentCandidate
+    verification = candidate.aggregate_metrics["verification"]["runId"].as_string()
+    job = BacktestJob
+    owner = job.payload["candidate_id"].as_string()
+    if runs:
+        hidden.update(db.scalars(select(candidate.experiment_id).where(verification.in_([str(r) for r in runs]))))
+        retry_owners = db.scalars(select(owner).where(job.source == "verification", job.run_id.in_(runs)))
+        ids = [UUID(cid) for cid in retry_owners if cid]
+        if ids:
+            hidden.update(db.scalars(select(candidate.experiment_id).where(candidate.id.in_(ids))))
+    if hidden:
+        runs.update(db.scalars(select(trial.backtest_run_id).where(
+            trial.experiment_id.in_(hidden), trial.backtest_run_id.is_not(None))))
+        candidate_ids = []
+        for cid, saved in db.execute(select(candidate.id, verification).where(candidate.experiment_id.in_(hidden))):
+            candidate_ids.append(str(cid))
+            if saved:
+                try:
+                    runs.add(UUID(saved))
+                except ValueError:
+                    raise ResearchError('invalid_research_evidence', 'Invalid saved verification identity', 422)
+        if candidate_ids:
+            runs.update(db.scalars(select(job.run_id).where(job.source == "verification", owner.in_(candidate_ids))))
+        # A reused run's saved metrics can also be embedded in a different report.
+        # Hide that report without propagating the seal to its independent runs.
+        if runs:
+            hidden.update(db.scalars(select(trial.experiment_id).where(trial.backtest_run_id.in_(runs)).distinct()))
+    return runs, hidden
+
+
+def ensure_run_visible(db, run):
+    from src.research.service import ResearchError
+    runs, _ = sealed_backtests(db, sealed_windows(db))
+    if run.id in runs:
+        raise ResearchError('sealed_holdout', 'This backtest contains sealed evidence', 403)
 
 
 def backtest_research_context(db, run_id):
@@ -76,41 +148,21 @@ def conclusion_previews(db, topic_ids):
     experiment_ids = [UUID(uri.split('/')[3]) for uri in refs if uri.startswith('quant://experiment/')]
     strategy_ids = [UUID(uri.split('/')[3]) for uri in refs if uri.startswith('quant://strategy/')]
     runs = list(db.scalars(select(StrategyRun).where(StrategyRun.id.in_(run_ids))))
-    hidden_ids = {str(run.id) for run in runs
-        if window_sealed(windows, run.window_start, run.window_end)}
+    hidden_runs, hidden_experiments = sealed_backtests(db, windows)
+    hidden_ids = {str(identity) for identity in hidden_runs.intersection(run_ids)}
     experiments = list(db.scalars(select(ResearchExperiment).options(defer(ResearchExperiment.report), defer(ResearchExperiment.run_manifest)).where(ResearchExperiment.id.in_(experiment_ids))))
     hidden_ids.update(str(identity) for identity in set(run_ids) - {run.id for run in runs})
     hidden_ids.update(str(identity) for identity in set(experiment_ids) - {item.id for item in experiments})
     if strategy_ids:
         hidden_ids.update(str(identity) for identity in set(strategy_ids) - set(db.scalars(select(Strategy.id).where(Strategy.id.in_(strategy_ids)))))
-    hidden_ids.update(str(identity) for identity in sealed_experiment_ids(db, experiments, windows))
+    hidden_ids.update(str(identity) for identity in hidden_experiments.intersection(experiment_ids))
     return {c.topic_id: {'text': c.text[:240], 'created_at': c.created_at} for c in conclusions
         if not any(uri.split('/')[3] in hidden_ids for uri in c.evidence_refs)}
 
 
 def sealed_experiment_ids(db, experiments, windows):
-    """Batch visibility for frozen windows, trials and verification references."""
-    from uuid import UUID
-    from src.research.service import ResearchError
-    ids = [item.id for item in experiments]
-    hidden = {item.id for item in experiments if experiment_sealed(windows, item.spec or {})}
-    hidden.update(identity for identity, start, end in db.execute(select(
-        ExperimentTrial.experiment_id, ExperimentTrial.window_start, ExperimentTrial.window_end)
-        .where(ExperimentTrial.experiment_id.in_(ids)).distinct()) if window_sealed(windows, start, end))
-    verification_owners = {}
-    for identity, verification in db.execute(select(ExperimentCandidate.experiment_id, ExperimentCandidate.aggregate_metrics['verification'])
-            .where(ExperimentCandidate.experiment_id.in_(ids))):
-        if isinstance(verification, dict) and isinstance(verification.get('runId'), str):
-            try:
-                run_id = UUID(verification['runId'])
-            except ValueError:
-                raise ResearchError('invalid_research_evidence', 'Invalid saved verification identity', 422)
-            verification_owners.setdefault(run_id, set()).add(identity)
-    for run_id, start, end in db.execute(select(StrategyRun.id, StrategyRun.window_start, StrategyRun.window_end)
-            .where(StrategyRun.id.in_(verification_owners))):
-        if window_sealed(windows, start, end):
-            hidden.update(verification_owners[run_id])
-    return hidden
+    _, hidden = sealed_backtests(db, windows)
+    return {item.id for item in experiments if item.id in hidden}
 
 
 def ensure_experiments_visible(db, experiments):

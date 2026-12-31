@@ -2502,7 +2502,7 @@ paths:
     get:
       tags: [Backtests]
       summary: List manual backtests
-      description: Lists manual runs. When strategy_id is supplied, runs overlapping a sealed research window are excluded before pagination.
+      description: Lists manual runs. Sealed runs are excluded before pagination, with or without a strategy filter.
       operationId: listBacktests
       x-implementation-status: implemented
       parameters:
@@ -2547,6 +2547,147 @@ paths:
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 
+  /api/backtests/catalog:
+    get:
+      tags:
+        - backtests
+      summary: Get Catalog
+      operationId: getBacktestCatalog
+      parameters:
+        - name: source
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - enum:
+                  - manual
+                  - research
+                  - verification
+                type: string
+              - type: 'null'
+            title: Source
+        - name: topic_id
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: 'null'
+            title: Topic Id
+        - name: experiment_id
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                format: uuid
+              - type: 'null'
+            title: Experiment Id
+        - name: run_id
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                format: uuid
+              - type: 'null'
+            title: Run Id
+        - name: sort
+          in: query
+          required: false
+          schema:
+            enum:
+              - ordinal
+              - total_return
+              - max_drawdown
+              - sharpe
+              - annualized_return
+              - win_rate
+              - payoff_ratio
+              - capital_utilization
+            type: string
+            default: ordinal
+            title: Sort
+        - name: compare
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+            title: Compare
+        - name: scenario
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: integer
+                minimum: 0
+              - type: 'null'
+            title: Scenario
+        - name: trial_ids
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: array
+                items:
+                  type: string
+                  format: uuid
+                maxItems: 200
+              - type: 'null'
+            title: Trial Ids
+        - name: descending
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+            title: Descending
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 200
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      description: >-
+        Requires an allowed origin and local research browser session. By default returns one row per experiment
+        plus individual manual and verification runs. With experiment_id, returns the trials sorted before
+        pagination. A null run_id has no replay. Sealed results are excluded before counting, grouping, sorting and pagination.
+        With experiment_id, active_count covers every visible queued or running trial in the experiment.
+        Set compare=true to rank trials within a single sample, date window and cost scenario. The groups list
+        identifies each scenario by its minimum zero-based trial ordinal. Pass this as scenario to switch groups.
+        The first group is selected when omitted or no longer present. The total then counts the selected group.
+        differing_params lists field paths that differ between visible candidates in the entire experiment.
+        To retrieve manual selections across groups, omit compare and repeat trial_ids for each trial UUID (up to 200).
+        Trial ordinals are zero-based. candidate_number starts at one and is shared by matching parameter hashes in one experiment.
+        The win_rate here measures completed position cycles, mapped from lifecycle_win_rate. It differs from lot win rate.
+        payoff_ratio uses average gains over absolute average losses. capital_utilization is the mean daily gross exposure to equity ratio.
+        Unavailable metrics are null.
+        A research group is running while any trial is queued or running. The completed count includes only successful trials.
   /api/backtests/tasks:
     get:
       tags: [Backtests]
@@ -2554,7 +2695,7 @@ paths:
       description: >
         Read-only task projection over existing strategy runs, durable backtest jobs, research trials,
         and verification candidates. Active tasks sort before terminal history; this endpoint does not
-        create or replace an execution queue.
+        create or replace an execution queue. Sealed runs and experiments are excluded before counting and pagination.
       operationId: listBacktestTasks
       x-implementation-status: implemented
       parameters:
@@ -2603,6 +2744,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RunIdPath"
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         "200":
           description: Backtest run detail
           content:
@@ -2635,11 +2777,21 @@ paths:
       x-implementation-status: implemented
       parameters:
         - $ref: "#/components/parameters/RunIdPath"
-        - {in: query, name: symbol, required: false, schema: {type: string}}
+        - in: query
+          name: instrument_id
+          required: false
+          description: Stable instrument identity across ticker changes. Use it alone to retrieve the full timeline. All supplied filters intersect.
+          schema: {type: integer, minimum: 1}
+        - in: query
+          name: symbol
+          required: false
+          description: Stored group ticker, usually the last ticker in the materialized series. May match multiple instruments when reused.
+          schema: {type: string}
         - {in: query, name: zone_key, required: false, schema: {type: string}}
         - {in: query, name: start_date, required: false, schema: {type: string, format: date}}
         - {in: query, name: end_date, required: false, schema: {type: string, format: date}}
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         "200":
           description: Materialization identity, sparse zone/regime versions, and the stable merge of shared lifecycle with run-scoped decision events
           content:
@@ -2661,6 +2813,7 @@ paths:
         - {in: query, name: cursor, required: false, schema: {type: string}}
         - {in: query, name: symbol, required: false, schema: {type: string}}
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         "200":
           description: Signals for the requested backtest run
           content:
@@ -2675,11 +2828,13 @@ paths:
       tags: [Backtests]
       summary: List simulated fills and equivalent merger exits for a backtest run
       description: |
-        A reviewed merger closes the original instrument as a SELL. Its free-form meta
-        contains source corporate_action, a null signal_ts and reason merger_cash_settlement
-        or merger_stock_liquidation. Cash consideration is fee-free and excluded from
+        A reviewed merger or OTC transfer closes the original instrument as a SELL.
+        Its free-form meta contains source corporate_action, a null signal_ts and reason
+        merger_cash_settlement, merger_stock_liquidation or otc_stock_liquidation.
+        A reviewed OTC exit simulates a sale at the first verified OTC open with
+        normal costs. Cash consideration is fee-free and excluded from
         traded turnover. Stock consideration uses the successor's unadjusted open multiplied
-        by the exchange ratio, with simulated sale costs. Both count as exit records.
+        by the exchange ratio, with simulated sale costs. All count as exit records.
         The original holding's price units apply. These records do not create strategy signals.
       operationId: listBacktestTransactions
       x-implementation-status: implemented
@@ -2689,6 +2844,7 @@ paths:
         - {in: query, name: cursor, required: false, schema: {type: string}}
         - {in: query, name: symbol, required: false, schema: {type: string}}
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         "200":
           description: Transactions for the requested backtest run
           content:
@@ -3025,6 +3181,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RunIdPath"
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         "202":
           description: New retry run queued
           content:
@@ -3033,11 +3190,456 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
 
+  /api/research/portfolios/preview:
+    post:
+      tags:
+        - research-portfolios
+      summary: Preview
+      operationId: preview_api_research_portfolios_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PortfolioPlan'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioReview'
+        '403':
+          description: Sealed research period or invalid CSRF token.
+        '409':
+          description: The plan, frozen inputs or queue status changed.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-implementation-status: implemented
+      description: Requires the local research browser session. Mutating requests also require the research CSRF header. No broker access.
+  /api/research/portfolios:
+    get:
+      tags:
+        - research-portfolios
+      summary: Runs
+      operationId: runs_api_research_portfolios_get
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 200
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PortfolioRunOut'
+                title: Response Runs Api Research Portfolios Get
+        '403':
+          description: Sealed research period or invalid CSRF token.
+        '409':
+          description: The plan, frozen inputs or queue status changed.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-implementation-status: implemented
+      description: Requires the local research browser session. Mutating requests also require the research CSRF header. No broker access.
+    post:
+      tags:
+        - research-portfolios
+      summary: Submit
+      operationId: submit_api_research_portfolios_post
+      parameters:
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PortfolioSubmit'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioRunOut'
+        '403':
+          description: Sealed research period or invalid CSRF token.
+        '409':
+          description: The plan, frozen inputs or queue status changed.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-implementation-status: implemented
+      description: Requires the local research browser session. Mutating requests also require the research CSRF header. No broker access.
+  /api/research/portfolios/{run_id}:
+    get:
+      tags:
+        - research-portfolios
+      summary: Detail
+      operationId: detail_api_research_portfolios__run_id__get
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioDetail'
+        '403':
+          description: Sealed research period or invalid CSRF token.
+        '409':
+          description: The plan, frozen inputs or queue status changed.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-implementation-status: implemented
+      description: Requires the local research browser session. Mutating requests also require the research CSRF header. No broker access.
+  /api/research/portfolios/{run_id}/cancel:
+    post:
+      tags:
+        - research-portfolios
+      summary: Cancel
+      operationId: cancel_api_research_portfolios__run_id__cancel_post
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioRunOut'
+        '403':
+          description: Sealed research period or invalid CSRF token.
+        '409':
+          description: The plan, frozen inputs or queue status changed.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-implementation-status: implemented
+      description: Requires the local research browser session. Mutating requests also require the research CSRF header. No broker access.
+  /api/research/portfolios/{run_id}/replay:
+    post:
+      tags:
+        - research-portfolios
+      summary: Replay
+      operationId: replay_api_research_portfolios__run_id__replay_post
+      parameters:
+        - name: candidate
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: integer
+                minimum: 0
+              - type: 'null'
+            title: Candidate
+        - name: rolling
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+            title: Rolling
+        - name: run_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Run Id
+        - name: idempotency-key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioRunOut'
+        '403':
+          description: Sealed research period or invalid CSRF token.
+        '409':
+          description: The plan, frozen inputs or queue status changed.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-implementation-status: implemented
+      description: Requires the local research browser session. Mutating requests also require the research CSRF header. No broker access.
+  /api/research/portfolios/{run_id}/rows/{section}:
+    get:
+      tags:
+        - research-portfolios
+      summary: Rows
+      operationId: rows_api_research_portfolios__run_id__rows__section__get
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Run Id
+        - name: section
+          in: path
+          required: true
+          schema:
+            enum:
+              - daily
+              - fills
+              - positions
+              - signals
+              - allocations
+              - rejections
+            type: string
+            title: Section
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 1000
+            minimum: 1
+            default: 100
+            title: Limit
+        - name: day
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                format: date
+              - type: 'null'
+            title: Day
+        - name: member
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                maxLength: 40
+              - type: 'null'
+            title: Member
+        - name: instrument
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: integer
+                exclusiveMinimum: 0
+              - type: 'null'
+            title: Instrument
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioRows'
+        '403':
+          description: Sealed research period or invalid CSRF token.
+        '409':
+          description: The plan, frozen inputs or queue status changed.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-implementation-status: implemented
+      description: Requires the local research browser session. Mutating requests also require the research CSRF header. No broker access.
+  /api/research/explorations:
+    get:
+      tags:
+        - research
+      summary: Explorations
+      operationId: explorations_api_research_explorations_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Exploration'
+                type: array
+                title: Response Explorations Api Research Explorations Get
+  /api/research/explorations/{key}/report:
+    get:
+      tags:
+        - research
+      summary: Exploration Report
+      operationId: exploration_report_api_research_explorations__key__report_get
+      description: Returns the published SRLab report when all linked windows are visible. HTML is sandboxed and Markdown is plain text.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Key
+      responses:
+        '200':
+          description: Published SRLab report
+          content:
+            text/html:
+              schema:
+                type: string
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: No visible report
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/explorations/{experiment_id}/retention:
+    post:
+      tags:
+        - research
+      summary: Retain
+      operationId: retain_api_research_explorations__experiment_id__retention_post
+      parameters:
+        - name: experiment_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Experiment Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetentionSelection'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: boolean
+                title: Response Retain Api Research Explorations  Experiment Id  Retention Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/explorations/{key}/review:
+    post:
+      tags:
+        - research
+      summary: Decide
+      operationId: decide_api_research_explorations__key__review_post
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExplorationReview'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: boolean
+                title: Response Decide Api Research Explorations  Key  Review Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/research/experiments:
     get:
       tags:
         - research
       summary: Get Research Experiments
+      description: Excludes sealed experiments before counting and pagination.
       operationId: get_research_experiments_api_research_experiments_get
       parameters:
         - name: limit
@@ -3112,13 +3714,31 @@ paths:
       summary: Get Research Trials
       operationId: get_research_trials_api_research_experiments__experiment_id__trials_get
       parameters:
-        - name: experiment_id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-            title: Experiment Id
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 500
+            minimum: 1
+          - type: 'null'
+          title: Limit
       responses:
         '200':
           description: Successful Response
@@ -3236,13 +3856,31 @@ paths:
       summary: Get Research Candidates
       operationId: get_research_candidates_api_research_experiments__experiment_id__candidates_get
       parameters:
-        - name: experiment_id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-            title: Experiment Id
+      - name: experiment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Experiment Id
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 500
+            minimum: 1
+          - type: 'null'
+          title: Limit
       responses:
         '200':
           description: Successful Response
@@ -3709,6 +4347,13 @@ paths:
             type: string
             format: uuid
             title: Plan Id
+        - name: auto_verify
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+            title: Auto Verify
         - name: idempotency-key
           in: header
           required: true
@@ -4243,6 +4888,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RunIdPath"
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         "200":
           description: Exact metrics, persistence availability, progress, and latest snapshot
           content:
@@ -4268,6 +4914,7 @@ paths:
           description: Compact chart points omit positions and full metrics; snapshot preserves the legacy payload.
           schema: {type: string, enum: [chart, snapshot], default: snapshot}
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         "200":
           description: First/last preserving min/max bucket curve
           content:
@@ -4293,6 +4940,7 @@ paths:
           required: false
           schema: {type: integer, minimum: 2, maximum: 5000, default: 1500}
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         "200":
           description: A-share runs return Shanghai Composite and Shenzhen Component curves; other runs return SPY and QQQ, with deterministic endpoint-preserving downsampling.
           content:
@@ -4309,6 +4957,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RunIdPath"
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         "202":
           description: Cancellation accepted
           content:
@@ -5163,6 +5812,360 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/strategies/{strategy_id}/history:
+    get:
+      tags:
+        - strategies
+      summary: Version History
+      operationId: version_history_api_strategies__strategy_id__history_get
+      parameters:
+        - name: strategy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Strategy Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HistoryOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/strategies/{strategy_id}/refs:
+    post:
+      tags:
+        - strategies
+      summary: Create Reference
+      operationId: create_reference_api_strategies__strategy_id__refs_post
+      parameters:
+        - name: strategy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Strategy Id
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Create Reference Api Strategies  Strategy Id  Refs Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/strategies/{strategy_id}/upgrade:
+    post:
+      tags:
+        - strategies
+      summary: Upgrade Version
+      description: >-
+        Creates a draft with the installed algorithm revision. When params are omitted,
+        the proposed trend r2 draft drops signal.atr_multiplier and preserves the ATR risk settings.
+        Explicit parameters must already conform to the installed strategy schema.
+      operationId: upgrade_version_api_strategies__strategy_id__upgrade_post
+      parameters:
+        - name: strategy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Strategy Id
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpgradeInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StrategyOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/strategies/{strategy_id}/revert:
+    post:
+      tags:
+        - strategies
+      summary: Revert Version
+      operationId: revert_version_api_strategies__strategy_id__revert_post
+      parameters:
+        - name: strategy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Strategy Id
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevertInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StrategyOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/strategies/{strategy_id}/merge-preview:
+    post:
+      tags:
+        - strategies
+      summary: Preview Merge
+      operationId: preview_merge_api_strategies__strategy_id__merge_preview_post
+      parameters:
+        - name: strategy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Strategy Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreviewInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/strategies/{strategy_id}/merge:
+    post:
+      tags:
+        - strategies
+      summary: Merge Version
+      operationId: merge_version_api_strategies__strategy_id__merge_post
+      parameters:
+        - name: strategy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Strategy Id
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MergeInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StrategyOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/strategies/{strategy_id}/verify:
+    post:
+      tags:
+        - strategies
+      summary: Verify Version
+      operationId: verify_version_api_strategies__strategy_id__verify_post
+      parameters:
+        - name: strategy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Strategy Id
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/strategies/{strategy_id}/replay:
+    post:
+      tags:
+        - strategies
+      summary: Replay Version
+      operationId: replay_version_api_strategies__strategy_id__replay_post
+      parameters:
+        - name: strategy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Strategy Id
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/strategies/{strategy_id}/admit:
+    post:
+      tags:
+        - strategies
+      summary: Admit Version
+      operationId: admit_version_api_strategies__strategy_id__admit_post
+      parameters:
+        - name: strategy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Strategy Id
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdmitInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StrategyOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/strategies/{strategy_id}/set-current:
     post:
       tags:
@@ -5177,6 +6180,20 @@ paths:
             type: string
             format: uuid
             title: Strategy Id
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReleaseInput'
       responses:
         '200':
           description: Successful Response
@@ -5223,6 +6240,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/replays:
+    post:
+      tags: [research-topics]
+      summary: Independently replay an approved research backtest
+      description: |
+        Requires the local browser session, configured Origin and X-Research-CSRF.
+        Recomputes the original native ledger from verified frozen inputs without changing
+        the trial, candidate, approval or current strategy. Sealed windows remain inaccessible.
+      operationId: replay_research_backtest_api_research_topics__topic_id__replays_post
+      parameters:
+        - name: topic_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunInput'
+      responses:
+        '200':
+          description: Independent result with the first differing ledger column and row if applicable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayOut'
+        '401':
+          description: A valid local browser session is required
+        '403':
+          description: Browser authorization failed or evidence remains sealed
+        '404':
+          description: No approved completed research run in this topic
+        '409':
+          description: The key was already used with different arguments
+        '422':
+          description: Invalid request or unavailable replay inputs or runtime
   /api/research/topics/{topic_id}/candidates/{candidate_id}/adoption:
     get:
       tags:
@@ -5909,6 +6967,57 @@ paths:
           content:
             application/json:
               schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/research/topics/{topic_id}/steps/{step_id}/screen:
+    get:
+      tags:
+      - research-topics
+      summary: Screen Evidence
+      operationId: screen_evidence_api_research_topics__topic_id__steps__step_id__screen_get
+      parameters:
+      - name: topic_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Topic Id
+      - name: step_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Step Id
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScreenPage'
         '422':
           description: Validation Error
           content:
@@ -8460,6 +9569,7 @@ paths:
             default: 0
             title: Offset
       responses:
+        "403": {$ref: "#/components/responses/SealedBacktest"}
         '200':
           description: Successful Response
           content:
@@ -8637,6 +9747,21 @@ components:
         default: 0
 
   responses:
+    SealedBacktest:
+      description: The run contains sealed holdout evidence. No results are returned and no action is performed.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [detail]
+            properties:
+              detail:
+                type: object
+                required: [error_code, message, retryable]
+                properties:
+                  error_code: {type: string, const: sealed_holdout}
+                  message: {type: string}
+                  retryable: {type: boolean, const: false}
     NotFound:
       description: Resource not found
       content:
@@ -8663,8 +9788,272 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
 
   schemas:
+    ExactSearch:
+      properties:
+        mode:
+          type: string
+          const: exact
+          title: Mode
+        backend:
+          type: string
+          enum:
+          - cpu
+          - auto
+          - verify
+          title: Backend
+          default: auto
+      additionalProperties: false
+      type: object
+      required:
+      - mode
+      title: ExactSearch
+    GpuSearch:
+      properties:
+        rerank_factor:
+          type: integer
+          maximum: 10.0
+          minimum: 1.0
+          title: Rerank Factor
+          default: 8
+        mode:
+          type: string
+          const: gpu
+          title: Mode
+        top_k:
+          type: integer
+          maximum: 1000.0
+          minimum: 1.0
+          title: Top K
+        min_events:
+          type: integer
+          maximum: 1000000.0
+          minimum: 1.0
+          title: Min Events
+        max_prefix_calls:
+          type: integer
+          maximum: 1000000.0
+          minimum: 1.0
+          title: Max Prefix Calls
+      additionalProperties: false
+      type: object
+      required:
+      - mode
+      - top_k
+      - min_events
+      - max_prefix_calls
+      title: GpuSearch
+    ScreenRow:
+      properties:
+        params_hash:
+          type: string
+          title: Params Hash
+        events:
+          type: integer
+          title: Events
+        score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Score
+        training_return:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Training Return
+        training_fills:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Training Fills
+        training_drawdown:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Training Drawdown
+        window_returns:
+          anyOf:
+          - items:
+              type: number
+            type: array
+          - type: 'null'
+          title: Window Returns
+        quality_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Quality Score
+        exploration_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Exploration Score
+        rolling_adjustment:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Rolling Adjustment
+        model_adjustment:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Model Adjustment
+        model_through:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Model Through
+        model_confidence:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Model Confidence
+        neighbor_count:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Neighbor Count
+        neighbor_dispersion:
+          anyOf:
+          - type: number
+            maximum: 0.5
+            minimum: 0.0
+          - type: 'null'
+          title: Neighbor Dispersion
+        neighbor_adjustment:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Neighbor Adjustment
+        market_regime:
+          anyOf:
+          - type: string
+            enum:
+            - up_normal
+            - up_high
+            - range_normal
+            - range_high
+            - down_normal
+            - down_high
+          - type: 'null'
+          title: Market Regime
+        top_k_probability:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Top K Probability
+        unique_first_probability:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Unique First Probability
+        coverage_penalty:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
+          title: Coverage Penalty
+        selected_window:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Selected Window
+        selected_by:
+          anyOf:
+          - type: string
+            enum:
+            - event
+            - return
+            - diversity
+            - quality
+            - exploration
+            - window
+            - rolling
+            - model
+          - type: 'null'
+          title: Selected By
+        selected:
+          type: boolean
+          title: Selected
+      additionalProperties: false
+      type: object
+      required:
+      - params_hash
+      - events
+      - score
+      - training_return
+      - training_fills
+      - training_drawdown
+      - window_returns
+      - quality_score
+      - exploration_score
+      - rolling_adjustment
+      - model_adjustment
+      - model_through
+      - model_confidence
+      - neighbor_count
+      - neighbor_dispersion
+      - neighbor_adjustment
+      - market_regime
+      - top_k_probability
+      - unique_first_probability
+      - coverage_penalty
+      - selected_window
+      - selected_by
+      - selected
+      title: ScreenRow
+    ScreenPage:
+      properties:
+        offset:
+          type: integer
+          title: Offset
+        limit:
+          type: integer
+          title: Limit
+        total:
+          type: integer
+          title: Total
+        next_offset:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Next Offset
+        items:
+          items:
+            $ref: '#/components/schemas/ScreenRow'
+          type: array
+          title: Items
+      additionalProperties: false
+      type: object
+      required:
+      - offset
+      - limit
+      - total
+      - next_offset
+      - items
+      title: ScreenPage
     PlanPersistLevelInput:
       properties:
+        batch_search:
+          anyOf:
+          - $ref: '#/components/schemas/ExactSearch'
+          - $ref: '#/components/schemas/GpuSearch'
+          - type: 'null'
+          title: Batch Search
+        max_trials:
+          anyOf:
+          - type: integer
+            maximum: 10010.0
+            minimum: 4.0
+          - type: 'null'
+          title: Max Trials
         persist_level:
           type: string
           enum:
@@ -10690,6 +12079,11 @@ components:
             - not_qualified
             - insufficient_evidence
           title: Status
+        archive_reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Archive Reason
         checks:
           items:
             $ref: '#/components/schemas/SelectionCheckOut'
@@ -10785,6 +12179,21 @@ components:
       title: OosCostRobustnessSelection
     WorkspaceStepOut:
       properties:
+        screen_device:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Screen Device
+        screen_processed:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Screen Processed
+        screen_selected:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Screen Selected
         id:
           type: string
           title: Id
@@ -11917,6 +13326,14 @@ components:
       title: CumulativeResearchBudgetOut
     ResearchPreflightOut:
       properties:
+        market:
+          anyOf:
+          - type: string
+            enum:
+            - US
+            - CN
+          - type: 'null'
+          title: Market
         status:
           type: string
           enum:
@@ -13448,6 +14865,10 @@ components:
           maxLength: 64
           minLength: 1
           title: Config Id
+        auto_verify:
+          type: boolean
+          title: Auto Verify
+          default: false
       additionalProperties: false
       type: object
       required:
@@ -13719,6 +15140,544 @@ components:
         - progress
         - report
       title: ExperimentOut
+    PortfolioDetail:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - completed
+            - failed
+            - cancelled
+          title: Status
+        progress:
+          type: integer
+          title: Progress
+        source_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Source Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+        error_code:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Error Code
+        error_detail:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Error Detail
+        persist:
+          type: string
+          enum:
+            - summary
+            - full
+          title: Persist
+        fee_policy:
+          type: string
+          enum:
+            - capped
+            - full
+            - reserve
+          title: Fee Policy
+        commission_bps:
+          type: number
+          title: Commission Bps
+        minimum:
+          type: number
+          title: Minimum
+        slippage_bps:
+          type: number
+          title: Slippage Bps
+        spec:
+          $ref: '#/components/schemas/PortfolioPlan'
+        snapshot:
+          additionalProperties: true
+          type: object
+          title: Snapshot
+        inputs:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Inputs
+        summary:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: 'null'
+          title: Summary
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - name
+        - status
+        - progress
+        - source_id
+        - created_at
+        - updated_at
+        - error_code
+        - error_detail
+        - persist
+        - fee_policy
+        - commission_bps
+        - minimum
+        - slippage_bps
+        - spec
+        - snapshot
+        - inputs
+        - summary
+      title: PortfolioDetail
+    PortfolioMember:
+      properties:
+        key:
+          type: string
+          pattern: ^[a-zA-Z0-9_-]{1,40}$
+          title: Key
+        name:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Name
+        strategy_type:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Strategy Type
+        strategy_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Strategy Id
+        strategy_overrides:
+          additionalProperties: true
+          type: object
+          maxProperties: 30
+          title: Strategy Overrides
+        weight:
+          anyOf:
+            - type: number
+              maximum: 1
+              exclusiveMinimum: 0
+            - type: 'null'
+          title: Weight
+        parameter_options:
+          items:
+            additionalProperties:
+              anyOf:
+                - type: number
+                - type: integer
+                - type: string
+                - type: boolean
+            type: object
+          type: array
+          maxItems: 4
+          title: Parameter Options
+        priority:
+          type: integer
+          maximum: 100000
+          minimum: 0
+          title: Priority
+          default: 0
+      additionalProperties: false
+      type: object
+      required:
+        - key
+        - name
+        - strategy_type
+      title: PortfolioMember
+    PortfolioPlan:
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Name
+        start:
+          type: string
+          format: date
+          title: Start
+        end:
+          type: string
+          format: date
+          title: End
+        members:
+          items:
+            $ref: '#/components/schemas/PortfolioMember'
+          type: array
+          maxItems: 32
+          minItems: 2
+          title: Members
+        universe:
+          type: string
+          enum:
+            - symbols
+            - annual_liquid
+          title: Universe
+          default: symbols
+        symbols:
+          items:
+            type: string
+          type: array
+          maxItems: 1024
+          title: Symbols
+        top:
+          type: integer
+          maximum: 1024
+          minimum: 1
+          title: Top
+          default: 512
+        capital:
+          type: number
+          maximum: 1000000000000
+          exclusiveMinimum: 0
+          title: Capital
+          default: 100000
+        search:
+          type: boolean
+          title: Search
+          default: false
+        distribution:
+          type: string
+          enum:
+            - class
+            - member
+            - custom
+          title: Distribution
+          default: class
+        cash_fraction:
+          type: number
+          exclusiveMaximum: 1
+          minimum: 0
+          title: Cash Fraction
+          default: 0
+        pool:
+          type: string
+          enum:
+            - shared
+            - independent
+          title: Pool
+          default: shared
+        execution:
+          type: string
+          enum:
+            - separate
+            - net
+          title: Execution
+          default: separate
+        allocation:
+          type: string
+          enum:
+            - target
+            - proportional
+            - priority
+          title: Allocation
+          default: target
+        year:
+          type: string
+          enum:
+            - remove
+            - retain
+            - reset
+          title: Year
+          default: remove
+        weighting:
+          type: string
+          enum:
+            - drift
+            - equal
+            - inverse
+            - market
+            - combined
+            - risk_budget
+          title: Weighting
+          default: drift
+        cadence:
+          type: string
+          enum:
+            - monthly
+            - quarterly
+          title: Cadence
+          default: monthly
+        adjustment:
+          type: string
+          enum:
+            - natural
+            - active
+          title: Adjustment
+          default: natural
+        concentration:
+          type: string
+          enum:
+            - monitor
+            - block
+            - trim
+          title: Concentration
+          default: monitor
+        limit:
+          type: number
+          maximum: 1
+          exclusiveMinimum: 0
+          title: Limit
+          default: 0.1
+        exposure:
+          type: number
+          maximum: 1
+          exclusiveMinimum: 0
+          title: Exposure
+          default: 1
+        names:
+          type: integer
+          maximum: 1024
+          minimum: 0
+          title: Names
+          default: 0
+        brake:
+          type: string
+          enum:
+            - none
+            - pause
+            - reduce
+          title: Brake
+          default: none
+        threshold:
+          type: number
+          exclusiveMaximum: 1
+          exclusiveMinimum: 0
+          title: Threshold
+          default: 0.12
+        commission_bps:
+          type: number
+          exclusiveMaximum: 10000
+          minimum: 0
+          title: Commission Bps
+          default: 1
+        minimum:
+          type: number
+          minimum: 0
+          title: Minimum
+          default: 1
+        slippage_bps:
+          type: number
+          exclusiveMaximum: 10000
+          minimum: 0
+          title: Slippage Bps
+          default: 2
+        fee_policy:
+          type: string
+          enum:
+            - capped
+            - full
+            - reserve
+          title: Fee Policy
+          default: capped
+        persist:
+          type: string
+          enum:
+            - summary
+            - full
+          title: Persist
+          default: summary
+      additionalProperties: false
+      type: object
+      required:
+        - name
+        - start
+        - end
+        - members
+      title: PortfolioPlan
+    PortfolioReview:
+      properties:
+        review:
+          type: string
+          title: Review
+        members:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Members
+        periods:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Periods
+        alternatives:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Alternatives
+        excluded_figis:
+          items:
+            type: string
+          type: array
+          title: Excluded Figis
+        estimated_rows:
+          type: integer
+          title: Estimated Rows
+        estimated_replays:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Estimated Replays
+        binary:
+          type: string
+          title: Binary
+        engine:
+          type: string
+          title: Engine
+      additionalProperties: false
+      type: object
+      required:
+        - review
+        - members
+        - periods
+        - excluded_figis
+        - estimated_rows
+        - binary
+        - engine
+      title: PortfolioReview
+    PortfolioRows:
+      properties:
+        total:
+          type: integer
+          title: Total
+        items:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Items
+        offset:
+          type: integer
+          title: Offset
+        limit:
+          type: integer
+          title: Limit
+      additionalProperties: false
+      type: object
+      required:
+        - total
+        - items
+        - offset
+        - limit
+      title: PortfolioRows
+    PortfolioRunOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - completed
+            - failed
+            - cancelled
+          title: Status
+        progress:
+          type: integer
+          title: Progress
+        source_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Source Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+        error_code:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Error Code
+        error_detail:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Error Detail
+        persist:
+          type: string
+          enum:
+            - summary
+            - full
+          title: Persist
+        fee_policy:
+          type: string
+          enum:
+            - capped
+            - full
+            - reserve
+          title: Fee Policy
+        commission_bps:
+          type: number
+          title: Commission Bps
+        minimum:
+          type: number
+          title: Minimum
+        slippage_bps:
+          type: number
+          title: Slippage Bps
+      additionalProperties: false
+      type: object
+      required:
+        - id
+        - name
+        - status
+        - progress
+        - source_id
+        - created_at
+        - updated_at
+        - error_code
+        - error_detail
+        - persist
+        - fee_policy
+        - commission_bps
+        - minimum
+        - slippage_bps
+      title: PortfolioRunOut
+    PortfolioSubmit:
+      properties:
+        plan:
+          $ref: '#/components/schemas/PortfolioPlan'
+        review:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Review
+      additionalProperties: false
+      type: object
+      required:
+        - plan
+        - review
+      title: PortfolioSubmit
     HTTPValidationError:
       properties:
         detail:
@@ -13772,6 +15731,290 @@ components:
         - queued_trials
         - checked_at
       title: ResearchWorkerStatusOut
+    CandidateScreening:
+      properties:
+        candidate_id:
+          type: string
+          format: uuid
+          title: Candidate Id
+        decision:
+          type: string
+          enum:
+            - keep
+            - missed
+            - reject
+            - review
+          title: Decision
+        reason:
+          type: string
+          maxLength: 500
+          minLength: 1
+          pattern: \S
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+        - candidate_id
+        - decision
+        - reason
+      title: CandidateScreening
+    ScreeningEvidence:
+      properties:
+        decision:
+          type: string
+          enum:
+            - keep
+            - reject
+            - review
+            - missed
+            - baseline
+          title: Decision
+        reason:
+          type: string
+          title: Reason
+        source:
+          type: string
+          enum:
+            - fixed
+            - pareto
+            - analysis
+            - baseline
+            - srlab
+          title: Source
+        evidence:
+          type: string
+          title: Evidence
+      type: object
+      required:
+        - decision
+        - reason
+        - source
+        - evidence
+      title: ScreeningEvidence
+    Exploration:
+      properties:
+        id:
+          type: string
+          title: Id
+        key:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Key
+        strategy:
+          type: string
+          title: Strategy
+        source:
+          type: string
+          title: Source
+          description: Platform origin or an offline source (native_sweep or srlab).
+        title:
+          type: string
+          title: Title
+        status:
+          type: string
+          title: Status
+        topic_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Topic Id
+        experiment_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Experiment Id
+        candidate_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Candidate Id
+        retention:
+          items:
+            $ref: '#/components/schemas/RetentionReason'
+          type: array
+          title: Retention
+        run_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Run Id
+        origins:
+          items:
+            additionalProperties:
+              type: string
+            type: object
+          type: array
+          title: Origins
+        params:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Params
+        conditions:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Conditions
+        metrics:
+          description: >-
+            A completed position cycle runs from opening a position in an instrument until fully closing it.
+            Staged entries in the same position belong to one cycle. Unavailable metrics are null.
+          properties:
+            closed:
+              type: [integer, 'null']
+              description: Number of completed position cycles.
+            win:
+              type: [number, 'null']
+              description: Profitable cycles divided by all completed cycles.
+            payoff:
+              type: [number, 'null']
+              description: Mean profitable cycle P&L divided by the absolute mean losing cycle P&L.
+            util:
+              type: [number, 'null']
+              description: Arithmetic mean of daily gross exposure divided by same-day equity.
+          additionalProperties:
+            anyOf:
+              - type: number
+              - type: 'null'
+          type: object
+          title: Metrics
+        ledger:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Ledger
+        audit:
+          anyOf:
+            - additionalProperties:
+                $ref: '#/components/schemas/JsonValue'
+              type: object
+            - type: 'null'
+          title: Audit
+          description: Native sweeps have preliminary validation and record the kernel, parameter digest and elapsed time. SRLab validation may be excluded, unchecked, replay, prefix or walk_forward. Offline evidence cannot replace a platform trial.
+        decision:
+          type: string
+          enum:
+            - pending
+            - keep
+            - reject
+            - review
+            - missed
+            - baseline
+          title: Decision
+        manual:
+          type: boolean
+          title: Manual
+        screening:
+          anyOf:
+            - $ref: '#/components/schemas/ScreeningEvidence'
+            - type: 'null'
+        stale:
+          type: boolean
+          title: Stale
+        reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Reason
+        force_reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Force Reason
+      type: object
+      required:
+        - id
+        - key
+        - strategy
+        - source
+        - title
+        - status
+        - origins
+        - params
+        - conditions
+        - metrics
+        - decision
+        - manual
+        - screening
+        - stale
+        - reason
+        - force_reason
+      title: Exploration
+    RetentionReason:
+      properties:
+        source:
+          type: string
+          enum:
+            - rule
+            - manual
+            - ai
+            - system
+          title: Source
+        reason:
+          type: string
+          title: Reason
+        evidence:
+          type: string
+          title: Evidence
+      type: object
+      required:
+        - source
+        - reason
+        - evidence
+      title: RetentionReason
+    RetentionSelection:
+      properties:
+        scope:
+          type: string
+          enum:
+            - candidate
+            - related
+            - experiment
+          title: Scope
+        candidate_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 100
+          title: Candidate Ids
+        reason:
+          type: string
+          maxLength: 500
+          minLength: 1
+          pattern: \S
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+        - scope
+        - reason
+      title: RetentionSelection
+    ExplorationReview:
+      properties:
+        action:
+          type: string
+          enum:
+            - pending
+            - keep
+            - reject
+            - review
+            - force
+            - unforce
+          title: Action
+        reason:
+          anyOf:
+            - type: string
+              maxLength: 500
+            - type: 'null'
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+        - action
+      title: ExplorationReview
     TrialOut:
       properties:
         id:
@@ -14214,6 +16457,12 @@ components:
       title: WorkspaceDetailOut
     PlanDraft-Input:
       properties:
+        batch_search:
+          anyOf:
+          - $ref: '#/components/schemas/ExactSearch'
+          - $ref: '#/components/schemas/GpuSearch'
+          - type: 'null'
+          title: Batch Search
         persist_level:
           type: string
           enum:
@@ -14342,6 +16591,16 @@ components:
       title: PlanDraft
     PlanValidationOut:
       properties:
+        batch_search:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Batch Search
+        verification_reserved:
+          type: integer
+          title: Verification Reserved
+          default: 0
         valid:
           type: boolean
           title: Valid
@@ -14474,6 +16733,18 @@ components:
                 - observed_evidence
             - type: 'null'
           title: Analysis Basis
+        retention:
+          anyOf:
+            - $ref: '#/components/schemas/RetentionSelection'
+            - type: 'null'
+          description: Preserve evidence independently of screening. Cite the current experiment summary. Use experiment for whole rankings or a study where no candidate qualified.
+        screening:
+          items:
+            $ref: '#/components/schemas/CandidateScreening'
+          type: array
+          maxItems: 25
+          title: Screening
+          description: For explicit candidate decisions, include the experiment summary in evidence_refs. Never infer rejection from rank alone.
         candidates:
           items:
             $ref: '#/components/schemas/AdaptiveCandidateProposal'
@@ -14624,6 +16895,11 @@ components:
         id:
           type: string
           title: Id
+        auto_verification_status:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Auto Verification Status
         topic_id:
           type: string
           title: Topic Id
@@ -14982,7 +17258,7 @@ components:
           default: 3
         maxTrials:
           type: integer
-          maximum: 100
+          maximum: 10010
           minimum: 4
           title: Maxtrials
           default: 48
@@ -15031,6 +17307,12 @@ components:
       title: AdaptiveCandidateProposal
     PlanDraft-Output:
       properties:
+        batch_search:
+          anyOf:
+          - $ref: '#/components/schemas/ExactSearch'
+          - $ref: '#/components/schemas/GpuSearch'
+          - type: 'null'
+          title: Batch Search
         persist_level:
           type: string
           enum:
@@ -17253,21 +19535,22 @@ components:
 
     TrendStrategyParams:
       type: object
+      description: >-
+        Revision 2. Price protection uses risk.stop_loss_pct and the current day's ATR14
+        with risk.stop_loss_atr and risk.take_profit_atr. Entry and exit rules are unchanged.
       required: [signal, universe, risk, execution, metadata]
       properties:
         signal:
           type: object
+          additionalProperties: false
           required:
-            [fast_indicator, slow_indicator, volume_multiplier, atr_multiplier, price_field, trigger]
+            [fast_indicator, slow_indicator, volume_multiplier, price_field, trigger]
           properties:
             fast_indicator:
               $ref: "#/components/schemas/IndicatorSpec"
             slow_indicator:
               $ref: "#/components/schemas/IndicatorSpec"
             volume_multiplier:
-              type: number
-              exclusiveMinimum: 0
-            atr_multiplier:
               type: number
               exclusiveMinimum: 0
             price_field:
@@ -17285,7 +19568,7 @@ components:
           $ref: "#/components/schemas/UniverseConfig"
         risk:
           type: object
-          required: [max_positions, position_size_pct, stop_loss_atr]
+          required: [max_positions, position_size_pct, stop_loss_pct, stop_loss_atr, take_profit_atr]
           properties:
             max_positions:
               type: integer
@@ -17294,9 +19577,19 @@ components:
               type: number
               exclusiveMinimum: 0
               maximum: 1
+            stop_loss_pct:
+              type: number
+              exclusiveMinimum: 0
+              maximum: 1
+              default: 0.1
             stop_loss_atr:
               type: number
               exclusiveMinimum: 0
+              default: 2
+            take_profit_atr:
+              type: number
+              exclusiveMinimum: 0
+              default: 4
         execution:
           $ref: "#/components/schemas/ExecutionConfig"
         metadata:
@@ -17348,9 +19641,12 @@ components:
     MomentumBreakoutStrategyParams:
       type: object
       description: >-
-        Daily momentum breakout parameters using existing forward-adjusted-when-available
+        Revision 2. Daily momentum breakout parameters using existing forward-adjusted-when-available
         (otherwise unadjusted) close, SMA20, 20-day return, and volume features. Signals are evaluated at the
         day-T close and backtest fills occur at the next available session open.
+        Entries require all these features. Fixed stops and profit targets use close and entry price.
+        With a valid close, either available SMA20 or 20-day return exit can also trigger a sale.
+        Missing indicators and unavailable raw scores are null.
       required: [signal, universe, risk, execution, metadata]
       properties:
         signal:
@@ -17759,6 +20055,48 @@ components:
           type: integer
           minimum: 1
 
+    ResearchPreset:
+      properties:
+        key:
+          type: string
+          title: Key
+        grade:
+          type: string
+          enum:
+            - A
+            - B
+            - C
+            - D
+          title: Grade
+        label_zh:
+          type: string
+          title: Label Zh
+        label_en:
+          type: string
+          title: Label En
+        scale:
+          additionalProperties:
+            type: number
+          type: object
+          title: Scale
+        values:
+          additionalProperties:
+            anyOf:
+              - type: number
+              - type: integer
+              - type: string
+              - type: boolean
+          type: object
+          title: Values
+      type: object
+      required:
+        - key
+        - grade
+        - label_zh
+        - label_en
+        - scale
+        - values
+      title: ResearchPreset
     StrategyCatalogItem:
       properties:
         strategy_type:
@@ -17802,6 +20140,11 @@ components:
           type: integer
           title: History Length
           default: 0
+        research_presets:
+          items:
+            $ref: '#/components/schemas/ResearchPreset'
+          type: array
+          title: Research Presets
       type: object
       required:
         - strategy_type
@@ -18159,6 +20502,28 @@ components:
         createdAt: {type: [string, "null"], format: date-time}
         updatedAt: {type: [string, "null"], format: date-time}
 
+    ClosedBatchMetrics:
+      type: object
+      additionalProperties: true
+      properties:
+        closed_batch_count:
+          type: integer
+          minimum: 0
+          description: Entry batches closed by a sell or settlement, matched by instrument identity.
+        win_rate:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: Fraction of closed batches with positive net P&L, null without closed batches.
+        profit_factor:
+          type: [number, "null"]
+          minimum: 0
+          description: Net winning P&L divided by absolute net losing P&L. Null when there are no losses.
+        metric_unavailable_reasons:
+          type: object
+          additionalProperties: {type: string}
+          description: May include no_closed_trades, no_losing_trades or all_closed_trades_flat. Omitted in compact run lists.
+
     ExperimentTrial:
       type: object
       required: [id, trialKey, ordinal, status, sampleKind, costScenario, params, paramsHash, windowStart, windowEnd, costConfig, metrics, attempt]
@@ -18178,7 +20543,7 @@ components:
         backtestDeletedAt: {type: [string, "null"], format: date-time}
         cancelRequestedAt: {type: [string, "null"], format: date-time}
         candidateId: {type: [string, "null"], format: uuid}
-        metrics: {$ref: "#/components/schemas/FreeFormObject"}
+        metrics: {$ref: "#/components/schemas/ClosedBatchMetrics"}
         attempt: {type: integer}
         errorCode: {type: [string, "null"]}
         errorMessage: {type: [string, "null"]}
@@ -18408,10 +20773,56 @@ components:
         queued_trials: {type: integer, minimum: 0}
         checked_at: {type: string, format: date-time}
 
+    ExactExecutionOut:
+      properties:
+        requested:
+          type: string
+          enum:
+          - auto
+          - cpu
+          - verify
+          title: Requested
+        actual:
+          type: string
+          enum:
+          - cpu
+          - hybrid_verified
+          - archive
+          title: Actual
+        accounts:
+          type: integer
+          minimum: 1.0
+          title: Accounts
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        orders:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Orders
+        settlement_ms:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Settlement Ms
+      type: object
+      required:
+      - requested
+      - actual
+      - accounts
+      - reason
+      title: ExactExecutionOut
     BacktestTask:
       type: object
       required: [task_key, source, stage, attempt, cancellable, retryable, deletable]
       properties:
+        exact_execution:
+          anyOf:
+          - $ref: '#/components/schemas/ExactExecutionOut'
+          - type: 'null'
         task_key: {type: string}
         source: {type: string, enum: [manual, research, verification]}
         stage:
@@ -18517,6 +20928,8 @@ components:
               type: array
               items: {type: string}
             summary_metrics:
+              allOf:
+                - $ref: "#/components/schemas/ClosedBatchMetrics"
               type: object
               additionalProperties: true
               properties:
@@ -18545,14 +20958,233 @@ components:
         run_id: {type: string, format: uuid}
         deleted: {type: boolean}
 
+    CatalogGroup:
+      properties:
+        ordinal:
+          type: integer
+          title: Ordinal
+        sample_kind:
+          type: string
+          title: Sample Kind
+        cost_scenario:
+          type: string
+          title: Cost Scenario
+        window_start:
+          type: string
+          format: date
+          title: Window Start
+        window_end:
+          type: string
+          format: date
+          title: Window End
+        total:
+          type: integer
+          title: Total
+      type: object
+      required:
+        - ordinal
+        - sample_kind
+        - cost_scenario
+        - window_start
+        - window_end
+        - total
+      title: CatalogGroup
+    CatalogItem:
+      properties:
+        source:
+          type: string
+          enum:
+            - manual
+            - research
+            - verification
+          title: Source
+        requested_at:
+          type: string
+          format: date-time
+          title: Requested At
+        topic_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Topic Id
+        topic_title:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Topic Title
+        experiment_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Experiment Id
+        experiment_name:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Experiment Name
+        count:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Count
+        completed:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Completed
+        run_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Run Id
+        trial_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Trial Id
+        evidence_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Evidence Id
+        ordinal:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Ordinal
+        candidate_number:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Candidate Number
+        strategy_name:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Strategy Name
+        status:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Status
+        params:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: 'null'
+          title: Params
+        sample_kind:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Sample Kind
+        cost_scenario:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Cost Scenario
+        window_start:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+          title: Window Start
+        window_end:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+          title: Window End
+        initial_cash:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Initial Cash
+        total_return:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Total Return
+        max_drawdown:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Max Drawdown
+        sharpe:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Sharpe
+        annualized_return:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Annualized Return
+        win_rate:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Win Rate
+        payoff_ratio:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Payoff Ratio
+        capital_utilization:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Capital Utilization
+      type: object
+      required:
+        - source
+        - requested_at
+      title: CatalogItem
+    CatalogPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/CatalogItem'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        active_count:
+          type: integer
+          title: Active Count
+          default: 0
+        groups:
+          items:
+            $ref: '#/components/schemas/CatalogGroup'
+          type: array
+          title: Groups
+        differing_params:
+          items:
+            type: string
+          type: array
+          title: Differing Params
+      type: object
+      required:
+        - items
+        - total
+      title: CatalogPage
     BacktestSummary:
       allOf:
         - $ref: '#/components/schemas/BacktestRun'
         - type: object
           required:
+            - strategy_params
             - transaction_count
             - research_context
           properties:
+            strategy_params:
+              type: object
+              additionalProperties: true
+              description: Strategy parameters recorded with this run, without execution sidecars.
             research_context:
               anyOf:
                 - $ref: '#/components/schemas/BacktestResearchContextOut'
@@ -18664,7 +21296,7 @@ components:
           type: string
           nullable: true
         summary_metrics:
-          $ref: "#/components/schemas/FreeFormObject"
+          $ref: "#/components/schemas/ClosedBatchMetrics"
         error_message:
           type: string
           nullable: true
@@ -18726,9 +21358,10 @@ components:
           type: array
           items:
             type: object
-            required: [id, symbol, zone_key, version, effective_from, role, status, center_price, lower_price, upper_price, atr_width, anchor_session_index, slope_per_session, fit_residual_atr, projection_end, end_center_price, end_lower_price, end_upper_price, pivot_count, touch_count, source_metadata, geometry, formation_geometry]
+            required: [id, instrument_id, symbol, zone_key, version, effective_from, role, status, center_price, lower_price, upper_price, atr_width, anchor_session_index, slope_per_session, fit_residual_atr, projection_end, end_center_price, end_lower_price, end_upper_price, pivot_count, touch_count, source_metadata, geometry, formation_geometry]
             properties:
               id: {type: string, format: uuid}
+              instrument_id: {type: [integer, "null"]}
               symbol: {type: string}
               zone_key: {type: string}
               version: {type: integer, minimum: 1}
@@ -18758,9 +21391,10 @@ components:
           type: array
           items:
             type: object
-            required: [version_id, symbol, regime, start_date, end_date, session_count, reason_code, evidence]
+            required: [version_id, instrument_id, symbol, regime, start_date, end_date, session_count, reason_code, evidence]
             properties:
               version_id: {type: string, format: uuid}
+              instrument_id: {type: [integer, "null"]}
               symbol: {type: string}
               regime: {type: string, enum: [uptrend, downtrend, range, transition]}
               start_date: {type: string, format: date}
@@ -18774,9 +21408,10 @@ components:
           type: array
           items:
             type: object
-            required: [id, symbol, event_date, event_type, selected, payload]
+            required: [id, instrument_id, symbol, event_date, event_type, selected, payload]
             properties:
               id: {type: string, format: uuid}
+              instrument_id: {type: [integer, "null"]}
               symbol: {type: string}
               event_date: {type: string, format: date}
               event_type: {type: string}
@@ -18904,9 +21539,13 @@ components:
 
     BacktestEquityPoint:
       type: object
-      required: [ts, equity]
+      required: [ts, equity, trading_day]
       properties:
         ts: {type: string, format: date-time}
+        trading_day:
+          type: integer
+          minimum: 1
+          description: One-based session number in the complete equity series before chart downsampling.
         equity: {type: number}
         drawdown: {type: number, nullable: true}
         benchmark_symbol: {type: string, nullable: true}
@@ -20458,11 +23097,437 @@ components:
           additionalProperties: true
           type: object
           title: Params
+        message:
+          anyOf:
+            - type: string
+              maxLength: 500
+              minLength: 1
+            - type: 'null'
+          title: Message
+        branch:
+          anyOf:
+            - type: string
+              maxLength: 64
+              minLength: 1
+              pattern: ^[\p{L}\p{N}_][\p{L}\p{N}_./-]*$
+            - type: 'null'
+          title: Branch
       additionalProperties: false
       type: object
       required:
         - params
       title: StrategyVersionCreate
+    RefInput:
+      properties:
+        kind:
+          type: string
+          enum:
+            - branch
+            - tag
+          title: Kind
+        name:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[\p{L}\p{N}_][\p{L}\p{N}_./-]*$
+          title: Name
+      additionalProperties: false
+      type: object
+      required:
+        - kind
+        - name
+      title: RefInput
+    UpgradeInput:
+      properties:
+        message:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Message
+        params:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: 'null'
+          title: Params
+      additionalProperties: false
+      type: object
+      required:
+        - message
+      title: UpgradeInput
+    RevertInput:
+      properties:
+        message:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Message
+        source_id:
+          type: string
+          format: uuid
+          title: Source Id
+      additionalProperties: false
+      type: object
+      required:
+        - message
+        - source_id
+      title: RevertInput
+    PreviewInput:
+      properties:
+        branch:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[\p{L}\p{N}_][\p{L}\p{N}_./-]*$
+          title: Branch
+        ai:
+          type: boolean
+          title: Ai
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+        - branch
+      title: PreviewInput
+    MergeInput:
+      properties:
+        branch:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[\p{L}\p{N}_][\p{L}\p{N}_./-]*$
+          title: Branch
+        source_id:
+          type: string
+          format: uuid
+          title: Source Id
+        base_id:
+          type: string
+          format: uuid
+          title: Base Id
+        choices:
+          additionalProperties:
+            type: string
+            enum:
+              - ours
+              - theirs
+          type: object
+          title: Choices
+        message:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Message
+      additionalProperties: false
+      type: object
+      required:
+        - branch
+        - source_id
+        - base_id
+        - choices
+        - message
+      title: MergeInput
+    AdmitInput:
+      properties:
+        expected_main_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Expected Main Id
+        message:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Message
+      additionalProperties: false
+      type: object
+      required:
+        - expected_main_id
+        - message
+      title: AdmitInput
+    ReleaseInput:
+      properties:
+        preview_token:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Preview Token
+        message:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Message
+      additionalProperties: false
+      type: object
+      required:
+        - preview_token
+        - message
+      title: ReleaseInput
+    RunInput:
+      properties:
+        run_id:
+          type: string
+          format: uuid
+          title: Run Id
+      additionalProperties: false
+      type: object
+      required:
+        - run_id
+      title: RunInput
+    RefOut:
+      properties:
+        kind:
+          type: string
+          enum:
+            - branch
+            - tag
+          title: Kind
+        name:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[\p{L}\p{N}_][\p{L}\p{N}_./-]*$
+          title: Name
+        strategy_id:
+          type: string
+          format: uuid
+          title: Strategy Id
+      additionalProperties: false
+      type: object
+      required:
+        - kind
+        - name
+        - strategy_id
+      title: RefOut
+    EventOut:
+      properties:
+        action:
+          type: string
+          title: Action
+        strategy_id:
+          type: string
+          format: uuid
+          title: Strategy Id
+        second_parent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Second Parent Id
+        run_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Run Id
+        message:
+          type: string
+          title: Message
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      type: object
+      required:
+        - action
+        - strategy_id
+        - second_parent_id
+        - run_id
+        - message
+        - created_at
+      title: EventOut
+    RunOut:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        strategy_id:
+          type: string
+          format: uuid
+          title: Strategy Id
+        window_start:
+          type: string
+          format: date
+          title: Window Start
+        window_end:
+          type: string
+          format: date
+          title: Window End
+        metrics:
+          additionalProperties:
+            type: number
+          type: object
+          title: Metrics
+        conditions:
+          type: string
+          title: Conditions
+        replayable:
+          type: boolean
+          title: Replayable
+      type: object
+      required:
+        - id
+        - strategy_id
+        - window_start
+        - window_end
+        - metrics
+        - conditions
+        - replayable
+      title: RunOut
+    HistoryOut:
+      properties:
+        versions:
+          items:
+            $ref: '#/components/schemas/StrategyOut'
+          type: array
+          title: Versions
+        refs:
+          items:
+            $ref: '#/components/schemas/RefOut'
+          type: array
+          title: Refs
+        events:
+          items:
+            $ref: '#/components/schemas/EventOut'
+          type: array
+          title: Events
+        current_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+          title: Current Id
+        verified_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Verified Ids
+        released_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Released Ids
+        preview_token:
+          type: string
+          title: Preview Token
+        runs:
+          items:
+            $ref: '#/components/schemas/RunOut'
+          type: array
+          title: Runs
+      type: object
+      required:
+        - versions
+        - refs
+        - events
+        - current_id
+        - verified_ids
+        - released_ids
+        - preview_token
+        - runs
+      title: HistoryOut
+    ConflictOut:
+      properties:
+        path:
+          type: string
+          title: Path
+        base:
+          title: Base
+        ours:
+          title: Ours
+        theirs:
+          title: Theirs
+        suggestion:
+          anyOf:
+            - type: string
+              enum:
+                - ours
+                - theirs
+            - type: 'null'
+          title: Suggestion
+        reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Reason
+      type: object
+      required:
+        - path
+        - base
+        - ours
+        - theirs
+      title: ConflictOut
+    PreviewOut:
+      properties:
+        base_id:
+          type: string
+          format: uuid
+          title: Base Id
+        source_id:
+          type: string
+          format: uuid
+          title: Source Id
+        params:
+          additionalProperties: true
+          type: object
+          title: Params
+        conflicts:
+          items:
+            $ref: '#/components/schemas/ConflictOut'
+          type: array
+          title: Conflicts
+        fast_forward:
+          type: boolean
+          title: Fast Forward
+        ai_error:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Ai Error
+      type: object
+      required:
+        - base_id
+        - source_id
+        - params
+        - conflicts
+        - fast_forward
+      title: PreviewOut
+    ReplayOut:
+      properties:
+        replay_id:
+          type: string
+          format: uuid
+          title: Replay Id
+        source_run_id:
+          type: string
+          format: uuid
+          title: Source Run Id
+        matched:
+          type: boolean
+          title: Matched
+        first_difference:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: First Difference
+        algorithm_revision:
+          type: integer
+          title: Algorithm Revision
+        binary_sha256:
+          type: string
+          title: Binary Sha256
+      type: object
+      required:
+        - replay_id
+        - source_run_id
+        - matched
+        - first_difference
+        - algorithm_revision
+        - binary_sha256
+      title: ReplayOut
     TrendIndicatorSupportOut:
       properties:
         ema_windows:

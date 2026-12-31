@@ -27,6 +27,40 @@ class MarketBackfillRecoveryTests(TestCase):
         without_first_event = adjustments._compute_adjusted_rows(1, bars, actions[-1:])
         self.assertEqual(rows, without_first_event)
 
+    def test_share_actions_without_an_ex_date_bar_adjust_across_the_quote_gap(self):
+        days = [date(2025, 1, d) for d in (6, 7, 9, 10)]
+        for kind, old, new in (('split', 1, 2), ('reverse_split', 2, 1), ('stock_dividend', 2, 3)):
+            with self.subTest(kind=kind):
+                post = 120 * old / new
+                bars = [adjustments.BarRow(d, p, p, p, p) for d, p in zip(days, (120, 120, post, post))]
+                action = adjustments.ActionRow(date(2025, 1, 8), kind, old, new, None)
+                full = adjustments._compute_adjusted_rows(1, bars, [action])
+                self.assertEqual([r[1] for r in full], days)
+                self.assertEqual([r[7] for r in full], [post] * 4)
+                self.assertEqual([r[11] for r in full], [120] * 4)
+                forward = adjustments._compute_adjusted_rows(1, bars, [action], validation_scope='forward_only')
+                self.assertEqual(forward, [(*r[:3], *r[4:8]) for r in full])
+
+    def test_gap_share_factors_compound_once_and_ignore_events_outside_the_bars(self):
+        bars = [adjustments.BarRow(date(2025, 1, d), p, p, p, p) for d, p in ((6, 120), (10, 40))]
+        actions = [adjustments.ActionRow(date(2025, 1, d), 'split', 1, ratio, None)
+                   for d, ratio in ((3, 10), (8, 2), (10, 1.5), (13, 5))]
+        rows = adjustments._compute_adjusted_rows(1, bars, actions)
+        self.assertEqual([r[7] for r in rows], [40, 40])
+        self.assertEqual([r[11] for r in rows], [120, 120])
+
+    def test_cash_distribution_in_an_unresolved_action_gap_needs_review(self):
+        bars = [adjustments.BarRow(date(2025, 1, d), p, p, p, p) for d, p in ((6, 100), (9, 49))]
+        split = adjustments.ActionRow(date(2025, 1, 8), 'split', 1, 2, None)
+        cash = adjustments.ActionRow(date(2025, 1, 9), 'cash_dividend', None, None, 2)
+        absent = adjustments.ActionRow(date(2025, 1, 7), 'cash_dividend', None, None, 1)
+        for actions in ([absent], [split, cash], [absent, split]):
+            with self.subTest(actions=actions), self.assertRaisesRegex(ValueError, 'cash.*quote gap'):
+                adjustments._compute_adjusted_rows(1, bars, actions)
+        same_day = adjustments.ActionRow(cash.ex_date, 'split', 1, 2, None)
+        rows = adjustments._compute_adjusted_rows(1, bars, [same_day, cash])
+        self.assertEqual([r[7] for r in rows], [49, 49])
+
     def test_invalid_interior_dividend_does_not_inherit_the_first_quote_exception(self):
         for previous, amount in ((None, 1), (10, 10), (10, 11)):
             bars = [adjustments.BarRow(date(2024, 1, 2), previous, previous, previous, previous),
@@ -98,6 +132,12 @@ class MarketBackfillRecoveryTests(TestCase):
         args.update(stale=0,expected=0)
         self.assertFalse(coverage_is_ready(**args))
 
+    def test_invalidated_history_prevents_publication(self):
+        with patch('backend.utils.signal_market_state.psycopg.connect') as connect:
+            connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (17,)
+            with self.assertRaisesRegex(ValueError, 'repair for instrument 17'):
+                publish_ready('unused','US',date(2026,9,4),date(2026,9,4))
+
     def test_weekend_revalidates_previous_ready_session(self):
         from datetime import datetime, timezone
         from backend.utils import signal_market_state
@@ -106,7 +146,7 @@ class MarketBackfillRecoveryTests(TestCase):
             result = MagicMock()
             if 'UNION SELECT' in sql:
                 result.fetchall.return_value = [(date(2026,9,4),)]
-            elif 'SELECT is_open' in sql:
+            elif 'SELECT is_open' in sql or 'daily_feature_states' in sql:
                 result.fetchone.return_value = None
             elif 'count(f.instrument_id)' in sql:
                 result.fetchone.return_value = (100,100,100,100,0,datetime(2026,9,4,tzinfo=timezone.utc))

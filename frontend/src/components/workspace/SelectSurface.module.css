@@ -1,0 +1,38 @@
+/* Radix reports the actual placement on both sides of the portal. */
+.trigger[aria-invalid="true"],
+.menu[data-invalid="true"] {
+  --select-edge: var(--danger);
+}
+
+.trigger[data-state="open"][data-radix-popper-side] {
+  background: var(--raised);
+  border-color: var(--select-edge, var(--accent));
+  box-shadow: none;
+  transition: none;
+}
+
+.menu {
+  z-index: var(--layer-popup);
+  border: 1px solid var(--select-edge, var(--accent));
+  background: var(--raised);
+  color: var(--ink);
+  outline: none;
+  overflow: hidden;
+  transition-property: none;
+}
+
+.trigger[data-state="open"][data-radix-popper-side="bottom"],
+.menu[data-side="top"] {
+  border-radius: var(--radius-select) var(--radius-select) 0 0;
+}
+
+.trigger[data-state="open"][data-radix-popper-side="top"],
+.menu[data-side="bottom"] {
+  border-radius: 0 0 var(--radius-select) var(--radius-select);
+}
+
+/* The menu overlaps the field's 1px edge, keeping the sides continuous at fractional zoom. */
+.trigger[data-state="open"][data-radix-popper-side="bottom"] { border-bottom-color: var(--line); }
+.trigger[data-state="open"][data-radix-popper-side="top"] { border-top-color: var(--line); }
+.menu[data-side="bottom"] { border-top: 0; box-shadow: inset 0 1px var(--line); }
+.menu[data-side="top"] { border-bottom: 0; box-shadow: inset 0 -1px var(--line); }

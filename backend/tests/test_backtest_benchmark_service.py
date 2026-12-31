@@ -28,9 +28,14 @@ class BacktestBenchmarkTests(unittest.TestCase):
     def test_delisting_write_off_is_not_added_back_as_a_counterfactual(self):
         from src.services.backtest_engine import _native_research_metrics
         native = SimpleNamespace(symbols=[], summary={"delisting_zero_write_off": 450.},
-            trades={"symbol_id": [], "gross_notional": [], "net_cash_flow": [], "reason": []},
-            equity={"positions_json": ["{}", "{}"], "equity": [1000., 550.], "drawdown": [0., .45]})
+            trades={key: [] for key in ("instrument_id", "symbol_id", "gross_notional", "net_cash_flow",
+                "reason", "side", "quantity", "position_quantity_before", "position_quantity_after")},
+            equity={"positions_json": ["{}", "{}"], "equity": [1000., 550.], "gross_exposure": [450., 0.], "drawdown": [0., .45]})
         metrics = _native_research_metrics(native, 1000.)
+        self.assertEqual(metrics["closed_batch_count"], 0)
+        for key in ("win_rate", "profit_factor"):
+            self.assertIsNone(metrics[key])
+            self.assertEqual(metrics["metric_unavailable_reasons"][key], "no_closed_trades")
         self.assertIsNone(metrics["delisting_last_close_sensitivity"])
         self.assertEqual(metrics["metric_unavailable_reasons"]["delisting_last_close_sensitivity"],
             "counterfactual_not_simulated")
@@ -44,6 +49,7 @@ class BacktestBenchmarkTests(unittest.TestCase):
         from backend.tests.test_native_backtest_kernel import NativeBacktestKernelTests
         from src.models.tables import Base, Instrument, Strategy, StrategyRun
         from src.services.backtest_engine import run_backtest
+        from src.services.native_replay import NativeArchive, guard_replay_windows, replay_run
         from src.services.strategy_registry import build_strategy_catalog
         from src.research import artifact_trial
 
@@ -63,7 +69,7 @@ class BacktestBenchmarkTests(unittest.TestCase):
                 'universe': {'instrumentIds': [1, 2]}, 'universe_membership_semantics': 'resolved_instrument_set'}
             supplied = {"manifest": manifest, "artifact_dataset_path": "frozen", "content_sha256": "frozen"}
             benchmark = {**benchmark_input(), "closes": [[f"2025-01-0{day}", 100. + day] for day in (1, 2, 3)]}
-            resolved = SimpleNamespace(membership_semantics="current_active_snapshot", manifest=lambda: {})
+            resolved = SimpleNamespace(membership_semantics="current_active_snapshot", manifest=lambda: {"instrument_count": 900})
 
             def pipeline(*_args, **_kwargs):
                 value = MagicMock()
@@ -73,22 +79,64 @@ class BacktestBenchmarkTests(unittest.TestCase):
                 value.benchmark_input.return_value = benchmark
                 return value, manifest, None, None
 
+            # Advance only inside the two archive calls and native daily callbacks.
+            clock = 0.0
+
+            class TimedArchive(NativeArchive):
+                def consume(self, dataset):
+                    nonlocal clock
+                    clock += .025
+                    super().consume(dataset)
+
+                def finish(self, *args):
+                    nonlocal clock
+                    clock += .035
+                    return super().finish(*args)
+
+            def progress(event):
+                nonlocal clock
+                if event["phase"] == "running":
+                    clock += .002
+
             saved = []
-            with patch("src.services.backtest_engine.resolve_backtest_universe", return_value=resolved), \
+            with patch("src.services.native_replay.archive_root", return_value=Path(directory) / "archive"), \
+                    patch("src.services.backtest_engine.resolve_effective_backtest_intra_run_threads", return_value=4), \
+                    patch("src.services.backtest_engine.NativeArchive", TimedArchive), \
+                    patch("src.services.backtest_engine.perf_counter", lambda: clock), \
+                    patch("src.services.backtest_engine.resolve_backtest_universe", return_value=resolved), \
                     patch("src.services.backtest_engine.acquire_market_data_read_lock"), \
                     patch("src.services.backtest_engine._load_prepared_dataset", side_effect=pipeline), \
                     patch("src.services.backtest_engine.load_benchmark_input", side_effect=AssertionError("live benchmark read")):
                 for level in ("summary", "full"):
                     completed = run_backtest(db, strategy.id, date(2025, 1, 1), date(2025, 1, 3),
                         initial_cash=1000., benchmark_symbol="SPY", universe_symbols=["AAA", "BBB"],
-                        persist_level=level, prepared_dataset=supplied)
+                        persist_level=level, prepared_dataset=supplied, progress_callback=progress)
                     run = db.get(StrategyRun, UUID(completed.run_id))
                     self.assertEqual(run.status, "completed")
+                    perf = run.summary_metrics["performance"]
+                    self.assertEqual(perf["native_kernel_ms"], 6.0)
+                    self.assertEqual(perf["chunk_compute_ms"][0]["compute_ms"], 6.0)
+                    self.assertEqual(perf["replay_archive_consume_ms"], 25.0)
+                    self.assertEqual(perf["replay_archive_finish_ms"], 35.0)
+                    self.assertEqual(perf["engine_total_ms"], 66.0)
                     self.assertEqual(run.config_snapshot['universe_resolution']['instrument_ids'], [1, 2])
+                    self.assertEqual(run.config_snapshot['run_options']['intra_run_threads'], 1)
+                    self.assertEqual(run.summary_metrics['performance']['effective_intra_run_threads'], 1)
                     self.assertEqual(run.config_snapshot['universe_resolution']['research_input_fingerprint'], 'frozen')
                     self.assertEqual(run.summary_metrics['universe_size'], 2)
                     self.assertEqual(run.summary_metrics['symbols_loaded'], ['AAA', 'BBB'])
                     saved.append(run.summary_metrics)
+                self.assertNotEqual(saved[0]['replay_manifest'], saved[1]['replay_manifest'])
+                self.assertEqual(saved[0]['replay_input_sha256'], saved[1]['replay_input_sha256'])
+                self.assertTrue(replay_run(run)["matched"])
+                from src.research.service import ResearchError
+                with patch("src.services.research_read_service.sealed_windows",
+                           return_value=[(date(2025, 12, 1), date(2025, 12, 1))]):
+                    with self.assertRaises(ResearchError) as blocked:
+                        guard_replay_windows(db, run)
+                    self.assertEqual(blocked.exception.code, "sealed_holdout")
+                with patch.dict(run.summary_metrics, {"benchmark_points": -1}):
+                    self.assertEqual("benchmark.benchmark_points", replay_run(run)["first_difference"])
                 artifact = SimpleNamespace(strategy_type=runtime["strategy_type"], id="artifact", algorithm_revision=1,
                     manifest={"kernel_version": quant_kernel.KERNEL_VERSION, "abi_version": quant_kernel.ABI_VERSION,
                         "build_id": quant_kernel.BUILD_ID})
@@ -111,7 +159,8 @@ class BacktestBenchmarkTests(unittest.TestCase):
                 self.assertEqual(metrics["metric_unavailable_reasons"]["delisting_last_close_sensitivity"],
                     "counterfactual_not_simulated")
             for key in ("benchmark_total_return", "benchmark_sharpe", "benchmark_max_drawdown", "excess_return", "sharpe",
-                    "benchmark_source", "comparison_curves", "metric_unavailable_reasons"):
+                    "benchmark_source", "comparison_curves", "metric_unavailable_reasons",
+                    "closed_batch_count", "win_rate", "profit_factor"):
                 self.assertEqual(saved[0][key], saved[1][key], key)
                 self.assertEqual(saved[0][key], saved[2][key], key)
         engine.dispose()
@@ -140,6 +189,12 @@ class BacktestBenchmarkTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(BenchmarkDataError) as failure:
                 benchmark_metrics(benchmark, result(), 1000.)
             self.assertEqual(failure.exception.code, "benchmark_data_invalid")
+
+    def test_depleted_equity_does_not_generate_a_complex_annual_return(self):
+        for final in (-0.75, 0.):
+            stats = equity_statistics([100.] * 5 + [final], 100.)
+            self.assertIsNone(stats["annualized_return"])
+            self.assertEqual(stats["metric_unavailable_reasons"]["annualized_return"], "nonpositive_terminal_equity")
 
     def test_zero_variance_is_unavailable_not_execution_failure(self):
         stats = equity_statistics([1000., 1000., 1000.], 1000.)

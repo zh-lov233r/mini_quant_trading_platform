@@ -1,5 +1,6 @@
 import {useCallback, useState} from 'react';
 import {Button} from '@/components/workspace/Button';
+import {SelectControl} from '@/components/workspace/SelectControl';
 import {useI18n} from '@/i18n/provider';
 import {useResearchQuery} from '@/hooks/useResearchQuery';
 import {eventRiskMessages} from '@/i18n/messages/event-risk';
@@ -57,7 +58,15 @@ export default function EventRegistry() {
       const result = await mutation.run(JSON.stringify(['create', value]), key => createRiskEvent(value, key));
       if (result) {setCreating(false); setOpened(result.event_id); await query.refresh();}
     }}/>}
-    <form className={styles.toolbar} onSubmit={e => {e.preventDefault(); setSearch(q); setOffset(0);}}><input className={styles.searchInput} aria-label={m.search} placeholder={m.search} value={q} onChange={e => setQ(e.target.value)}/><Button type="submit">{m.search}</Button><select className={styles.searchInput} aria-label={m.all} value={status} onChange={e => {const v = e.target.value; if (v === '' || v === 'pending_review' || v === 'approved' || v === 'rejected' || v === 'withdrawn') {setStatus(v); setOffset(0);}}}><option value="">{m.all}</option>{(['pending_review', 'approved', 'rejected', 'withdrawn'] as const).map(v => <option key={v} value={v}>{m[v]}</option>)}</select><select className={styles.searchInput} aria-label={m.filterType} value={eventType} onChange={e => {const value = e.target.value; if (value === '' || value === 'clinical_result' || value === 'regulatory_decision') {setEventType(value); setOffset(0);}}}><option value="">{m.allTypes}</option>{(['clinical_result', 'regulatory_decision'] as const).map(value => <option key={value} value={value}>{m[value]}</option>)}</select></form>
+    <form className={styles.toolbar} onSubmit={e => {e.preventDefault(); setSearch(q); setOffset(0);}}>
+      <input className={styles.searchInput} aria-label={m.search} placeholder={m.search} value={q} onChange={e => setQ(e.target.value)}/><Button type="submit">{m.search}</Button>
+      <SelectControl density="compact" aria-label={m.all} value={status} onValueChange={v => {
+        if (v === '' || v === 'pending_review' || v === 'approved' || v === 'rejected' || v === 'withdrawn') {setStatus(v); setOffset(0);}
+      }} options={[{value: '', label: m.all}, ...(['pending_review', 'approved', 'rejected', 'withdrawn'] as const).map(value => ({value, label: m[value]}))]}/>
+      <SelectControl density="compact" aria-label={m.filterType} value={eventType} onValueChange={v => {
+        if (v === '' || v === 'clinical_result' || v === 'regulatory_decision') {setEventType(v); setOffset(0);}
+      }} options={[{value: '', label: m.allTypes}, ...(['clinical_result', 'regulatory_decision'] as const).map(value => ({value, label: m[value]}))]}/>
+    </form>
     {query.loading && !query.data && <p role="status">{m.loading}</p>}
     {query.data?.items.map(event => <article className={styles.panel} key={event.event_id}><div className={styles.toolbar}><Button variant="ghost" aria-expanded={opened === event.event_id} onClick={() => setOpened(opened === event.event_id ? '' : event.event_id)}>{event.symbol || `#${event.instrument_id}`} · {event.title}</Button><span>{m[event.status]} · v{event.revision}</span></div><p>{m[event.event_type]} · {event.earliest_date} — {event.latest_date}</p>{opened === event.event_id && <EventDetails id={event.event_id} onChange={query.refresh}/>}</article>)}
     {opened && !query.data?.items.some(event => event.event_id === opened) && <EventDetails key={opened} id={opened} onChange={query.refresh}/>}

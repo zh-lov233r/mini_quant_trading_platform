@@ -153,7 +153,7 @@ TOOLS={
     "validate_research_plan":(PlanArgs,"Validate parameters, explicit universe, dates and a bounded budget without saving or approving.",validate,False),
     "save_research_plan":(SavePlan,"Validate and save a new plan revision for user approval. Never starts computation.",lambda db,a:s.save_plan(db,str(a.topic_id),a.plan,a.idempotency_key),True),
     "get_research_context":(ResearchContextArgs,"Read the exact task, approved scope and evidence directory. Read the assigned evidence resource for results.",lambda db,a:s.get_context(db,str(a.topic_id),str(a.task_id) if a.task_id else None),False),
-    "submit_ai_task_result":(TaskResult,"Persist versioned analysis, approved-space candidates, a cited conclusion, an engineering handoff or AI unavailability.",lambda db,a:s.submit_result(db,str(a.task_id),a.result,a.idempotency_key),True),
+    "submit_ai_task_result":(TaskResult,"Persist versioned analysis, approved-space candidates, a cited conclusion, an engineering handoff or AI unavailability. Use screening for candidate decisions and retention for independent evidence protection. Cite the assigned experiment summary URI.",lambda db,a:s.submit_result(db,str(a.task_id),a.result,a.idempotency_key),True),
     "cancel_research":(Cancel,"Safely stop a topic or its owning computation. Keeps existing results; never kills native execution.",lambda db,a:s.cancel(db,str(a.topic_id),a.target_type,str(a.target_id),a.idempotency_key),True),
 }
 

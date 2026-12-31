@@ -6,7 +6,9 @@
     "description": "Frozen full-ledger output before the pure-STL support/resistance refactor.",
     "pre_refactor_diff_sha256": "e7817c449824a1a72998e61a09fb4c023f2fdd9772996b7ea28919d886a88a6c",
     "support_resistance_change": "Multi-zone review: strength v2, causal interval evidence, risk sizing, projected stops and aligned outcome episodes. This fixture now rejects every next-open BUY because net reward/risk is below 1.5. Other strategy fixtures are preserved.",
-    "support_resistance_revision": 12
+    "support_resistance_revision": 12,
+    "trend_change": "Verified against r1 with only the unused atr_multiplier field removed from signal configuration and nested entry features. All trade values, scores and equity values match.",
+    "trend_revision": 2
   },
   "seed": 20260902,
   "sessions": 120,
@@ -47,15 +49,15 @@
     "head_shoulders_bottom": {
       "equity": {
         "rows": 120,
-        "sha256": "4ff6df22e841e60a305563b9fbeeae32d8486d7c63e6fc852b4dd3098438a927"
+        "sha256": "340090817775ef6ef3aec793e47fa4cc63f7a95e17390246d9ad75d08309652b"
       },
       "positions": {
         "rows": 2280,
-        "sha256": "a49d1e57871a8aeae008a5ee39ac4e086c4eb606aa1765220689d5382ebf7eb3"
+        "sha256": "ca2d6025fc0170deba70815b35265b2f7683a389cd9155be917708a055524b75"
       },
       "signals": {
         "rows": 60,
-        "sha256": "00adb4b98179b801ca3883ff81d8d4489b3e2252e1af61f7550cb9dfdcfb8f23"
+        "sha256": "20d66c181838de5e528aa6c139f9a507f4e94a96d649a650b36fcf56094f9e60"
       },
       "summary": {
         "delisting_zero_write_off": 0.0,
@@ -74,7 +76,7 @@
       "support_zone_versions": null,
       "trades": {
         "rows": 60,
-        "sha256": "02c9ec7a7f82c2fc476fa7eee409eb7f0a0de5bfa412fb81ab600ed1204a70a1"
+        "sha256": "61d98bff1f403e878090e0f9454d7769ac728fc3adf2722acdf388573496297c"
       }
     },
     "island_reversal": {
@@ -254,15 +256,15 @@
     "trend": {
       "equity": {
         "rows": 120,
-        "sha256": "1e32640f266c51b2facbd0b7f51af0d1af29a750fffa2b43c1397aa5ae0e8e8b"
+        "sha256": "71cea1a0f397f330ce6ee1d25433289fd30204e95566b5b58ae7a233e83a9b12"
       },
       "positions": {
         "rows": 2380,
-        "sha256": "2255f10cbb5cfc525b15a25661fae8063d754536eab9f1cdb0037890c8215d8c"
+        "sha256": "4b09819924e4e4b7455297622183ead2cc226c0c436ebae8fb92d75523d426e6"
       },
       "signals": {
         "rows": 600,
-        "sha256": "44131f464d82c44852802303c3b6cdd6d42db5a24b22cd3c57a83458ed0260be"
+        "sha256": "8ae5ba4322f9dcf8659f008fcfcb84f7d93301f250db000419666f4e6d41e14f"
       },
       "summary": {
         "delisting_zero_write_off": 0.0,
@@ -281,7 +283,7 @@
       "support_zone_versions": null,
       "trades": {
         "rows": 20,
-        "sha256": "6e17d4f89fcbca8085a98982ab8b95e052110d94538d2aa24abfa147eb57573a"
+        "sha256": "631ba998349ae15869b80a79ac2db7ada717637e05fa4938854051a6b615c638"
       }
     },
     "v_reversal": {

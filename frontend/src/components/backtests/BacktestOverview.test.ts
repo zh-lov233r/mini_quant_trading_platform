@@ -9,6 +9,7 @@ import BacktestOverview from "./BacktestOverview";
 vi.mock("@/i18n/provider", () => ({ useI18n: vi.fn() }));
 
 const summary: BacktestSummaryOut = {
+  strategy_params: {},
   research_context: null,
   event_risk: null,
   id: "summary-without-equity-data",

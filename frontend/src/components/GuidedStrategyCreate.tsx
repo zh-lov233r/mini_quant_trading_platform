@@ -16,6 +16,7 @@ import {
 } from "@/api/strategies";
 import { SelectControl } from "@/components/workspace/SelectControl";
 import { useI18n } from "@/i18n/provider";
+import { portfolioMessages } from "@/i18n/messages/portfolio";
 import type {
   StrategyCatalogItem,
   StrategyCreate,
@@ -28,6 +29,7 @@ import { getStrategyCategoryPresentation } from "@/utils/strategy";
 import {
   cloneRecord,
   getPathValue,
+  openSignalRange,
   parseGuidedNumberInput,
   setPathValue,
   STRATEGY_GUIDANCE,
@@ -213,10 +215,13 @@ export default function GuidedStrategyCreate({ cloneSource = null, projectId }: 
       if (field.kind === "boolean" || field.kind === "select" || field.kind === "text") return;
       const rawValue = getPathValue(params, field.path);
       const value = Number(rawValue);
+      const range = openSignalRange(field, selectedCatalog?.parameter_schema);
       if (rawValue === "" || !Number.isFinite(value)) {
         next[field.path] = copy.errors.invalidNumber;
       } else if (field.integer && !Number.isInteger(value)) {
         next[field.path] = copy.errors.integerRequired;
+      } else if (range) {
+        if (!range.contains(value)) next[field.path] = interpolate(copy.parameters.allowedRange, { range: range.label });
       } else if (field.min !== undefined && value < field.min) {
         next[field.path] = interpolate(copy.errors.belowMinimum, { value: field.kind === "percent" ? `${field.min * 100}%` : field.min });
       } else if (field.max !== undefined && value > field.max) {
@@ -248,8 +253,7 @@ export default function GuidedStrategyCreate({ cloneSource = null, projectId }: 
         if (["double_bottom", "head_shoulders_bottom"].includes(selectedType) && Number(getPathValue(params, "signal.rebound_volume_ratio_min")) > Number(getPathValue(params, "signal.rebound_volume_ratio_max"))) next["signal.rebound_volume_ratio_max"] = copy.errors.reboundVolumeRange;
         if (selectedType === "rounded_bottom" && Number(getPathValue(params, "signal.vertex_position_min")) > Number(getPathValue(params, "signal.vertex_position_max"))) next["signal.vertex_position_max"] = copy.errors.vertexRange;
         if (selectedType === "support_resistance") {
-          const modes = ["support_bounce_enabled"];
-          if (!modes.some((key) => Boolean(getPathValue(params, `signal.${key}`)))) next["signal.support_bounce_enabled"] = copy.errors.supportMode;
+          if (!getPathValue(params, "signal.support_bounce_enabled")) next["signal.support_bounce_enabled"] = copy.errors.supportMode;
           const covered = Number(getPathValue(params, "signal.pivot_left_bars")) + Number(getPathValue(params, "signal.pivot_right_bars")) + 1;
           if (Number(getPathValue(params, "signal.detection_window")) < covered) next["signal.detection_window"] = copy.errors.detectionWindow;
         }
@@ -445,7 +449,9 @@ export default function GuidedStrategyCreate({ cloneSource = null, projectId }: 
     const defaultValue = getPathValue(initialParams, field.path);
     const error = errors[field.path];
     const options = getOptions(field);
-    const range = [field.min !== undefined ? formatValue(field.min, field) : "−∞", field.max !== undefined ? formatValue(field.max, field) : "+∞"].join(" – ");
+    const limits = openSignalRange(field, selectedCatalog?.parameter_schema);
+    const { min, max } = limits ?? field;
+    const range = limits?.label ?? [min !== undefined ? formatValue(min, field) : "−∞", max !== undefined ? formatValue(max, field) : "+∞"].join(" – ");
     const referenceValue = isCloneMode ? copy.clone.sourceValue : copy.parameters.defaultValue;
     const hints = [copyForField?.hint, interpolate(referenceValue, { value: formatValue(defaultValue, field) })];
     if (field.kind === "number" || field.kind === "percent") hints.push(interpolate(copy.parameters.allowedRange, { range }));
@@ -482,8 +488,8 @@ export default function GuidedStrategyCreate({ cloneSource = null, projectId }: 
               id={fieldId(field.path)}
               type="number"
               value={value === "" ? "" : field.kind === "percent" ? Number(value ?? 0) * 100 : Number(value ?? 0)}
-              min={field.min === undefined ? undefined : field.kind === "percent" ? field.min * 100 : field.min}
-              max={field.max === undefined ? undefined : field.kind === "percent" ? field.max * 100 : field.max}
+              min={min === undefined ? undefined : field.kind === "percent" ? min * 100 : min}
+              max={max === undefined ? undefined : field.kind === "percent" ? max * 100 : max}
               step={field.step ?? "any"}
               onChange={(event) => {
                 const rawValue = event.target.value;
@@ -520,8 +526,8 @@ export default function GuidedStrategyCreate({ cloneSource = null, projectId }: 
               <strong>{isZh ? "固定四状态规则" : "Fixed Four-Regime Policy"}</strong>
               <p className={surface.static1}>
                 {isZh
-                  ? "v3 将每个交易日唯一归入上行、下行、震荡或过渡。上行允许反弹和回踩，直接突破仅审计，震荡仅允许支撑反弹，下行与过渡保留候选审计但暂停买入；确认下行触发下一有效交易日开盘退出。状态规则没有额外可调参数。"
-                  : "V3 assigns every session to exactly one uptrend, downtrend, range, or transition. Uptrends admit bounces and retests; direct breakouts are audit-only, ranges admit support bounces only, and downtrend/transition keep rejected candidates for audit; a confirmed downtrend exits at the next valid open. The regime policy adds no tunable parameter."}
+                  ? "上行和震荡时只允许支撑反弹入场。支撑线必须持平或向上，且支撑和压力通道有效。下行和过渡时保留候选记录，暂停买入。确认下行后，已有持仓在下一有效开盘退出。"
+                  : "Only support bounces can enter during uptrends and ranges. Support must be flat or rising and the channel must be valid. Downtrends and transitions retain candidate records but block entries. A confirmed downtrend triggers an exit at the next valid open."}
               </p>
             </div>
             <p className={surface.static2}>
@@ -626,6 +632,19 @@ export default function GuidedStrategyCreate({ cloneSource = null, projectId }: 
           </li>
         ))}
       </ol>
+      {step === 3 && !!selectedCatalog?.research_presets?.length && <details>
+        <summary>{portfolioMessages[locale].researchPresets}</summary>
+        {selectedCatalog.research_presets.map(preset=><Button key={preset.key} type="button" onClick={()=>{
+          let next=params;
+          for(const [path,factor] of Object.entries(preset.scale)){
+            const base=getPathValue(initialParams,path);
+            if(typeof base==="number")next=setPathValue(next,path,Number((base*factor).toFixed(6)));
+          }
+          for(const [path,value] of Object.entries(preset.values))next=setPathValue(next,path,value);
+          setParams(next);
+          invalidate();
+        }}>{preset.grade} · {isZh?preset.label_zh:preset.label_en}</Button>)}
+      </details>}
       {step === 0 ? renderTypeStep() : step === 1 ? renderBasicsStep() : step === 2 ? renderSignalStep() : step === 3 ? renderRiskStep() : renderReviewStep()}
       <div className={surface.footer}>
         <Button variant="secondary" type="button" disabled={step === 0 || (isCloneMode && step === 1) || saving || validating} onClick={() => { setErrors({}); setStep((current) => Math.max(0, current - 1)); }} className={surface.secondaryButtonStatic}>{copy.wizard.back}</Button>

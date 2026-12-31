@@ -87,7 +87,7 @@ def control(topic_id: UUID, payload: ControlInput, db: Session = Depends(get_db)
 
 @protected.post('/topics/{topic_id}/chat/plans/{plan_id}/approve', response_model=PlanApprovedOut)
 def approve(topic_id: UUID, plan_id: UUID, payload: ApprovalInput, db: Session = Depends(get_db), idempotency_key: str = Header(..., min_length=1, max_length=128)):
-    return call(db, service.approve, str(topic_id), str(plan_id), payload.config_id, idempotency_key)
+    return call(db, service.approve, str(topic_id), str(plan_id), payload.config_id, idempotency_key, payload.auto_verify)
 
 
 @protected.get('/topics/{topic_id}/chat/events', response_class=StreamingResponse, responses={200: {'content': {'text/event-stream': {'schema': {'type': 'string'}}}}})

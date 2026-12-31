@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 import json
 import logging
 from time import perf_counter
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -16,6 +16,7 @@ from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from src.core.db import get_db
+from src.codex.security import require_browser
 from src.models.tables import (
     BacktestJob,
     ExperimentTrial,
@@ -39,7 +40,8 @@ from src.services.backtest_engine import (
 from src.services.backtest_equity_service import (
     load_downsampled_chart_points,
 )
-from src.services.research_read_service import sealed_windows
+from src.services.backtest_catalog import list_catalog
+from src.services.research_read_service import ensure_run_visible, sealed_backtests, sealed_windows
 from src.services.event_risk_execution import EventRiskPolicy
 from src.event_risk.schemas import FrozenEventRevisionOut
 from src.services.backtest_job_service import (
@@ -129,7 +131,17 @@ class BacktestWorkerStatusOut(BaseModel):
     checked_at: datetime
 
 
+class ExactExecutionOut(BaseModel):
+    requested: Literal["auto", "cpu", "verify"]
+    actual: Literal["cpu", "hybrid_verified", "archive"]
+    accounts: int = Field(ge=1)
+    reason: str | None
+    orders: int | None = None
+    settlement_ms: float | None = None
+
+
 class BacktestTaskOut(BaseModel):
+    exact_execution: ExactExecutionOut | None = None
     task_key: str
     source: TaskSource
     stage: TaskStage
@@ -243,6 +255,7 @@ class BacktestEventRiskPageOut(BaseModel):
 
 
 class BacktestSummaryOut(BacktestRunOut):
+    strategy_params: dict[str, Any] = Field(default_factory=dict)
     research_context: BacktestResearchContextOut | None = None
     event_risk: BacktestEventRiskOut | None = None
     latest_snapshot: Optional[dict[str, Any]] = None
@@ -726,10 +739,9 @@ def list_backtests(
 
     if strategy_id:
         stmt = stmt.where(StrategyRun.strategy_id == strategy_id)
-        # Strategy details display these runs as evidence. Filter before pagination.
-        for start, end in sealed_windows(db):
-            stmt = stmt.where(or_(StrategyRun.window_start.is_(None), StrategyRun.window_end.is_(None),
-                                  StrategyRun.window_end < start, StrategyRun.window_start > end))
+    hidden_runs, _ = sealed_backtests(db, sealed_windows(db))
+    if hidden_runs:
+        stmt = stmt.where(StrategyRun.id.not_in(hidden_runs))
     if mode:
         stmt = stmt.where(StrategyRun.mode == mode)
     if status_filter:
@@ -741,6 +753,75 @@ def list_backtests(
         _to_backtest_run_out(run, strategy_name, compact_metrics=True)
         for run, strategy_name in rows
     ]
+
+
+class CatalogItem(BaseModel):
+    source: TaskSource
+    requested_at: datetime
+    topic_id: str | None = None
+    topic_title: str | None = None
+    experiment_id: UUID | None = None
+    experiment_name: str | None = None
+    count: int | None = None
+    completed: int | None = None
+    run_id: UUID | None = None
+    trial_id: UUID | None = None
+    evidence_id: str | None = None
+    ordinal: int | None = None
+    candidate_number: int | None = None
+    strategy_name: str | None = None
+    status: str | None = None
+    params: dict[str, Any] | None = None
+    sample_kind: str | None = None
+    cost_scenario: str | None = None
+    window_start: date | None = None
+    window_end: date | None = None
+    initial_cash: float | None = None
+    total_return: float | None = None
+    max_drawdown: float | None = None
+    sharpe: float | None = None
+    annualized_return: float | None = None
+    win_rate: float | None = None
+    payoff_ratio: float | None = None
+    capital_utilization: float | None = None
+
+
+class CatalogGroup(BaseModel):
+    ordinal: int
+    sample_kind: str
+    cost_scenario: str
+    window_start: date
+    window_end: date
+    total: int
+
+
+class CatalogPage(BaseModel):
+    items: list[CatalogItem]
+    total: int
+    active_count: int = 0
+    groups: list[CatalogGroup] = Field(default_factory=list)
+    differing_params: list[str] = Field(default_factory=list)
+
+
+@router.get("/catalog", response_model=CatalogPage, dependencies=[Depends(require_browser)])
+def get_catalog(
+    db: Session = Depends(get_db),
+    source: TaskSource | None = None,
+    topic_id: str | None = None,
+    experiment_id: UUID | None = None,
+    run_id: UUID | None = None,
+    sort: Literal["ordinal", "total_return", "max_drawdown", "sharpe", "annualized_return",
+                  "win_rate", "payoff_ratio", "capital_utilization"] = "ordinal",
+    compare: bool = False,
+    scenario: Annotated[int | None, Query(ge=0)] = None,
+    trial_ids: Annotated[list[UUID] | None, Query(max_length=200)] = None,
+    descending: bool = False,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    return list_catalog(db, source=source, topic_id=topic_id, experiment_id=experiment_id,
+                        run_id=run_id, sort=sort, descending=descending, limit=limit, offset=offset,
+                        compare=compare, scenario=scenario, trial_ids=trial_ids)
 
 
 @router.get("/worker-status", response_model=BacktestWorkerStatusOut)
@@ -778,15 +859,7 @@ def delete_backtest(run_id: UUID, db: Session = Depends(get_db)):
 @router.get("/{run_id}", response_model=BacktestDetailOut)
 def get_backtest(run_id: UUID, db: Session = Depends(get_db)):
     serialize_started = perf_counter()
-    row = db.execute(
-        select(StrategyRun, Strategy.name)
-        .join(Strategy, Strategy.id == StrategyRun.strategy_id)
-        .where(StrategyRun.id == run_id)
-    ).first()
-    if row is None:
-        raise HTTPException(status_code=404, detail="backtest not found")
-
-    run, strategy_name = row
+    run, strategy_name = _get_run_with_strategy(db, run_id)
     latest_snapshot = db.execute(
         select(PortfolioSnapshot)
         .where(PortfolioSnapshot.run_id == run_id)
@@ -835,6 +908,22 @@ def get_backtest(run_id: UUID, db: Session = Depends(get_db)):
     return response
 
 
+def _visible_run(db: Session, run_id: UUID) -> StrategyRun:
+    run = db.get(StrategyRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="backtest not found")
+    _guard_result(db, run)
+    return run
+
+
+def _guard_result(db: Session, run: StrategyRun) -> None:
+    from src.research.service import ResearchError
+    try:
+        ensure_run_visible(db, run)
+    except ResearchError as exc:
+        raise HTTPException(exc.status, detail=exc.payload()) from exc
+
+
 def _get_run_with_strategy(db: Session, run_id: UUID) -> tuple[StrategyRun, str | None]:
     row = db.execute(
         select(StrategyRun, Strategy.name)
@@ -843,18 +932,14 @@ def _get_run_with_strategy(db: Session, run_id: UUID) -> tuple[StrategyRun, str 
     ).first()
     if row is None:
         raise HTTPException(status_code=404, detail="backtest not found")
+    _guard_result(db, row[0])
     return row
 
 
 @router.get("/{run_id}/summary", response_model=BacktestSummaryOut)
 def get_backtest_summary(run_id: UUID, db: Session = Depends(get_db)):
     run, strategy_name = _get_run_with_strategy(db, run_id)
-    from src.research.service import guard_window, ResearchError
     from src.services.research_read_service import backtest_research_context
-    try:
-        guard_window(db, run.window_start, run.window_end)
-    except ResearchError as exc:
-        raise HTTPException(exc.status, detail=exc.payload()) from exc
     latest_snapshot = db.execute(
         select(PortfolioSnapshot)
         .where(PortfolioSnapshot.run_id == run_id)
@@ -870,6 +955,8 @@ def get_backtest_summary(run_id: UUID, db: Session = Depends(get_db)):
         **{**dump, "summary_metrics": _incremental_summary_metrics(dump.get("summary_metrics"))},
         latest_snapshot=_serialize_snapshot(latest_snapshot) if latest_snapshot else None,
         transaction_count=int(transaction_count),
+        strategy_params={key: value for key, value in (run.config_snapshot or {}).items()
+                         if key in {"signal", "execution", "risk", "universe", "metadata"}},
         research_context=backtest_research_context(db, run_id),
         event_risk=_event_risk_summary(run),
     )
@@ -879,11 +966,6 @@ def get_backtest_summary(run_id: UUID, db: Session = Depends(get_db)):
 def get_backtest_event_risk(run_id: UUID, limit: int = Query(default=20, ge=1, le=100),
                           offset: int = Query(default=0, ge=0), db: Session = Depends(get_db)):
     run, _ = _get_run_with_strategy(db, run_id)
-    from src.research.service import guard_window, ResearchError
-    try:
-        guard_window(db, run.window_start, run.window_end)
-    except ResearchError as exc:
-        raise HTTPException(exc.status, detail=exc.payload()) from exc
     risk = _event_risk_summary(run)
     if risk is None:
         raise HTTPException(404, detail='This run has no frozen event risk policy')
@@ -899,8 +981,7 @@ def get_backtest_equity(
     shape: Literal["chart", "snapshot"] = Query(default="snapshot"),
     db: Session = Depends(get_db),
 ):
-    if db.get(StrategyRun, run_id) is None:
-        raise HTTPException(status_code=404, detail="backtest not found")
+    _visible_run(db, run_id)
     if shape == "chart":
         return load_downsampled_chart_points(db, run_id, max_points=max_points)
     snapshots = db.execute(
@@ -918,9 +999,7 @@ def get_backtest_comparison_curves(
     max_points: int = Query(default=1500, ge=2, le=5000),
     db: Session = Depends(get_db),
 ):
-    run = db.get(StrategyRun, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="backtest not found")
+    run = _visible_run(db, run_id)
     return BacktestComparisonCurvesOut(
         run_id=run.id,
         comparison_curves=_load_comparison_curves_read_only(
@@ -939,9 +1018,7 @@ def list_backtest_signals(
     symbol: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    run = db.get(StrategyRun, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="backtest not found")
+    _visible_run(db, run_id)
     stmt = select(Signal).where(Signal.run_id == run_id)
     count_stmt = select(func.count()).select_from(Signal).where(Signal.run_id == run_id)
     if symbol:
@@ -985,9 +1062,7 @@ def list_backtest_transactions(
     symbol: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    run = db.get(StrategyRun, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="backtest not found")
+    _visible_run(db, run_id)
     stmt = select(Transaction).where(Transaction.run_id == run_id)
     count_stmt = select(func.count()).select_from(Transaction).where(Transaction.run_id == run_id)
     if symbol:
@@ -1058,12 +1133,11 @@ def get_backtest_support_resistance(
     zone_key: Optional[str] = Query(default=None),
     start_date: Optional[date] = Query(default=None),
     end_date: Optional[date] = Query(default=None),
+    instrument_id: Annotated[int | None, Query(gt=0)] = None,
 ):
     if end_date is not None and start_date is not None and end_date < start_date:
         raise HTTPException(status_code=422, detail="end_date must be on or after start_date")
-    run = db.get(StrategyRun, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="backtest not found")
+    run = _visible_run(db, run_id)
 
     linked = db.execute(
         select(SupportResistanceRunMaterialization, SupportResistanceMaterialization)
@@ -1091,6 +1165,13 @@ def get_backtest_support_resistance(
     regime_stmt = select(SupportResistanceRegimeVersion).where(
         SupportResistanceRegimeVersion.materialization_id == materialization.id
     )
+    if instrument_id is not None:
+        zone_stmt = zone_stmt.where(SupportResistanceZoneVersion.instrument_id == instrument_id)
+        event_stmt = event_stmt.where(SupportResistanceRunEvent.instrument_id == instrument_id)
+        materialization_event_stmt = materialization_event_stmt.where(
+            SupportResistanceMaterializationEvent.instrument_id == instrument_id
+        )
+        regime_stmt = regime_stmt.where(SupportResistanceRegimeVersion.instrument_id == instrument_id)
     if normalized_symbol:
         zone_stmt = zone_stmt.where(SupportResistanceZoneVersion.symbol == normalized_symbol)
         event_stmt = event_stmt.where(SupportResistanceRunEvent.symbol == normalized_symbol)
@@ -1166,7 +1247,10 @@ def get_backtest_support_resistance(
     formation_by_version = _build_clipped_zone_geometry(
         db, versions, start_date=start_date, end_date=end_date, retrospective=True,
     )
-    if normalized_symbol and not regime_versions and normalized_symbol not in (materialization.symbols or []):
+    if not regime_versions and (
+        (instrument_id is not None and not versions and not events)
+        or (normalized_symbol and normalized_symbol not in (materialization.symbols or []))
+    ):
         regime_intervals = []
     else:
         try:
@@ -1209,6 +1293,7 @@ def get_backtest_support_resistance(
         zone_versions=[
             {
                 "id": str(version.id),
+                "instrument_id": version.instrument_id,
                 "symbol": version.symbol,
                 "zone_key": version.zone_key,
                 "version": version.version,
@@ -1239,6 +1324,7 @@ def get_backtest_support_resistance(
         events=[
             {
                 "id": str(event.id),
+                "instrument_id": event.instrument_id,
                 "symbol": event.symbol,
                 "event_date": event.event_date.isoformat(),
                 "event_type": event.event_type,
@@ -1344,6 +1430,7 @@ def _build_regime_intervals(
             output.append(
                 {
                     "version_id": str(version.id),
+                    "instrument_id": instrument_id,
                     "symbol": symbol,
                     "regime": version.regime,
                     "start_date": session_dates[start_index].isoformat(),

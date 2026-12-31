@@ -14,6 +14,16 @@ function transaction(id: string, ts: string): BacktestTransactionOut {
   return { id, ts, symbol: "AAA", side: "BUY", qty: 1, price: 10 };
 }
 
+it("allocates a signed exit across the original batches", () => {
+  const matches = matchBacktestPositionLifecycles([
+    { ...transaction("a", "2025-01-02T14:30:00Z"), meta: { position_quantity_before: 0, position_quantity_after: 1 } },
+    { ...transaction("b", "2025-01-03T14:30:00Z"), qty: 2, meta: { position_quantity_before: 1, position_quantity_after: 3 } },
+    { ...transaction("c", "2025-01-06T14:30:00Z"), side: "SELL", qty: 3, price: 1/12, fee: 1,
+      meta: { position_quantity_before: 3, position_quantity_after: 0, net_cash_flow: -0.75 } },
+  ]);
+  expect(matches.map((m) => m.exitProceeds)).toEqual([-0.25, -0.5]);
+});
+
 describe("backtest transaction pagination", () => {
   it("streams every cursor page in order", async () => {
     const pages = {
@@ -65,7 +75,7 @@ describe("backtest transaction pagination", () => {
   it("deduplicates and restores deterministic descending order", () => {
     const merged = mergeBacktestTransactions(
       [transaction("b", "2025-01-02T14:30:00Z"), transaction("a", "2025-01-01T14:30:00Z")],
-      [transaction("b", "2025-01-02T14:30:00Z"), transaction("c", "2025-01-03T14:30:00Z")],
+      [transaction("b", "2025-01-02T14:30:00Z"), transaction("c", "2025-01-02T09:31:00-05:00")],
     );
     expect(merged.map((item) => item.id)).toEqual(["c", "b", "a"]);
   });
@@ -123,6 +133,12 @@ describe("continuous fractional lifecycle matching", () => {
     expect(closed).toHaveLength(3);
     expect(closed.every(row => row.exit !== null)).toBe(true);
     expect(closed[2]).toMatchObject({ qty, entry: { id: "tiny" }, exit: { id: "tiny-sell" } });
+  });
+
+  it("honors an explicit full liquidation even if the summed shares round away a tiny lot", () => {
+    const exit = { ...fill("close", "SELL", 1, 3), meta: { position_quantity_before: 1, position_quantity_after: 0 } };
+    const rows = matchBacktestPositionLifecycles([fill("first", "BUY", 1, 1), fill("tiny", "BUY", 1e-20, 2), exit]);
+    expect(rows.map(m => [m.qty, m.exit?.id])).toEqual([[1, "close"], [1e-20, "close"]]);
   });
 
   it("retains a genuine small partial position without an absolute share cutoff", () => {

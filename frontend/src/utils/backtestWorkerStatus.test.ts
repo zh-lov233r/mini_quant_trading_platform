@@ -34,7 +34,7 @@ describe("backtest worker capacity presentation", () => {
 
   it("formats process by effective per-run thread capacity", () => {
     expect(formatBacktestWorkerExecutionModel(status(1, 1, 3), true)).toBe(
-      "2 进程 × 每个 run 4 线程",
+      "2 进程 × 每次回测 4 线程",
     );
     expect(formatBacktestWorkerExecutionModel(status(1, 1, 3), false)).toBe(
       "2 processes × 4 threads/run",

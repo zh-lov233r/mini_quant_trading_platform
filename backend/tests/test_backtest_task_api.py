@@ -10,7 +10,8 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from src.api.backtests import get_backtest_tasks, retry_backtest
+from src.api.backtests import CatalogPage, get_backtest_tasks, retry_backtest
+from src.services.backtest_catalog import list_catalog
 from src.api.research import cancel_research_trial, get_research_worker_status
 from src.models.tables import (
     BacktestJob,
@@ -97,6 +98,82 @@ class BacktestTaskApiTests(unittest.TestCase):
         self.db.flush()
         return trial
 
+    def test_catalog_evidence_without_run_retains_saved_metrics(self):
+        experiment = self.make_experiment()
+        trial = self.make_trial(experiment, ordinal=1, status="completed")
+        trial.metrics = {"total_return": 0.12, "max_drawdown": 0.02}
+        self.db.commit()
+        row, = CatalogPage.model_validate(list_catalog(self.db, experiment_id=experiment.id)).items
+        self.assertIsNone(row.run_id)
+        self.assertEqual((row.total_return, row.max_drawdown, row.sharpe), (0.12, 0.02, None))
+
+    def test_catalog_groups_before_paging_and_sorts_across_pages(self):
+        experiment = self.make_experiment()
+        for i in range(1, 53):
+            run = self.make_run(status="completed")
+            run.summary_metrics = {"total_return": i / 100, "max_drawdown": 0.05}
+            self.make_trial(experiment, ordinal=i, run=run, status="completed")
+        self.make_trial(experiment, ordinal=53, status="cancelled")
+        manual = self.make_run(status="completed")
+        other = self.make_experiment()
+        self.make_trial(other, ordinal=1, status="queued")
+        self.db.commit()
+        groups = CatalogPage.model_validate(list_catalog(self.db))
+        self.assertEqual(groups.total, 3)
+        self.assertEqual([r.run_id for r in groups.items if r.source == "manual"], [manual.id])
+        group = next(r for r in groups.items if r.experiment_id == experiment.id)
+        self.assertEqual((group.count, group.completed), (53, 52))
+        self.assertIsNone(group.status)
+        self.assertEqual(next(r.status for r in groups.items if r.experiment_id == other.id), "running")
+        page = list_catalog(self.db, experiment_id=experiment.id, sort="total_return", descending=True, limit=5)
+        self.assertEqual([r["ordinal"] for r in page["items"]], [52, 51, 50, 49, 48])
+        self.assertIsNone(page["items"][0]["sharpe"])
+        with patch("src.services.backtest_catalog.sealed_windows", return_value=[(date(2025,1,1),date(2025,1,31))]):
+            self.assertEqual(list_catalog(self.db)["total"], 0)
+            self.assertEqual(list_catalog(self.db, experiment_id=experiment.id)["total"], 0)
+
+    def test_comparison_ranks_by_scenario_and_tracks_the_whole_experiment(self):
+        experiment = self.make_experiment()
+        trials = []
+        for number in range(27):
+            t = self.make_trial(experiment, ordinal=number, status="running" if number == 25 else "completed")
+            t.params = {"signal": {"lookback": 50 if number == 25 else 20, "min": 1}}
+            if number != 25:
+                t.metrics = {"lifecycle_win_rate": .4 + .01 * number, "win_rate": .95, "payoff_ratio": 2.1,
+                             "annualized_return": .17, "capital_utilization": .41}
+            trials.append(t)
+        trials[-1].sample_kind = "in_sample"
+        trials[-1].params_hash = trials[0].params_hash
+        self.db.commit()
+
+        def page():
+            return CatalogPage.model_validate(list_catalog(self.db, experiment_id=experiment.id,
+                compare=True, scenario=0, sort="win_rate", descending=True, limit=25))
+
+        first = page()
+        self.assertEqual((first.total, first.active_count, first.items[0].ordinal), (26, 1, 24))
+        self.assertEqual([g.total for g in first.groups], [1, 26])
+        self.assertEqual(first.differing_params, ["signal.lookback"])
+        best = first.items[0]
+        self.assertEqual((best.payoff_ratio, best.annualized_return, best.capital_utilization), (2.1, .17, .41))
+        trials[25].status = "completed"
+        run = self.make_run(status="completed")
+        run.summary_metrics = {"lifecycle_win_rate": .9, "win_rate": .2}
+        trials[25].backtest_run_id = run.id
+        self.db.commit()
+        final = page()
+        self.assertEqual((final.active_count, final.items[0].ordinal, final.items[0].win_rate), (0, 25, .9))
+        saved = list_catalog(self.db, experiment_id=experiment.id, trial_ids=[trials[0].id, trials[-1].id])
+        self.assertEqual([row["candidate_number"] for row in saved["items"]], [1, 1])
+
+    def test_cancel_request_does_not_keep_finished_jobs_active(self):
+        from src.services.backtest_task_service import _stage
+
+        for status in ("cancelled", "completed", "failed", "running"):
+            job = BacktestJob(status=status, cancel_requested_at=datetime.now(UTC))
+            expected = "cancel_requested" if status == "running" else status
+            self.assertEqual(_stage(job=job, run=None), expected)
+
     def test_aggregates_all_sources_without_duplicate_research_run(self) -> None:
         old = datetime.now(UTC) - timedelta(days=2)
         legacy = self.make_run(status="completed", requested_at=old)
@@ -159,6 +236,7 @@ class BacktestTaskApiTests(unittest.TestCase):
         history = get_backtest_tasks(self.db, source="manual", stage="completed", limit=2, offset=1)
 
         self.assertEqual(active.total, 1)
+        self.assertEqual(active.counts, {"completed": 3, "waiting_research": 1})
         self.assertEqual(active.items[0].stage, "waiting_research")
         self.assertEqual(history.total, 3)
         self.assertEqual(len(history.items), 2)
@@ -264,6 +342,9 @@ class BacktestTaskApiTests(unittest.TestCase):
         self.db.refresh(candidate)
         after = get_backtest_tasks(self.db, source="verification", stage=None, limit=25, offset=0)
 
+        attempts = CatalogPage.model_validate(list_catalog(self.db, source="verification"))
+        self.assertEqual({row.run_id for row in attempts.items}, {retry.id, run.id})
+        self.assertEqual({row.experiment_id for row in attempts.items}, {experiment.id})
         self.assertTrue(before.items[0].retryable)
         self.assertNotEqual(retry.id, run.id)
         self.assertEqual(retry.status, "queued")

@@ -197,20 +197,19 @@ def cancel_experiment(db: Session, experiment_id: UUID | str, *, commit: bool = 
 
 
 def list_experiments(db: Session, *, limit: int = 100) -> list[ResearchExperiment]:
-    return list(
-        db.execute(
-            select(ResearchExperiment).order_by(ResearchExperiment.created_at.desc()).limit(limit)
-        ).scalars()
-    )
+    from src.services.research_read_service import sealed_backtests, sealed_windows
+    _, hidden = sealed_backtests(db, sealed_windows(db))
+    statement = select(ResearchExperiment).where(ResearchExperiment.id.not_in(hidden))
+    return list(db.scalars(statement.order_by(ResearchExperiment.created_at.desc(), ResearchExperiment.id).limit(limit)))
 
 
-def list_trials(db: Session, experiment_id: UUID | str) -> list[ExperimentTrial]:
+def list_trials(db: Session, experiment_id: UUID | str, *, offset=0, limit=None) -> list[ExperimentTrial]:
     experiment = get_experiment(db, experiment_id)
     return list(
         db.execute(
             select(ExperimentTrial)
             .where(ExperimentTrial.experiment_id == experiment.id)
-            .order_by(ExperimentTrial.ordinal)
+            .order_by(ExperimentTrial.ordinal, ExperimentTrial.id).offset(offset).limit(limit)
         ).scalars()
     )
 

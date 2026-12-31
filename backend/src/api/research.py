@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
@@ -132,7 +132,7 @@ def get_research_experiments(
     db: Session = Depends(get_db),
     limit: int = Query(default=100, ge=1, le=500),
 ):
-    return [_experiment_out(item) for item in _visible_experiments(db, list_experiments(db, limit=limit))]
+    return [_experiment_out(item) for item in list_experiments(db, limit=limit)]
 
 
 @router.get("/worker-status", response_model=ResearchWorkerStatusOut)
@@ -156,10 +156,11 @@ def get_research_experiment(experiment_id: UUID, db: Session = Depends(get_db)):
 
 
 @router.get("/experiments/{experiment_id}/trials", response_model=list[TrialOut])
-def get_research_trials(experiment_id: UUID, db: Session = Depends(get_db)):
+def get_research_trials(experiment_id: UUID, db: Session = Depends(get_db),
+        offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int | None, Query(ge=1, le=500)] = None):
     try:
         experiment = _visible_experiment(db, experiment_id)
-        return [_trial_out(item) for item in list_trials(db, experiment.id)]
+        return [_trial_out(item) for item in list_trials(db, experiment.id, offset=offset, limit=limit)]
     except ExperimentNotFoundError as exc:
         raise HTTPException(status_code=404, detail="experiment not found") from exc
 
@@ -197,10 +198,11 @@ def get_research_rounds(experiment_id: UUID, db: Session = Depends(get_db)):
 
 
 @router.get("/experiments/{experiment_id}/candidates", response_model=list[ExperimentCandidateOut])
-def get_research_candidates(experiment_id: UUID, db: Session = Depends(get_db)):
+def get_research_candidates(experiment_id: UUID, db: Session = Depends(get_db),
+        offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int | None, Query(ge=1, le=500)] = None):
     try:
         experiment = _visible_experiment(db, experiment_id)
-        return [_candidate_out(item) for item in list_candidates(db, experiment.id)]
+        return [_candidate_out(item) for item in list_candidates(db, experiment.id, offset=offset, limit=limit)]
     except ExperimentNotFoundError as exc:
         raise HTTPException(status_code=404, detail="experiment not found") from exc
 

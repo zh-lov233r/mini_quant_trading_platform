@@ -9,9 +9,12 @@ from src.models.tables import (ResearchTopic, ResearchStep, ResearchPlan, Resear
 from src.research.service import get, mutation, bounded, guard_window, ResearchError, check_computation_budget
 from src.services.backtest_job_service import enqueue_backtest_job, normalize_backtest_progress
 from src.services.research_experiment_service import canonical_hash
+from src.services.native_replay import guard_replay_windows, replay_run
+from src.services.research_read_service import ensure_run_visible
 
 METRICS=("total_return","annualized_return","sharpe","sortino","max_drawdown","excess_return",
-    "trade_count","win_rate","turnover","total_fees","benchmark_total_return","benchmark_sharpe","benchmark_max_drawdown",
+    "trade_count","closed_batch_count","win_rate","profit_factor","closed_lifecycle_count","lifecycle_win_rate","payoff_ratio","capital_utilization","turnover","total_fees",
+    "benchmark_total_return","benchmark_sharpe","benchmark_max_drawdown",
     "delisting_zero_write_off","delisting_last_close_sensitivity")
 
 
@@ -38,7 +41,6 @@ def trial_results(db, experiment_id, limit=20, offset=0):
         .order_by(ExperimentTrial.ordinal, ExperimentTrial.id).limit(limit).offset(offset))
     items = []
     for trial, baseline in rows:
-        guard_window(db, trial.window_start, trial.window_end)
         raw = trial.metrics
         if not isinstance(raw, dict):
             raise ResearchError("invalid_trial_metrics", "Saved trial metrics must be an object", 422)
@@ -61,6 +63,34 @@ def trial_results(db, experiment_id, limit=20, offset=0):
     return bounded({"schema_version": 2, "experiment_id": str(experiment.id),
         "items": items, "total": total, "limit": limit, "offset": offset,
         "next_offset": offset + len(items) if offset + len(items) < total else None})
+
+
+def replay_backtest(db, topic_id, run_id, key):
+    """Recompute existing approved evidence without creating or promoting a trial."""
+    from src.codex.scope import actor
+    from src.services.research_read_service import backtest_research_context, ensure_experiments_visible
+    if not (actor.get() or {}).get("human"):
+        raise ResearchError("browser_required", "Only browser users can replay a run", 403)
+    context = backtest_research_context(db, run_id)
+    if not context or context["topic_id"] != topic_id:
+        raise ResearchError("not_found", "No research run in this topic", 404)
+    experiment = db.scalar(select(ResearchExperiment)
+        .join(ResearchStep, ResearchStep.experiment_id == ResearchExperiment.id)
+        .join(ResearchPlan, ResearchPlan.id == ResearchStep.plan_id)
+        .where(ResearchExperiment.id == context["experiment_id"], ResearchStep.topic_id == topic_id,
+               ResearchPlan.topic_id == topic_id, ResearchPlan.approved_at.is_not(None)))
+    run = db.scalar(select(StrategyRun).join(BacktestJob, BacktestJob.run_id == StrategyRun.id)
+        .where(StrategyRun.id == run_id, StrategyRun.status == "completed",
+               BacktestJob.source.in_(("research", "verification"))).with_for_update(of=StrategyRun))
+    if not experiment or not run:
+        raise ResearchError("not_found", "No approved completed research run", 404)
+    # A newly sealed window must also block a cached idempotent response.
+    ensure_experiments_visible(db, [experiment])
+    guard_window(db, run.window_start, run.window_end)
+    guard_replay_windows(db, run)
+    return mutation(db, f"native_replay:{topic_id}", key,
+                    {"run_id": str(run_id), "manifest": run.summary_metrics.get("replay_manifest")},
+                    lambda: replay_run(run))
 
 
 def enqueue_trial(db, trial, experiment):
@@ -98,8 +128,17 @@ def enqueue_trial(db, trial, experiment):
     db.add(run);db.flush()
     trial.backtest_run_id=run.id;trial.status="running";trial.started_at=trial.started_at or datetime.now(UTC)
     persist="full" if experiment.parent_experiment_id else spec.get('persistLevel', 'summary')
+    exact = experiment.run_manifest.get("exact_backend")
+    group = f"{experiment.id}:{trial.sample_kind}:{trial.window_start}:{trial.window_end}:{strategy_id}"
+    # A frozen SR writer pins its geometry until commit. It cannot rendezvous
+    # with a peer waiting for that same writer, or share its SQLite reader.
+    if spec.get("strategyType") == "support_resistance" and prepared and prepared.get("artifact_dataset_path"):
+        group += f":{trial.id}"
     job=enqueue_backtest_job(db,run=run,source="research",experiment_trial_id=trial.id,priority=10,max_attempts=1,
-        payload={"strategy_id":strategy_id,"start_date":str(trial.window_start),"end_date":str(trial.window_end),
+        payload={**({"exact_backend": exact, "exact_group": group,
+                     "exact_binary": experiment.run_manifest["exact_binary"],
+                     "exact_cuda": experiment.run_manifest["exact_cuda"]} if exact else {}),
+            "strategy_id":strategy_id,"start_date":str(trial.window_start),"end_date":str(trial.window_end),
             "initial_cash":float(spec["initialCash"]),"benchmark_symbol":spec.get("benchmarkSymbol"),
             "commission_bps":float(costs.get("commissionBps",0)),"commission_min":float(costs.get("commissionMin",0)),
             "slippage_bps":float(costs.get("slippageBps",0)),"universe_symbols":None if spec.get("universePolicy") else universe["symbols"],
@@ -130,7 +169,7 @@ def submit_backtest(db, topic_id, step_id, trial_id, key):
 
 def status(db, job_id):
     job=get(db,BacktestJob,UUID(job_id));run=get(db,StrategyRun,job.run_id)
-    guard_window(db,run.window_start,run.window_end)
+    ensure_run_visible(db, run)
     failure=(job.payload or {}).get("failure") or {}
     return bounded({"job_id":str(job.id),"run_id":str(job.run_id),"status":job.status,
         "error_code":failure.get("error_code"),"error_message":job.error_message,
@@ -141,7 +180,7 @@ def status(db, job_id):
 def summary(db, run_id):
     run=get(db,StrategyRun,UUID(run_id))
     if run.mode!="backtest":raise ResearchError("not_backtest","Only backtest results are exposed",403)
-    guard_window(db,run.window_start,run.window_end)
+    ensure_run_visible(db, run)
     raw=run.summary_metrics or {}
     return bounded({"run_id":str(run.id),"status":run.status,"strategy_id":str(run.strategy_id),
         "strategy_version":run.strategy_version,"start_date":run.window_start,"end_date":run.window_end,

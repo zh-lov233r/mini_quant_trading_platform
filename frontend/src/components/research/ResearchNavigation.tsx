@@ -10,6 +10,7 @@ import {useI18n} from '@/i18n/provider';
 import {projectMessages} from '@/i18n/messages/projects';
 import {researchWorkspaceMessages} from '@/i18n/messages/research-workspace';
 import {researchNavigationMessages} from '@/i18n/messages/research-navigation';
+import {portfolioMessages} from '@/i18n/messages/portfolio';
 import {conversationHref} from '@/utils/researchNavigation';
 import {navigationStatus,type ResearchNotice} from '@/utils/researchNavigationStatus';
 import type {ResearchProject,ResearchNavigationItem} from '@/types/research-projects';
@@ -105,7 +106,7 @@ function useProjectPage(archived:boolean,enabled:boolean,selected:ResearchProjec
 }
 
 export default function ResearchNavigation({selected,current,recent,onMove,revision}:Navigation) {
-  const {locale,messages}=useI18n(),m=researchWorkspaceMessages[locale],p=projectMessages[locale],n=researchNavigationMessages[locale];
+  const {locale}=useI18n(),m=researchWorkspaceMessages[locale],p=projectMessages[locale],n=researchNavigationMessages[locale];
   const router=useWorkspaceRouter();
   const [creating,setCreating]=useState(false),[archived,setArchived]=useState(false),[locate,setLocate]=useState(0);
   const nav=useRef<HTMLElement>(null);
@@ -147,6 +148,8 @@ export default function ResearchNavigation({selected,current,recent,onMove,revis
         locating.current=true;if(selected?.archived_at)setArchived(true);setLocate(value=>value+1);
       }}>{n.locate}</Button>}
     </div>
+    <Link className={buttonClassName('secondary')} href="/research/explorations">{locale==='zh-CN'?'参数探索地图':'Parameter map'}</Link>
+    <Link className={buttonClassName('secondary')} href="/research/portfolios">{portfolioMessages[locale].title}</Link>
     <ConversationBrowser projects={[...ordinary.projects,...history.projects]} onMove={onMove}/>
     <section data-project-tree="">
       <div className={styles.sectionTitle}><h2>{p.projects}</h2>
@@ -174,12 +177,5 @@ export default function ResearchNavigation({selected,current,recent,onMove,revis
         onMove={onMove} projectName={item.project_name||n.independent}/>)}
       {!showCurrent&&!ordered.length&&!recentQuery.error&&!recentQuery.loading&&<p>{n.noRecent}</p>}
     </section>
-    <details className={styles.apps}><summary>{m.apps}</summary>
-      {[
-        ['/strategies',messages.nav.strategies],['/backtests',messages.nav.backtests],['/signals',messages.nav.signals],
-        ['/paper-trading',messages.nav.paperTrading],['/stock-baskets',messages.nav.stockBaskets],
-        ['/backtest-tasks',messages.nav.backtestTasks],['/dashboard',messages.nav.dashboard]
-      ].map(([href,label])=><Link key={href} href={href}>{label}</Link>)}
-    </details>
   </nav>;
 }

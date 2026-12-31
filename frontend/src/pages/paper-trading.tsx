@@ -142,7 +142,9 @@ export default function PaperTradingPage() {
   const [savingPortfolioId, setSavingPortfolioId] = useState<string | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const workspaceRequestIdRef = useRef(0);
-  const immediateWorkspaceRefreshAccountRef = useRef<string | null>(null);
+  const activeAccount = useRef("");
+  const executionScope = useRef(0);
+  const catalogRequestId = useRef(0);
 
   const activeStrategies = useMemo(
     () => strategies.filter((item) => item.status === "active"),
@@ -245,30 +247,29 @@ export default function PaperTradingPage() {
 
   const refreshCatalog = useCallback(
     async (preferredAccountId?: string) => {
+      const requestId = ++catalogRequestId.current;
       const [accountItems, strategyItems, latestTradeDatePayload] = await Promise.all([
         listPaperAccounts(),
         listStrategies(),
         getLatestPaperTradingTradeDate(),
       ]);
 
+      if (requestId !== catalogRequestId.current) return;
       const storedAccountId =
         typeof window !== "undefined"
           ? window.localStorage.getItem(LAST_SELECTED_PAPER_ACCOUNT_KEY) || ""
           : "";
-      const nextAccountId =
-        preferredAccountId ||
-        (selectedAccountId && accountItems.some((item) => item.id === selectedAccountId)
-          ? selectedAccountId
-          : storedAccountId && accountItems.some((item) => item.id === storedAccountId)
-            ? storedAccountId
-          : accountItems[0]?.id || "");
+      if (!accountItems.length) window.localStorage.removeItem(LAST_SELECTED_PAPER_ACCOUNT_KEY);
       const preferredStrategy = strategyItems.find(
         (item) => item.status === "active"
       );
 
       setAccounts(accountItems);
       setStrategies(strategyItems);
-      setSelectedAccountId(nextAccountId);
+      setSelectedAccountId((current) =>
+        [preferredAccountId, current, storedAccountId].find((id) => accountItems.some((item) => item.id === id))
+        ?? accountItems[0]?.id ?? ""
+      );
       setSelectedStrategyId(
         (current) => current || preferredStrategy?.id || strategyItems[0]?.id || ""
       );
@@ -283,26 +284,22 @@ export default function PaperTradingPage() {
         );
       }
     },
-    [selectedAccountId]
+    []
   );
 
   const refreshWorkspace = useCallback(
     async (
       accountId: string,
-      options?: { silent?: boolean; resetWorkspace?: boolean }
+      options?: { silent?: boolean }
     ) => {
-      const requestId = workspaceRequestIdRef.current + 1;
-      workspaceRequestIdRef.current = requestId;
-
+      if (accountId !== activeAccount.current) return;
+      const requestId = ++workspaceRequestIdRef.current;
       if (!accountId) {
         setWorkspace(null);
         return;
       }
 
       try {
-        if (options?.resetWorkspace) {
-          setWorkspace(null);
-        }
         if (!options?.silent) {
           setWorkspaceLoading(true);
         }
@@ -324,7 +321,7 @@ export default function PaperTradingPage() {
           )
         );
       } finally {
-        if (!options?.silent && requestId === workspaceRequestIdRef.current) {
+        if (requestId === workspaceRequestIdRef.current) {
           setWorkspaceLoading(false);
         }
       }
@@ -334,12 +331,10 @@ export default function PaperTradingPage() {
 
   const handleSelectAccount = useCallback(
     (accountId: string) => {
-      immediateWorkspaceRefreshAccountRef.current = accountId;
       setSelectedAccountId(accountId);
       setAccountMenuOpen(false);
-      void refreshWorkspace(accountId, { resetWorkspace: true });
     },
-    [refreshWorkspace]
+    []
   );
 
   useEffect(() => {
@@ -371,15 +366,9 @@ export default function PaperTradingPage() {
   }, [refreshCatalog, txt]);
 
   useEffect(() => {
-    if (!selectedAccountId) {
-      setWorkspace(null);
-      return;
-    }
-    if (immediateWorkspaceRefreshAccountRef.current === selectedAccountId) {
-      immediateWorkspaceRefreshAccountRef.current = null;
-      return;
-    }
-    void refreshWorkspace(selectedAccountId);
+    ++workspaceRequestIdRef.current;
+    activeAccount.current = selectedAccountId;
+    if (workspaceActive) void refreshWorkspace(selectedAccountId);
   }, [refreshWorkspace, selectedAccountId, workspaceActive]);
 
   useEffect(() => {
@@ -394,7 +383,6 @@ export default function PaperTradingPage() {
       void refreshWorkspace(selectedAccountId, { silent: true });
     };
 
-    handleVisibilityChange();
     const intervalId = window.setInterval(() => {
       if (document.visibilityState !== "visible") {
         return;
@@ -411,14 +399,7 @@ export default function PaperTradingPage() {
   }, [refreshWorkspace, selectedAccountId, workspaceActive]);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    if (!selectedAccountId) {
-      window.localStorage.removeItem(LAST_SELECTED_PAPER_ACCOUNT_KEY);
-      return;
-    }
-    window.localStorage.setItem(LAST_SELECTED_PAPER_ACCOUNT_KEY, selectedAccountId);
+    if (selectedAccountId) window.localStorage.setItem(LAST_SELECTED_PAPER_ACCOUNT_KEY, selectedAccountId);
   }, [selectedAccountId]);
 
   useEffect(() => {
@@ -440,6 +421,7 @@ export default function PaperTradingPage() {
 
   useEffect(() => {
     setAllocationDrafts({});
+    setAutoRunDrafts({});
     setAllocationErrors({});
     setSavingPortfolioId(null);
   }, [selectedAccountId]);
@@ -653,7 +635,8 @@ export default function PaperTradingPage() {
     event.preventDefault();
     setExecutionError(null);
 
-    if (!selectedPortfolioName) {
+    const scope = executionScope.current;
+    if (!currentAccount || !runnablePortfolios.some(p => p.name === selectedPortfolioName && p.paper_account_id === selectedAccountId)) {
       setExecutionError(
         txt("请先选择一个 portfolio", "Please choose a portfolio first")
       );
@@ -666,6 +649,7 @@ export default function PaperTradingPage() {
       return;
     }
 
+    if (submitSingleOrders && (liveExecutionBlocked || !await confirmSubmission(currentAccount.name, singleTradeDate, false) || executionScope.current !== scope)) return;
     const payload: PaperTradingRunRequest = {
       strategy_id: selectedStrategyId,
       trade_date: singleTradeDate,
@@ -676,43 +660,62 @@ export default function PaperTradingPage() {
     try {
       setRunningSingle(true);
       const result = await createPaperTradingRun(payload);
+      if (executionScope.current !== scope) return;
       setLatestSingleRun(result);
       await refreshWorkspace(selectedAccountId);
     } catch (err: any) {
+      if (executionScope.current !== scope) return;
       setExecutionError(
         err?.message ||
           txt("发起单策略运行失败", "Failed to start the single-strategy run")
       );
     } finally {
-      setRunningSingle(false);
+      if (executionScope.current === scope) setRunningSingle(false);
     }
   };
 
-  useEffect(() => { setReconcilePreview(null); setReconcileError(null); }, [selectedAccountId]);
+  useEffect(() => {
+    ++executionScope.current;
+    setSubmitSingleOrders(false);
+    setSubmitMultiOrders(false);
+    setRunningSingle(false);
+    setRunningMulti(false);
+    setLatestSingleRun(null);
+    setLatestMultiRun(null);
+    setExecutionError(null);
+    setReconcilePreview(null);
+    setReconcileError(null);
+    setReconciling(false);
+  }, [selectedAccountId, selectedPortfolioName]);
 
   const handleReconcile = async (apply: boolean) => {
     if (!selectedAccountId) return;
+    const scope = executionScope.current;
     setReconciling(true);
     setReconcileError(null);
     try {
       const result = await reconcilePaperAccount(selectedAccountId, apply);
+      if (executionScope.current !== scope) return;
       setReconcilePreview(result);
       if (apply) await refreshWorkspace(selectedAccountId);
     } catch (error) {
+      if (executionScope.current !== scope) return;
       setReconcileError(error instanceof Error ? error.message : txt("对账失败", "Reconciliation failed"));
-    } finally { setReconciling(false); }
+    } finally { if (executionScope.current === scope) setReconciling(false); }
   };
 
   const handleRunMulti = async () => {
     setExecutionError(null);
 
-    if (!selectedPortfolioName) {
+    const scope = executionScope.current;
+    if (!currentAccount || !runnablePortfolios.some(p => p.name === selectedPortfolioName && p.paper_account_id === selectedAccountId)) {
       setExecutionError(
         txt("请先选择一个 portfolio", "Please choose a portfolio first")
       );
       return;
     }
 
+    if (submitMultiOrders && (liveExecutionBlocked || !await confirmSubmission(currentAccount.name, multiTradeDate, true) || executionScope.current !== scope)) return;
     const payload: MultiStrategyPaperTradingRunRequest = {
       trade_date: multiTradeDate,
       portfolio_name: selectedPortfolioName,
@@ -723,15 +726,17 @@ export default function PaperTradingPage() {
     try {
       setRunningMulti(true);
       const result = await createMultiStrategyPaperTradingRun(payload);
+      if (executionScope.current !== scope) return;
       setLatestMultiRun(result);
       await refreshWorkspace(selectedAccountId);
     } catch (err: any) {
+      if (executionScope.current !== scope) return;
       setExecutionError(
         err?.message ||
           txt("发起多策略调度失败", "Failed to start the multi-strategy run")
       );
     } finally {
-      setRunningMulti(false);
+      if (executionScope.current === scope) setRunningMulti(false);
     }
   };
 
@@ -743,6 +748,13 @@ export default function PaperTradingPage() {
   const reconciliationReport = reconcilePreview ?? ledgerSync;
   const ledgerSyncFailed = Boolean(reconcileError || ledgerSync?.status === "failed");
   const liveExecutionBlocked = ledgerSyncFailed || displayedWorkspace?.ledger_sync?.status !== "ok" || displayedWorkspace?.ledger_sync?.isolation_status === "blocked" || brokerIsolation?.status === "blocked";
+  const confirmSubmission = (account: string, date: string, multi: boolean) => {
+    const strategy = multi ? txt("多策略", "Multi-strategy") : activeStrategies.find(item => item.id === selectedStrategyId)?.name;
+    return confirm(txt(
+      `确认提交至 Alpaca 模拟账户「${account}」？组合「${selectedPortfolioName}」 · ${strategy} · ${date}`,
+      `Submit to Alpaca paper account “${account}”? Portfolio “${selectedPortfolioName}” · ${strategy} · ${date}`
+    ));
+  };
   const liveOpenPnL = useMemo(
     () =>
       (displayedWorkspace?.positions || []).reduce(

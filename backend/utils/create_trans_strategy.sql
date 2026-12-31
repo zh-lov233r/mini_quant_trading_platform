@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS strategies (
     version INTEGER NOT NULL DEFAULT 1,
     parent_strategy_id UUID REFERENCES strategies(id) ON DELETE RESTRICT,
     algorithm_revision INTEGER,
-    is_current BOOLEAN NOT NULL DEFAULT TRUE,
+    is_current BOOLEAN NOT NULL DEFAULT FALSE,
     idempotency_key VARCHAR(128) UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

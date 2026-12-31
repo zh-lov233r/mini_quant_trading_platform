@@ -1,3 +1,5 @@
+import { DateRange } from '@/components/workspace/DateRange';
+import ResearchSplit from "@/components/backtests/ResearchSplit";
 import { useWorkspaceDomId } from "@/components/workspace/WorkspaceTabContext";
 import surface from "./[experimentId].module.css";
 import { Button } from "@/components/workspace/Button";
@@ -16,7 +18,7 @@ import { selectedCandidates, toggleCandidate } from '@/utils/researchComparison'
 import { pageOffset, queryText, safeResearchReturn } from '@/utils/researchNavigation';
 import { useResearchQuery } from "@/hooks/useResearchQuery";
 import { Parameters } from "@/components/research/WorkspacePanels";
-import { metricValue, metricUnavailableReason } from "@/utils/researchWorkspace";
+import { metricName, metricValue, metricUnavailableReason } from "@/utils/researchWorkspace";
 import { SelectControl } from "@/components/workspace/SelectControl";
 import styles from "@/styles/Research.module.css";
 import { researchStatus } from "@/i18n/messages/research";
@@ -151,6 +153,17 @@ export default function ResearchExperimentPage() {
     { id: "return", header: isZh ? "收益" : "Return", accessor: (trial: ExperimentTrial) => trial.metrics.total_return, cell: (value: unknown) => metricValue("total_return",value,locale), sortable: true, width: 110 },
     { id: "sharpe", header: "Sharpe", accessor: (trial: ExperimentTrial) => trial.metrics.sharpe, cell: (value: unknown) => formatMetric(value), sortable: true, width: 110 },
     { id: "trade_count", header: f.trades, accessor: (trial: ExperimentTrial) => trial.metrics.trade_count, cell: (value: unknown) => metricValue("trade_count",value,locale), width: 120 },
+    {
+      id: "closed_lots", width: isZh ? 240 : 364,
+      header: ["closed_batch_count", "win_rate", "profit_factor"].map(key => metricName(key, locale)).join(" / "),
+      accessor: (trial: ExperimentTrial) => trial.metrics.closed_batch_count,
+      cell: (value: unknown, { metrics }: ExperimentTrial) => {
+        const reason = metrics.metric_unavailable_reasons?.profit_factor ?? metrics.metric_unavailable_reasons?.win_rate;
+        const hint = metricUnavailableReason(reason, locale);
+        const factor = reason === "no_losing_trades" ? hint : metricValue("profit_factor", metrics.profit_factor, locale);
+        return <span title={hint || undefined}>{metricValue("closed_batch_count", value, locale)} / {metricValue("win_rate", metrics.win_rate, locale)} / {factor}</span>;
+      },
+    },
     { id: "delisting_sensitivity", header: isZh ? "退市末价敏感性" : "Delisting last-close sensitivity", accessor: (trial: ExperimentTrial) => trial.metrics.delisting_last_close_sensitivity, cell: (value: unknown, trial: ExperimentTrial) => <>{metricValue('delisting_last_close_sensitivity',value,locale)}<p>{metricUnavailableReason(asRecord(trial.metrics.metric_unavailable_reasons).delisting_last_close_sensitivity,locale)}</p></>, width: 250 },
     { id: "attempt", header: r.attempts, accessor: (trial: ExperimentTrial) => trial.attempt, width: 110 },
     { id: "failure", header: isZh ? "失败原因" : "Failure reason", accessor: (trial: ExperimentTrial) => trial.errorMessage || trial.errorCode || "—", cell: (value:unknown,trial:ExperimentTrial)=><><span>{String(value)}</span>{typeof experiment?.runManifest.runtimeArtifactId==='string'&&trial.status==='failed'&&trial.errorCode==='artifact_trial_interrupted'&&<p><Button type='button' variant='secondary' onClick={()=>{setRetryError('');setPendingRetry(trial);}}>{r.retryTrial}</Button></p>}</>, width: 240 },
@@ -176,7 +189,7 @@ export default function ResearchExperimentPage() {
   ];
 
   return (
-    <AppShell appearance="research"
+    <AppShell appearance="research" contentMode="conversation"
       title={work?.name||(isZh?"研究实验":"Research experiment")}
       subtitle={work?.topic_title||id}
       actions={experiment ? (
@@ -220,7 +233,7 @@ export default function ResearchExperimentPage() {
       </WorkspaceConfirmDialog>
       {error||query.error||workQuery.error ? <p role="alert" className={surface.surface3}>{error||query.error||workQuery.error}</p> : null}
       {query.data?.partialErrors.map((message,index)=><p role="alert" className={styles.error} key={index}>{message}</p>)}
-      {!work ? <p>{workQuery.error||f.loading}</p> : <div className={dockStyles.layout}><div className={styles.stack}>
+      {!work ? <p>{workQuery.error||f.loading}</p> : <ResearchSplit topic={work.topic_id} experiment><div className={dockStyles.layout}><div className={styles.stack}>
         <nav className={styles.contextBar} aria-label={f.source}><Link href='/research'>{isZh?'研究':'Research'}</Link>{work.project_id?<Link href={`/research/projects/${work.project_id}`}>{work.project_name}</Link>:<span>{researchNavigationMessages[locale].independent}</span>}<Link href={safeResearchReturn(router.query.returnTo,`/research/${work.topic_id}`)}>{work.topic_title}</Link><span>{f.currentRound} R{work.round_progress?.ordinal??'—'} · {isZh?'方案':'Plan'} v{work.plan_revision??'—'}</span></nav>
         {!work.is_current_plan&&<p role='status'>{f.history}</p>}
         <nav className={styles.tabs} role='tablist' aria-label={work.name}>{experimentTabs.map((value,i)=><Button type="submit" variant="secondary" key={value} id={domId(`experiment-tab-${value}`)} role='tab' aria-selected={tab===value} aria-controls={domId(`experiment-panel-${tab}`)} tabIndex={tab===value?0:-1} className={styles.button} onClick={()=>changeQuery({tab:value})} onKeyDown={event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?3:(i+(event.key==='ArrowRight'?1:3))%4;changeQuery({tab:experimentTabs[next]});document.getElementById(domId(`experiment-tab-${experimentTabs[next]}`))?.focus();}}>{f[value]}</Button>)}</nav>
@@ -296,7 +309,7 @@ export default function ResearchExperimentPage() {
           </section>
 
           {tab==='comparison'&&router.query.compare === '1' && selected.length >= 2 && <CandidateComparison baselineCandidates={candidates.filter(c=>c.isBaseline)} experiment={experiment} candidates={selected} rounds={rounds} trials={trials} sample={sample} cost={cost} onReference={id => changeQuery({ candidates: [id, ...selectedIds.filter(value => value !== id)].join(',') })} />}
-          {tab==='comparison'&&<section className={surface.surface4}><h2>{isZh?'样本外成本敏感性':'Out-of-sample cost sensitivity'}</h2><div className={styles.tableScroll}><table className={styles.table}><thead><tr><th>{isZh?'候选':'Candidate'}</th><th>{isZh?'样本窗口与成本':'Sample window & costs'}</th><th>{isZh?'收益率':'Return'}</th><th>Sharpe</th><th>{isZh?'回撤':'Drawdown'}</th><th>{isZh?'成交笔数':'Fill count'}</th><th>{isZh?'状态':'Status'}</th></tr></thead><tbody>{visibleTrials.filter(t=>t.sampleKind==='out_of_sample').slice(pageOffset(router.query.costOffset),pageOffset(router.query.costOffset)+20).map(t=><tr key={t.id}><th>{t.candidateId?(candidates.find(c=>c.id===t.candidateId)?.isBaseline?r.baseline:(candidates.find(c=>c.id===t.candidateId)?.ordinal??-1)+1):'—'}</th><td>{t.windowStart} — {t.windowEnd}<br/>{t.costScenario}</td><td>{metricValue('total_return',t.metrics.total_return,locale)}</td><td>{metricValue('sharpe',t.metrics.sharpe,locale)}</td><td>{metricValue('max_drawdown',t.metrics.max_drawdown,locale)}</td><td>{metricValue('trade_count',t.metrics.trade_count,locale)}</td><td>{researchStatus(t.status,locale)}</td></tr>)}</tbody></table></div><div className={styles.toolbar}><Button type="submit" variant="secondary" className={styles.button} disabled={!pageOffset(router.query.costOffset)} onClick={()=>changeQuery({costOffset:String(Math.max(0,pageOffset(router.query.costOffset)-20))})}>{f.previous}</Button><Button type="submit" variant="secondary" className={styles.button} disabled={pageOffset(router.query.costOffset)+20>=visibleTrials.filter(t=>t.sampleKind==='out_of_sample').length} onClick={()=>changeQuery({costOffset:String(pageOffset(router.query.costOffset)+20)})}>{f.next}</Button></div></section>}
+          {tab==='comparison'&&<section className={surface.surface4}><h2>{isZh?'样本外成本敏感性':'Out-of-sample cost sensitivity'}</h2><div className={styles.tableScroll}><table className={styles.table}><thead><tr><th>{isZh?'候选':'Candidate'}</th><th>{isZh?'样本窗口与成本':'Sample window & costs'}</th><th>{isZh?'收益率':'Return'}</th><th>Sharpe</th><th>{isZh?'回撤':'Drawdown'}</th><th>{isZh?'成交笔数':'Fill count'}</th><th>{isZh?'状态':'Status'}</th></tr></thead><tbody>{visibleTrials.filter(t=>t.sampleKind==='out_of_sample').slice(pageOffset(router.query.costOffset),pageOffset(router.query.costOffset)+20).map(t=><tr key={t.id}><th>{t.candidateId?(candidates.find(c=>c.id===t.candidateId)?.isBaseline?r.baseline:(candidates.find(c=>c.id===t.candidateId)?.ordinal??-1)+1):'—'}</th><td><DateRange start={t.windowStart} end={t.windowEnd} /><br/>{t.costScenario}</td><td>{metricValue('total_return',t.metrics.total_return,locale)}</td><td>{metricValue('sharpe',t.metrics.sharpe,locale)}</td><td>{metricValue('max_drawdown',t.metrics.max_drawdown,locale)}</td><td>{metricValue('trade_count',t.metrics.trade_count,locale)}</td><td>{researchStatus(t.status,locale)}</td></tr>)}</tbody></table></div><div className={styles.toolbar}><Button type="submit" variant="secondary" className={styles.button} disabled={!pageOffset(router.query.costOffset)} onClick={()=>changeQuery({costOffset:String(Math.max(0,pageOffset(router.query.costOffset)-20))})}>{f.previous}</Button><Button type="submit" variant="secondary" className={styles.button} disabled={pageOffset(router.query.costOffset)+20>=visibleTrials.filter(t=>t.sampleKind==='out_of_sample').length} onClick={()=>changeQuery({costOffset:String(pageOffset(router.query.costOffset)+20)})}>{f.next}</Button></div></section>}
 
           {tab==='runs'&&<section className={surface.surface4}>
             <h2 className={surface.surface5}>{isZh ? "Trial 明细" : "Trial details"}</h2>
@@ -321,7 +334,7 @@ export default function ResearchExperimentPage() {
           </section>
           </>}
         </>}
-        </div></div><CodexChat key={work.topic_id} dock topicId={work.topic_id} expanded={chatExpanded} onExpandedChange={expandChat} onState={()=>{}} onResearchChange={refresh}/></div>
+        </div></div><CodexChat key={work.topic_id} dock topicId={work.topic_id} expanded={chatExpanded} onExpandedChange={expandChat} onState={()=>{}} onResearchChange={refresh}/></div></ResearchSplit>
       }
     </AppShell>
   );

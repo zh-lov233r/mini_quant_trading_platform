@@ -235,7 +235,7 @@ def prepare(db, plan, step):
 
 def _row(dataset, index):
     ints, floats = dataset.integers[index], dataset.floats[index]
-    value = {key: float(floats[column]) if np.isfinite(floats[column]) else None for key, column in F.items()}
+    value = {key: float(floats[column]) if math.isfinite(floats[column]) else None for key, column in F.items()}
     value.update(instrument_id=int(ints[I["instrument_id"]]), dt_ny=date.fromordinal(int(ints[I["dt_ordinal"]])),
         symbol=dataset.sidecar["symbols"][int(ints[I["symbol_id"]])],
         asset_type=dataset.sidecar["asset_types"][int(ints[I["asset_type_id"]])],
@@ -246,10 +246,14 @@ def _row(dataset, index):
     return value
 
 
-def prefix_dataset(dataset, day, allowed_ids, context=None):
+def prefix_dataset(dataset, day, allowed_ids, context=None, *, current_only=False):
     """Physically remove future rows and future metadata before crossing the boundary."""
     from src.services.columnar_market_data_loader import canonicalize_rows
-    mask = (dataset.integers[:, 3] <= day.toordinal()) & np.isin(dataset.integers[:, 1], allowed_ids)
+    days = dataset.integers[:, I["dt_ordinal"]]
+    mask = days == day.toordinal() if current_only else days <= day.toordinal()
+    mask &= days >= dataset.integers[:, I["listed_ordinal"]]
+    indices = np.flatnonzero(mask)
+    mask = indices[np.isin(dataset.integers[indices, I["instrument_id"]], allowed_ids)]
     integers = np.asfortranarray(dataset.integers[mask]); floats = np.asfortranarray(dataset.floats[mask])
     integers[integers[:, I["delisted_ordinal"]] > day.toordinal(), I["delisted_ordinal"]] = PREPARED_DATE_SENTINEL
     sidecar = {key: list(dataset.sidecar[key]) for key in ("symbols", "asset_types", "exchanges")}
@@ -336,6 +340,8 @@ def execute(payload, cancel_check=lambda: False, progress=None):
     rows_by_id = {}; indexes_by_id = {}
     for index in range(len(dataset)):
         row = _row(dataset, index); identity = row["instrument_id"]
+        if row["listed_at"] and row["dt_ny"] < row["listed_at"]:
+            continue
         rows_by_id.setdefault(identity, {})[row["dt_ny"].isoformat()] = row
         indexes_by_id.setdefault(identity, []).append(index)
     benchmark = rows_by_id.get(payload["universe"]["benchmark_id"], {})

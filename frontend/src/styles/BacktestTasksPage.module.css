@@ -7,7 +7,7 @@
 .healthy { border-color:var(--line); }
 .unhealthy { border-color:var(--line); }
 .panel { padding:16px; border:1px solid var(--line); border-radius:var(--radius-panel); background:var(--panel); }
-.panelHeader { display:flex; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:16px; }
+.panelHeader { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:16px; }
 .panelHeader h2 { margin:0 0 4px; }
 .panelHeader p { margin:0; color:var(--muted); }
 .filters { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; }
@@ -21,8 +21,16 @@
 .zeroTrack span { display:block; width:0; height:100%; }
 .actions { display:flex; gap:8px; flex-wrap:wrap; }
 .actions a,.actions button { min-height:36px; padding:0 8px; }
-.actions button { border-color:var(--control-line); background:var(--danger-bg); color:var(--danger); }
-.actions .retryButton { border-color:var(--control-line); background:var(--panel); color:var(--muted); }
+.desktopTable :is(td, th):last-child:not([colspan]) {
+  position: sticky; right: 0; background: var(--panel); border-left: 1px solid var(--line);
+}
+.desktopTable td:last-child { z-index: 1; }
+.desktopTable th:last-child { z-index: 3; }
+.desktopTable .identity, .desktopTable .window { white-space:normal; overflow-wrap:anywhere; }
+.actions button { color:var(--ink); }
+.menu { z-index:var(--layer-popup); background:var(--raised); padding:4px; border:1px solid var(--line); border-radius:var(--radius-panel); box-shadow:var(--surface-shadow); }
+.menu [role=menuitem] { cursor:pointer; color:var(--danger); padding:8px 14px; border-radius:var(--radius-control); }
+.menu [data-highlighted] { background:var(--danger-bg); outline:2px solid var(--danger); outline-offset:-2px; }
 .actions button:disabled { opacity:.52; cursor:not-allowed; }
 .deleteNotice { position:fixed; top:clamp(72px,18vh,180px); left:50%; z-index:var(--layer-notice); display:flex; align-items:flex-start; gap:12px; width:min(420px,calc(100vw - 32px)); padding:16px 16px; transform:translateX(-50%); border:1px solid; border-radius:var(--radius-panel); box-shadow:var(--surface-shadow); pointer-events:none; }
 .deleteNotice>span:first-child { font-size:var(--font-section); font-weight:900; }

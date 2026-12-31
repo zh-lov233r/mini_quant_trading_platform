@@ -150,8 +150,9 @@ export function SearchableSelect({
         <Popover.Content
           className={styles.content}
           align="start"
-          sideOffset={6}
-          collisionPadding={12}
+          data-invalid={invalid || undefined}
+          sideOffset={-1}
+          collisionPadding={{ top: 12, bottom: 12 }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             window.requestAnimationFrame(() => searchRef.current?.focus());

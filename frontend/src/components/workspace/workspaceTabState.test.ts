@@ -5,6 +5,7 @@ describe('workspace tab identities', () => {
     expect(tabRoute('/research/topic-a?tab=plan')?.key).toBe(tabRoute('/research/topic-a?tab=evidence')?.key);
     expect(tabRoute('/backtests/a')?.key).not.toBe(tabRoute('/backtests/b')?.key);
     expect(tabRoute('/strategies/a')?.key).not.toBe(tabRoute('/strategies/a/edit')?.key);
+    expect(tabRoute('/strategies/a/edit?branch=one')?.key).not.toBe(tabRoute('/strategies/a/edit?branch=two')?.key);
     expect(tabRoute('/research/projects/p?draft_id=a')?.key).not.toBe(tabRoute('/research/projects/p?draft_id=b')?.key);
     expect(tabRoute('/backtests?q=x&page=2')?.key).toBe('/backtests');
     expect(tabRoute('/knowledge?section=items')?.key).toBe('/knowledge');
@@ -15,7 +16,8 @@ describe('workspace tab identities', () => {
     expect(tabRoute('/research')?.key).toBe(tabRoute('/research/new')?.key);
     expect(tabRoute('/research/new?source_id=a&source_type=strategy')?.key).toBe(tabRoute('/research/new?source_type=strategy&source_id=a')?.key);
     expect(tabRoute('/strategies/new?cloneFrom=a')?.key).not.toBe(tabRoute('/strategies/new?cloneFrom=b')?.key);
-    expect(tabRoute('/')?.href).toBe('/research');
+    expect(tabRoute('/')?.href).toBe('/');
+    expect(tabRoute('/event-risk')?.key).toBe('/event-risk');
     expect(tabRoute('/strategy-allocations')?.href).toBe('/paper-trading#allocations');
   });
   it('formats route objects without losing repeated queries or dynamic IDs', () => {

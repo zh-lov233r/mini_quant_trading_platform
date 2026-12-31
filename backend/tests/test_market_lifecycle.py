@@ -47,6 +47,11 @@ class SettlementReviewTests(TestCase):
                 starts_on=date(2026, 12, 4), ends_on=date(2026, 12, 8),
                 share_class_figi="A", evidence="review 34"))
             db.commit()
+            require_settleable_window(db, [7], date(2026, 12, 1), date(2026, 12, 9),
+                                      verified={(7, "OLD", "A", date(2026, 12, 4))})
+            with self.assertRaisesRegex(ValueError, "Merger review"):
+                require_settleable_window(db, [7], date(2026, 12, 1), date(2026, 12, 9),
+                                          verified={(7, "OLD", "B", date(2026, 12, 4))})
             for d in (4, 6, 8):
                 with self.assertRaisesRegex(ValueError, "OLD.*2026-12-04.*review 34"):
                     require_settleable_window(db, [1, 7], date(2026, 12, d), date(2026, 12, 9))

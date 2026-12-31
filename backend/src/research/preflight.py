@@ -76,27 +76,50 @@ def check_plan(db, draft, snapshot, *, holdout=False, allow_draining=False):
         features.update(required_feature_keys(baseline['strategy_type'], baseline['params']))
     features = sorted(features)
     members = list(db.scalars(select(Instrument).where(Instrument.id.in_(ids))))
-    us_scope = bool(members) and all(item.currency == 'USD' and item.exchange in {'XNAS', 'XNYS', 'XASE'} for item in members)
-    check('market_scope', not us_scope, 'US daily-equity research scope' if us_scope
-        else 'This adaptive-backtest preflight supports USD instruments on XNAS/XNYS/XASE only')
+    exchanges = {"US": ("USD", {"XNAS", "XNYS", "XASE"}), "CN": ("CNY", {"XSHG", "XSHE", "XBSE"})}
+    market = next((code for code, (currency, venues) in exchanges.items()
+        if members and len(members) == len(set(ids))
+        and all(item.currency == currency and item.exchange in venues for item in members)
+        and (not draft.universe_policy or set(draft.universe_policy.exchanges) <= venues)), None)
+    check("market_scope", market is None, f"{market} daily equity" if market else
+        "Use one market: USD XNAS/XNYS/XASE or CNY XSHG/XSHE/XBSE", {"market": market})
+
+    def check_reference(key, identity):
+        item = db.get(Instrument, identity)
+        venues = exchanges[market][1] if market else set()
+        if market == "US":
+            venues = venues | {"ARCX"}  # NYSE Arca benchmarks, e.g. SPY
+        mismatch = not market or not item or item.currency != exchanges[market][0] or item.exchange not in venues
+        check(key, mismatch, "Benchmark or market filter is outside the selected market" if mismatch
+              else f"{market} reference confirmed")
 
     sessions = list(db.scalars(select(SignalMarketSession.session_date).where(
-        SignalMarketSession.market == 'US', SignalMarketSession.is_open.is_(True),
+        SignalMarketSession.market == market, SignalMarketSession.is_open.is_(True),
         SignalMarketSession.session_date.between(start, end)).order_by(SignalMarketSession.session_date)))
     # Use the official calendar, not a guessed weekday schedule or observed bars.
     expected = [day for day in sessions if any(w.start_date <= day <= w.end_date for w in windows)]
     calendar_days = db.scalar(select(text('count(*)')).select_from(SignalMarketSession).where(
-        SignalMarketSession.market == 'US', SignalMarketSession.session_date.between(start, end)))
+        SignalMarketSession.market == market, SignalMarketSession.session_date.between(start, end)))
     calendar_complete = calendar_days == (end - start).days + 1 and bool(expected)
     check('calendar', not calendar_complete, 'Official calendar coverage is complete' if calendar_complete
         else 'Official calendar has missing dates; refresh it before approval',
         {'calendar_days': calendar_days, 'expected_calendar_days': (end-start).days+1, 'open_sessions': len(expected)})
+    if draft.batch_search:
+        from src.research.signal_execution import _calendar
+        try:
+            calendar = _calendar(db, market, coverage_start, end)
+            check("batch_calendar", False, "Warmup and evaluation calendar verified")
+        except ValueError as exc:
+            calendar = None
+            check("batch_calendar", True, str(exc))
+    else:
+        calendar = None
     event_context = None
     if draft.event_risk:
         from src.event_risk.service import EventRiskError
         from src.services.event_risk_execution import freeze_event_risk_context
         try:
-            event_context = freeze_event_risk_context(db, ids, start, end, draft.event_risk)
+            event_context = freeze_event_risk_context(db, ids, start, end, draft.event_risk, market=market)
             coverage = event_context['snapshot']['coverage']
             check('event_risk', False, 'Reviewed historical event coverage and execution policy frozen',
                 {'sha256': event_context['sha256'], 'coverage': {key: coverage[key]
@@ -111,6 +134,16 @@ def check_plan(db, draft, snapshot, *, holdout=False, allow_draining=False):
         try:
             benchmark = load_benchmark_input(db, draft.benchmark_symbol, start, end,
                 windows=[(w.start_date, w.end_date) for w in windows], expected_dates=expected)
+            check_reference('benchmark_market', benchmark['instrument_id'])
+            if draft.batch_search and draft.batch_search.mode == "gpu" and not holdout:
+                opens = db.execute(text("""SELECT dt_ny,COALESCE(open_fa,open_u)
+                    FROM eod_bars WHERE instrument_id=:identity AND dt_ny BETWEEN :first AND :last
+                    ORDER BY dt_ny"""), dict(identity=benchmark["instrument_id"],
+                    first=draft.in_sample.start_date, last=draft.in_sample.end_date)).all()
+                if market == "US" and draft.batch_search.top_k >= 4 and draft.batch_search.rerank_factor > 1:
+                    from src.research.parameter_ranker import regime
+                    benchmark["ranking_regime"] = regime(benchmark["closes"], draft.in_sample.end_date)
+                benchmark["training_opens_hash"] = canonical_hash([(str(d),v) for d,v in opens])
             action_ids.add(benchmark['instrument_id'])
             check('benchmark', False, 'Independent benchmark coverage and adjusted prices verified',
                 {key: value for key, value in benchmark.items() if key != 'closes'})
@@ -125,6 +158,7 @@ def check_plan(db, draft, snapshot, *, holdout=False, allow_draining=False):
         guard_window(db, auxiliary_start, end)
         try:
             inputs = load_benchmark_input(db, symbol, auxiliary_start, end)
+            check_reference('filter_market:' + symbol, inputs['instrument_id'])
             action_ids.add(inputs['instrument_id'])
             context = load_support_risk_context(db, {'market_filter_enabled': True, 'market_filter_symbol': symbol}, coverage_start, end)
             missing = sorted(day for day in expected if str(day.toordinal()) not in context['market'])
@@ -140,7 +174,7 @@ def check_plan(db, draft, snapshot, *, holdout=False, allow_draining=False):
         mergers = []
         check('merger_settlements', True, str(exc))
     actions = inspect_forward_adjusted_actions(db, sorted(action_ids), position_instrument_ids=ids,
-        position_start=coverage_start, position_end=end)
+        position_start=coverage_start, position_end=end, flat_start=True)
     check('corporate_actions', bool(actions['issues']) or not actions['schema_ready'],
         f"Corporate actions: {len(actions['issues'])} unresolved or invalid groups",
         {'source_count': actions['source_count'], 'issue_count': len(actions['issues']),
@@ -174,12 +208,18 @@ def check_plan(db, draft, snapshot, *, holdout=False, allow_draining=False):
             USING(instrument_id,dt_ny) WHERE b.instrument_id=ANY(%(instrument_ids)s)
             AND b.dt_ny BETWEEN %(start_date)s AND %(end_date)s""", arguments)
         missing_features, stale_features = cursor.fetchone()
+        cursor.execute("""SELECT count(*) FROM daily_feature_states
+            WHERE instrument_id=ANY(%(instrument_ids)s) AND dirty""", arguments)
+        dirty_states, = cursor.fetchone()
+        check("feature_state", bool(dirty_states), f"{dirty_states} feature histories require repair")
         cursor.execute('SELECT count(*), count(*) FILTER (WHERE '+invalid_features+'), '
             'count(*) FILTER (WHERE ('+invalid_features+') AND '+eligible+
             ' AND dt_ordinal >= (%(requested_start)s::date - DATE \'0001-01-01\' + 1)) FROM ('+
             'SELECT p.*, row_number() OVER (PARTITION BY instrument_id ORDER BY dt_ordinal) AS history_sessions FROM ('+
             FEATURE_RANGE_SQL.replace('(f.dt_ny - DATE \'0001-01-01\' + 1)::bigint',
-                '(f.dt_ny - DATE \'0001-01-01\' + 1)::bigint AS dt_ordinal')+') p) prepared', arguments)
+                '(f.dt_ny - DATE \'0001-01-01\' + 1)::bigint AS dt_ordinal')+
+            ") p JOIN instruments i ON i.id=p.instrument_id WHERE i.listed_at IS NULL "
+            "OR p.dt_ordinal >= (i.listed_at - DATE '0001-01-01' + 1)) prepared", arguments)
         prepared_count, unavailable_features, eligible_unavailable = cursor.fetchone()
         cursor.execute("""SELECT count(*), max(f.dt_ny) FROM daily_features f JOIN eod_bars b
             USING(instrument_id,dt_ny) WHERE f.instrument_id=ANY(%(instrument_ids)s)
@@ -243,7 +283,7 @@ def check_plan(db, draft, snapshot, *, holdout=False, allow_draining=False):
         check('sealed_holdout', False, 'Holdout remains sealed; actual input is frozen only after candidate selection',
             {'start_date': draft.sealed_holdout.start_date, 'end_date': draft.sealed_holdout.end_date})
     blocked = any(item['status'] == 'blocked' for item in checks)
-    result = dict(status='blocked' if blocked else 'warn' if any(item['status']=='warn' for item in checks) else 'ready',
+    result = dict(market=market, status='blocked' if blocked else 'warn' if any(item['status']=='warn' for item in checks) else 'ready',
         checked_at=datetime.now(UTC).isoformat(), checks=checks,
         latest_observed_date=latest_observed.isoformat() if latest_observed else None,
         latest_research_ready_date=min(latest_observed, latest_feature).isoformat()
@@ -253,7 +293,7 @@ def check_plan(db, draft, snapshot, *, holdout=False, allow_draining=False):
             'data': fingerprints, 'merger_settlements': mergers, 'actions': actions['actions'], 'action_reviews': actions['groups'],
             'action_sources': actions['source_fingerprint'], 'excluded_actions': actions['excluded_non_dependency'],
             'benchmark': benchmark, 'auxiliary_inputs': auxiliary_inputs,
-            'numeric_contract': numeric_ok, 'calendar': sessions,
+            'numeric_contract': numeric_ok, 'calendar': sessions, 'batch_calendar': calendar,
             **({'event_risk_sha256': event_context['sha256']} if event_context else {})})))
     if event_context:
         result['event_risk_context'] = event_context

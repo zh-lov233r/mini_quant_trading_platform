@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from src.models.tables import (Instrument, StockBasket, Strategy, SignalScanPlan, SignalScanRun,
     SignalScanStrategyRun, SignalObservation, SignalDataReady, SignalMarketSession, SignalReport, MarketDataMaintenanceState)
 from src.schemas.signals import ScanCreate, PlanCreate
+from src.services.execution_profile_service import bind_profile_calendar, load_profile_market, profile_regime
 from src.services.feature_snapshot_sql import FEATURE_SNAPSHOT_PROJECTION_SQL
 from src.services.prepared_dataset_service import build_in_memory_prepared_dataset
 from src.services.strategy_registry import build_runtime_payload, required_feature_keys, build_strategy_catalog, normalize_strategy_params
@@ -69,6 +70,8 @@ def members(db: Session, basket_id: UUID | None, market: str, *, universe_mode="
 
 
 def validate_strategy_market(db: Session, runtime: dict, market: str) -> None:
+    if market != "US" and profile_regime(runtime["params"]):
+        raise ValueError("cross_market_filter_unsupported: SPY execution profiles require the US market")
     risk = runtime["params"]["risk"]
     if runtime["strategy_type"] == "support_resistance" and risk["market_filter_enabled"]:
         symbol = risk["market_filter_symbol"]
@@ -215,6 +218,8 @@ def enqueue_scan(db: Session, payload: ScanCreate, request_key: str, *, plan: Si
     runtimes = resolve_plan_strategies(db, plan) if plan else strategy_snapshots(db, payload.strategy_ids)
     for runtime in runtimes:
         validate_strategy_market(db, runtime, payload.market)
+    states = load_profile_market(db, session, session) if any(profile_regime(r["params"]) for r in runtimes) else {}
+    runtimes = [bind_profile_calendar(r, states, expected_days=[session]) for r in runtimes]
     manifest = dict(schema_version=1, members=frozen_members, basket_id=str(payload.basket_id) if payload.basket_id else None,
         universe_mode=payload.universe_mode, version_policy=plan.version_policy if plan else "fixed",
         strategies=runtimes, session_date=session.isoformat(), market=payload.market,
@@ -250,8 +255,10 @@ HISTORY_SQL = f"""SELECT i.id AS instrument_id,
     FROM eod_bars bars JOIN instruments i ON i.id=bars.instrument_id
     LEFT JOIN daily_features curr ON curr.instrument_id=bars.instrument_id AND curr.dt_ny=bars.dt_ny
     LEFT JOIN LATERAL (SELECT * FROM daily_features f WHERE f.instrument_id=bars.instrument_id
-      AND f.dt_ny < bars.dt_ny ORDER BY f.dt_ny DESC LIMIT 1) prev ON TRUE
-    WHERE bars.instrument_id IN :ids AND bars.dt_ny <= :session ORDER BY bars.dt_ny,i.id"""
+      AND f.dt_ny < bars.dt_ny AND (i.listed_at IS NULL OR f.dt_ny >= i.listed_at)
+      ORDER BY f.dt_ny DESC LIMIT 1) prev ON TRUE
+    WHERE bars.instrument_id IN :ids AND bars.dt_ny <= :session
+      AND (i.listed_at IS NULL OR bars.dt_ny >= i.listed_at) ORDER BY bars.dt_ny,i.id"""
 
 
 def load_history(db: Session, ids: list[int], session: date) -> dict[int, list[dict]]:

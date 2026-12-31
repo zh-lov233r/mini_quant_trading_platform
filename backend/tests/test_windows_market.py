@@ -91,7 +91,9 @@ class WindowsMaintenance(TestCase):
 
     def test_tushare_repairs_earlier_changed_adjustments(self):
         with patch.object(job.psycopg,"connect") as connect, patch.object(job.cn,"backfill_daily_features") as fill:
-            connect.return_value.__enter__.return_value.execute.return_value.fetchall.return_value=[(2,D-60*job.DAY)]
+            cursor = connect.return_value.__enter__.return_value.execute.return_value
+            cursor.fetchone.return_value = None
+            cursor.fetchall.return_value = [(2,D-60*job.DAY)]
             job.cn._repair_features(URL,[1,2])
             fill.assert_called_once_with(URL,instrument_ids=[2],repair_from={2:D-60*job.DAY})
 

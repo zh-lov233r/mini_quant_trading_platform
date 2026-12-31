@@ -31,6 +31,8 @@ adapter 需要本地数据库访问，不需要 OpenAI API key。不要把凭据
 - `submit_ai_task_result`, `cancel_research`
 - `get_attached_context`, `read_attached_context`, `read_attached_image`, `read_research_history`, `save_research_document`
 
+在已分配的分析或终审任务中，`submit_ai_task_result` 可提交 `result.retention`，包含 `scope`（`candidate`、`related` 或 `experiment`）、`candidate_ids` 与 `reason`。`result.evidence_refs` 必须包含本次实验摘要。涉及整批排名或全部未达标时选 `experiment` 并留空编号列表。[证据留存](research-experiments.zh-CN.md)与 `screening` 分开记录，不授予验证、采纳或发布权限。
+
 全部 Schema 拒绝未知字段。研究写入要求 1–128 字符的 `idempotency_key`；不确定是否成功时，用同一键和完全相同的内容重试，同键不同内容会失败。下文绑定提炼步骤的提交不接受调用者传入此键。长作业返回持久 ID。常规目录和列表工具默认 50 条，最多 200 条；trial、历史及知识目录采用下文各自的分页上限。请求、响应和紧凑上下文上限均为 64 KiB。深入证据使用分页资源。`compare_results` 接受 2–20 条不同的已完成回测，返回 Quant 计算的绝对/相对差值和有效样本数，基准为零时相对差值不可用。覆盖检查统计现有行情及精确必需特征投影，明确不认证完整交易日历，也不修复数据。
 
 profile 不提供审批、信号中心、券商、下单、组合激活、SQL、shell、数据库管理或任意 HTTP 工具。`submit_backtest` 只接受运行中且人工批准的 Topic/Plan/Step 已有 trial，实验由 Controller 创建。取消需校验归属，并指定 topic、step、experiment 或 backtest。

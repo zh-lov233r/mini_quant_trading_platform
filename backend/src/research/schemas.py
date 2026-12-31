@@ -17,6 +17,40 @@ class StrictModel(BaseModel):
 ResearchKind = Literal['new_strategy', 'improve_strategy', 'diagnosis', 'signal_effectiveness', 'strategy_comparison']
 
 
+class ScreenRow(StrictModel):
+    params_hash: str
+    events: int
+    score: float | None
+    training_return: float | None
+    training_fills: int | None
+    training_drawdown: float | None
+    window_returns: list[float] | None
+    quality_score: float | None
+    exploration_score: float | None
+    rolling_adjustment: float | None
+    model_adjustment: float | None
+    model_through: int | None
+    model_confidence: float | None = Field(ge=0, le=1)
+    neighbor_count: int | None = Field(ge=0)
+    neighbor_dispersion: float | None = Field(ge=0, le=.5)
+    neighbor_adjustment: float | None
+    market_regime: Literal["up_normal", "up_high", "range_normal", "range_high", "down_normal", "down_high"] | None
+    top_k_probability: float | None = Field(ge=0, le=1)
+    unique_first_probability: float | None = Field(ge=0, le=1)
+    coverage_penalty: float | None = Field(ge=0)
+    selected_window: int | None = Field(ge=1)
+    selected_by: Literal["event", "return", "diversity", "quality", "exploration", "window", "rolling", "model"] | None
+    selected: bool
+
+
+class ScreenPage(StrictModel):
+    offset: int
+    limit: int
+    total: int
+    next_offset: int | None
+    items: list[ScreenRow]
+
+
 class SignalEvidencePage(StrictModel):
     offset: int
     limit: int
@@ -64,7 +98,21 @@ class OosCostRobustnessSelection(StrictModel):
     cost_scenarios: tuple[Literal['base'], Literal['stress']] = ('base', 'stress')
 
 
+class ExactSearch(StrictModel):
+    mode: Literal["exact"]
+    backend: Literal["cpu", "auto", "verify"] = "auto"
+
+
+class GpuSearch(StrictModel):
+    rerank_factor: int = Field(default=8, ge=1, le=10)
+    mode: Literal["gpu"]
+    top_k: int = Field(ge=1, le=1000)
+    min_events: int = Field(ge=1, le=1000000)
+    max_prefix_calls: int = Field(ge=1, le=1000000)
+
+
 class PlanDraft(StrictModel):
+    batch_search: ExactSearch | GpuSearch | None = None
     kind: Literal['adaptive_backtest'] = 'adaptive_backtest'
     name: str = Field(min_length=1, max_length=128)
     hypothesis: str = Field(min_length=1, max_length=2000)
@@ -90,6 +138,11 @@ class PlanDraft(StrictModel):
 
     @model_validator(mode="after")
     def boundaries(self, info: ValidationInfo):
+        if self.batch_search:
+            if self.runtime_artifact_id or (info.context or {}).get("engineering") or self.search_policy.max_rounds != 1:
+                raise ValueError("Batch search requires a registered native strategy and maxRounds=1")
+            if self.batch_search.mode == "gpu" and not self.benchmark_symbol:
+                raise ValueError("GPU event scoring requires a same-market benchmark")
         if self.event_risk and (self.runtime_artifact_id is not None or (info.context or {}).get('engineering')):
             raise ValueError("Event risk requires a registered native backtest")
         if (self.runtime_artifact_id is not None or (info.context or {}).get('engineering')) and self.persist_level != 'summary':
@@ -119,6 +172,14 @@ class PlanDraft(StrictModel):
 
 
 class PlanPersistLevelInput(StrictModel):
+    @model_validator(mode="after")
+    def require_budget(self):
+        if self.batch_search and self.max_trials is None:
+            raise ValueError("Select a formal trial budget")
+        return self
+
+    batch_search: ExactSearch | GpuSearch | None = None
+    max_trials: int | None = Field(default=None, ge=4, le=10010)
     persist_level: Literal['summary', 'trades', 'full']
 
 
@@ -133,17 +194,48 @@ def plan_json_schema():
     return TypeAdapter(PlanSpec).json_schema()
 
 
+class CandidateScreening(StrictModel):
+    candidate_id: UUID
+    decision: Literal["keep", "missed", "reject", "review"]
+    reason: str = Field(min_length=1, max_length=500, pattern=r"\S")
+
+
+class RetentionSelection(StrictModel):
+    scope: Literal['candidate', 'related', 'experiment']
+    candidate_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    reason: str = Field(min_length=1, max_length=500, pattern=r"\S")
+
+    @model_validator(mode='after')
+    def target(self):
+        count = len(self.candidate_ids)
+        if len(set(self.candidate_ids)) != count or (
+            self.scope == 'candidate' and count != 1 or self.scope == 'related' and count < 2
+            or self.scope == 'experiment' and count
+        ):
+            raise ValueError('Select one candidate, a distinct related group, or the experiment without IDs')
+        return self
+
+
 class AIResult(StrictModel):
     version: int = Field(ge=1)
     outcome: Literal["continue", "conclude", "blocked", "engineering"]
     analysis: str = Field(min_length=1, max_length=12000)
     analysis_basis: Literal['reasoning', 'observed_evidence'] | None = None
+    retention: RetentionSelection | None = Field(None, description=(
+        "Preserve evidence independently of screening. Cite the current experiment summary. "
+        "Use experiment for whole rankings or a study where no candidate qualified."))
+    screening: list[CandidateScreening] = Field(default_factory=list, max_length=25,
+        description="For explicit candidate decisions, include the experiment summary in evidence_refs. Never infer rejection from rank alone.")
     candidates: list[AdaptiveCandidateProposal] = Field(default_factory=list, max_length=5)
     evidence_refs: list[str] = Field(default_factory=list, max_length=30)
     error_code: Literal["codex_unavailable", "codex_auth_required"] | None = None
 
     @model_validator(mode="after")
     def result_shape(self):
+        if self.retention and (self.outcome not in ('continue', 'conclude') or not self.evidence_refs):
+            raise ValueError('Retention requires a cited analysis')
+        if self.screening and (self.outcome not in ("continue", "conclude") or not self.evidence_refs):
+            raise ValueError("Screening requires cited research analysis")
         if (self.outcome == "continue") != bool(self.candidates):
             raise ValueError("only continue requires candidates")
         if (self.outcome == "blocked") != (self.error_code is not None):
@@ -173,6 +265,7 @@ class TopicOut(StrictModel):
 
 class PlanOut(StrictModel):
     id: str
+    auto_verification_status: str | None = None
     topic_id: str
     revision: int
     spec: PlanSpec
@@ -195,6 +288,7 @@ class PreflightCheckOut(StrictModel):
 
 
 class ResearchPreflightOut(StrictModel):
+    market: Literal['US', 'CN'] | None = None
     status: Literal['ready', 'warn', 'blocked']
     checked_at: datetime
     checks: list[PreflightCheckOut]
@@ -212,6 +306,8 @@ class CumulativeResearchBudgetOut(StrictModel):
 
 
 class PlanValidationOut(StrictModel):
+    batch_search: dict[str, Any] | None = None
+    verification_reserved: int = 0
     valid: bool
     initial_trial_count: int
     discovery_budget: int
@@ -444,6 +540,7 @@ class CandidateSelectionOut(StrictModel):
     candidate_id: UUID
     params_hash: str
     status: Literal['qualified', 'not_qualified', 'insufficient_evidence']
+    archive_reason: str | None = None
     checks: list[SelectionCheckOut]
     stress_excess_return: float | None
 
@@ -465,6 +562,9 @@ class SelectionDecisionOut(StrictModel):
 
 
 class WorkspaceStepOut(StrictModel):
+    screen_processed: int | None = None
+    screen_device: str | None = None
+    screen_selected: int | None = None
     id: str
     plan_id: str
     sequence: int

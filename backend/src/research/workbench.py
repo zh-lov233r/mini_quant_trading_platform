@@ -91,7 +91,7 @@ def analysis_page(db, topic_id, task_id, offset=0, limit=1000):
                 ensure_experiments_visible(db, [read_experiment(db, UUID(identity))])
             elif kind == 'backtest':
                 from src.models.tables import StrategyRun
-                run = s.get(db, StrategyRun, UUID(identity)); s.guard_window(db, run.window_start, run.window_end)
+                s.ensure_run_visible(db, s.get(db, StrategyRun, UUID(identity)))
             elif kind == 'strategy':
                 from src.models.tables import Strategy
                 s.get(db, Strategy, UUID(identity))

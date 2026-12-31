@@ -69,6 +69,15 @@ def available_cpu_count() -> int:
     return max(int(os.cpu_count() or 1), 1)
 
 
+def strategy_thread_count(strategy_type: str, instrument_count: int, thread_budget: int) -> int:
+    """Avoid a worker barrier per session for small, cheap cross sections."""
+    if instrument_count <= 512 and strategy_type in {
+        "trend", "mean_reversion", "momentum_breakout", "v_reversal",
+    }:
+        return 1
+    return thread_budget
+
+
 def resolve_effective_backtest_intra_run_threads(
     value: object | None = None,
     *,

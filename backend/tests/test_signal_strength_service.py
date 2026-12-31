@@ -16,6 +16,14 @@ from src.services.strategy_registry import normalize_strategy_params
 
 
 class SignalStrengthServiceTests(unittest.TestCase):
+    def test_equivalent_numeric_thresholds_have_the_same_parameter_fingerprint(self):
+        from src.services.parameter_archive import fingerprint
+
+        def normalized(value):
+            return normalize_strategy_params("trend", {"signal": {"min_strength_score": value}})
+
+        self.assertEqual(fingerprint(normalized(50)), fingerprint(normalized(50.0)))
+
     def test_all_registered_strategies_default_and_validate_threshold(self) -> None:
         for strategy_type in (
             "trend",

@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const base=process.env.QUANT_UI_TEST_URL||'http://localhost:3000';
 const {execFileSync}=require('node:child_process');
-const fixture=JSON.parse(execFileSync(process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python',['-c',`
+const fixture=JSON.parse(execFileSync(process.env.QUANT_TEST_PYTHON||(process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python'),['-c',`
 import json
 from src.services.research_report_view import report_preview, report_section
 row={'paramsHash':'p1','inSampleReturn':.15,'outOfSampleReturn':.12,'outMinusIn':-.03,'backtestRunId':'00000000-0000-4000-8000-000000000004','series':list(range(1000))}
@@ -22,7 +22,7 @@ const now='2026-09-10T20:00:00Z';
 const experiment={id,researchTopicId:'00000000-0000-4000-8000-000000000001',parentExperimentId:null,studyKind:'adaptive_category',status:'completed',spec:{name:'报告阅读验收',hypothesis:'分页读取保存证据',initialCash:100000},runManifest:{},progress:{completed:10000,total:10000},report:fixture.preview,errorCode:null,errorMessage:null,startedAt:now,finishedAt:now,createdAt:now,updatedAt:now};
 (async()=>{
  fs.mkdirSync(out,{recursive:true});
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
  try {
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1440,height:1000}});
   const requests=[],errors=[];let fail=false,metadataRefresh=0;

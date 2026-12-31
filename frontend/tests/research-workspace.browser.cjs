@@ -63,6 +63,15 @@ test('a moved topic uses the original intake scope while membership and follow-u
   if(p===`/api/research/projects/${F.project.id}/drafts/${draftId}/messages`)return {items:[{id:F.id(953),status:'completed',kind:'chat',user_text:'Original discussion',assistant_text:'The original discussion stays with this research.',usage:null}],total:1,limit:10,offset:0};
  }});
  await page.goto(`${base}/research/${F.topicId}?tab=discussion`);await page.getByText('The original discussion stays with this research.',{exact:true}).waitFor();assert(requests.some(r=>r.p===`/api/research/projects/${F.project.id}/drafts/${draftId}/workspace`));assert(!requests.some(r=>r.p.includes(`/projects/${destination.id}/drafts/${draftId}`)));const follow=page.getByRole('link',{name:'继续研究',exact:true});assert(new URL(await follow.getAttribute('href'),base).searchParams.get('project_id')===destination.id);await page.getByRole('button',{name:'研究目的与对象',exact:true}).click();await page.getByRole('button',{name:'更改所属项目',exact:true}).waitFor();await page.getByRole('link',{name:'Destination project',exact:true}).waitFor();await page.getByText('由 Codex 建题',{exact:true}).waitFor();assert.deepEqual(errors,[]);
+ const prefix='quant.research.'+F.topicId;
+ await page.evaluate(({prefix,run})=>{
+   localStorage.setItem(prefix+'.run',run);
+   localStorage.setItem(prefix+'.'+run+'.ratio','61');
+ },{prefix,run:F.run.id});
+ await page.goto(base+'/research/projects/'+F.project.id+'?draft_id='+draftId+'&tab=discussion');
+ await page.locator('[data-workspace-tab]:not([hidden]) [data-split=true] [role=separator][aria-valuenow="61"]').waitFor();
+ assert.equal(await page.evaluate(prefix=>localStorage.getItem(prefix+'.run'),prefix),F.run.id);
+ assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });
 test('unstarted sealed holdout retries explicitly without approving a new plan',async()=>{

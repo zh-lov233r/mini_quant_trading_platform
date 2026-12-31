@@ -25,7 +25,7 @@ describe("saved lifecycle price evidence", () => {
     expect(gap?.change).toBeCloseTo(-0.8880255941, 10);
   });
   it("explains a linked phase ending and excludes unrelated zones", () => {
-    const event = { id: "end", symbol: "RZLT", selected: false, event_date: "2025-12-10", event_type: "invalidation", zone_key: "entry",
+    const event = { id: "end", instrument_id: 71, symbol: "RZLT", selected: false, event_date: "2025-12-10", event_type: "invalidation", zone_key: "entry",
       payload: { reason: "zone_conflict", effective_to: "2025-12-09" } };
     expect(lifecyclePhaseEndNotes([event, { ...event, id: "other", zone_key: "other" }], new Set(["entry"]), "zh-CN"))
       .toEqual(["2025-12-10 阶段终止：区域冲突；有效区域止于 2025-12-09。"]);

@@ -7,15 +7,17 @@ from sqlalchemy.orm import Session
 from src.core.db import get_db
 from src.research import projects, service, workspace
 from src.research import adoption
+from src.research.backtests import replay_backtest
+from src.schemas.strategy_history import RunInput, ReplayOut
 from src.research.schemas import CandidateAdoptionInput, CandidateAdoptionOut, ResearchOutcomeOut
-from src.research.schemas import TopicCreate, TopicOut, PlanSpec, AIResult, StrictModel, PlanSavedOut, PlanValidationOut, PlanApprovedOut, SignalEvidencePage, StudySummaryOut, PlanPersistLevelInput
+from src.research.schemas import TopicCreate, TopicOut, PlanSpec, AIResult, StrictModel, PlanSavedOut, PlanValidationOut, PlanApprovedOut, ScreenPage, SignalEvidencePage, StudySummaryOut, PlanPersistLevelInput
 from typing import Literal
 from src.research.schemas import WorkspacePageOut, WorkspaceDetailOut, WorkspacePanelOut, PlanHistoryOut
 
 
 def require_schema(db:Session=Depends(get_db)):
     required={"research_task_drafts","research_projects","research_project_summaries","research_topics","research_plans","research_steps","ai_tasks","research_conclusions","research_operations","research_audit","research_worker_heartbeat",
-        "research_engineering_runs","research_runtime_artifacts","research_artifact_verifications","research_outcomes"}
+        "research_engineering_runs","research_runtime_artifacts","research_artifact_verifications","research_outcomes","research_retention"}
     inspector = inspect(db.bind)
     columns = {'research_topics': {'project_id','research_kind','baseline_strategy_id','baseline_snapshot'},
         'research_projects': {'is_independent'},
@@ -38,7 +40,7 @@ router=APIRouter(prefix="/api/research/topics",tags=["research-topics"],dependen
 
 def call(db, fn, *args):
     try:
-        token=actor.set({"human":True}) if fn in (service.cancel,service.save_plan_persist_level,adoption.verify,adoption.adopt,adoption.integrate) else None
+        token=actor.set({"human":True}) if fn in (service.cancel,service.save_plan_persist_level,adoption.verify,adoption.adopt,adoption.integrate,replay_backtest) else None
         try: result=fn(db,*args)
         finally:
             if token is not None:actor.reset(token)
@@ -68,6 +70,12 @@ def create(payload:TopicCreate,db:Session=Depends(get_db),idempotency_key:str=He
 @router.get("/{topic_id}",response_model=WorkspaceDetailOut)
 def detail(topic_id:UUID,db:Session=Depends(get_db)):
     return call(db,workspace.detail,str(topic_id))
+
+
+@router.post("/{topic_id}/replays", response_model=ReplayOut, dependencies=[Depends(require_browser)])
+def replay_research_backtest(topic_id: UUID, payload: RunInput, db: Session = Depends(get_db),
+                             idempotency_key: str = Header(..., min_length=1, max_length=128)):
+    return call(db, replay_backtest, str(topic_id), payload.run_id, idempotency_key)
 
 
 @router.get('/{topic_id}/panels/{panel}', response_model=WorkspacePanelOut)
@@ -110,7 +118,13 @@ def integrate_outcome(topic_id: UUID, outcome_id: UUID, payload: CandidateAdopti
 @router.post("/{topic_id}/plans/validate",response_model=PlanValidationOut)
 def validate(topic_id:UUID,payload:PlanSpec,db:Session=Depends(get_db)):
     result=call(db,service.validate_plan,str(topic_id),payload)
-    return {"valid":True,"initial_trial_count":result["initial_trial_count"],"discovery_budget":result["discovery_budget"],"holdout_reserved":result["holdout_reserved"],"preflight":result.get('preflight')}
+    preflight = result.get("preflight")
+    if preflight:
+        preflight = {key:value for key,value in preflight.items() if key != "event_risk_context"}
+    return {"valid":True, "batch_search":result.get("batch_search"),
+            "verification_reserved":result.get("verification_reserved",0),
+            "initial_trial_count":result["initial_trial_count"], "discovery_budget":result["discovery_budget"],
+            "holdout_reserved":result["holdout_reserved"], "preflight":preflight}
 
 
 @router.post("/{topic_id}/plans",status_code=201,response_model=PlanSavedOut)
@@ -122,18 +136,20 @@ def save(topic_id:UUID,payload:PlanSpec,db:Session=Depends(get_db),idempotency_k
     response_model=PlanSavedOut, dependencies=[Depends(require_browser)])
 def save_persist_level(topic_id: UUID, plan_id: UUID, payload: PlanPersistLevelInput,
         db: Session = Depends(get_db), idempotency_key: str = Header(..., min_length=1, max_length=128)):
-    return call(db, service.save_plan_persist_level, str(topic_id), str(plan_id), payload.persist_level, idempotency_key)
+    return call(db, service.save_plan_persist_level, str(topic_id), str(plan_id), payload.persist_level, idempotency_key,
+        payload.model_dump() if payload.max_trials is not None else None)
 
 
 @router.post("/{topic_id}/plans/{plan_id}/approve",dependencies=[Depends(require_browser)],response_model=PlanApprovedOut)
-def approve(topic_id:UUID,plan_id:UUID,db:Session=Depends(get_db),idempotency_key:str=Header(...,min_length=1,max_length=128)):
+def approve(topic_id:UUID,plan_id:UUID,db:Session=Depends(get_db),idempotency_key:str=Header(...,min_length=1,max_length=128),
+            auto_verify: bool = False):
     from src.models.tables import CodexConversation
     if inspect(db.bind).has_table("codex_conversations"):
         conversation=db.get(CodexConversation,str(topic_id))
         if conversation and conversation.driver=="platform_codex":
             raise HTTPException(409,detail="Approve the platform AI configuration with this plan")
     # Local user API only; deliberately absent from the MCP tool registry.
-    return call(db,service.approve_plan,str(topic_id),str(plan_id),idempotency_key)
+    return call(db,service.approve_plan,str(topic_id),str(plan_id),idempotency_key,auto_verify)
 
 
 class CancelRequest(StrictModel):
@@ -178,6 +194,12 @@ def retry_step(topic_id: UUID, step_id: UUID, db: Session = Depends(get_db),
         return call(db, retry_current, str(topic_id), str(step_id), idempotency_key)
     finally:
         actor.reset(token)
+
+
+@router.get('/{topic_id}/steps/{step_id}/screen', response_model=ScreenPage)
+def screen_evidence(topic_id: UUID, step_id: UUID, db: Session = Depends(get_db),
+    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+    return call(db, service.screen_page, str(topic_id), str(step_id), offset, limit)
 
 
 @router.get('/{topic_id}/steps/{step_id}/signals', response_model=SignalEvidencePage)

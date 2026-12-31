@@ -2,6 +2,8 @@
 
 [English](codex-chat.md) · [研究](research-experiments.zh-CN.md) · [运维](research-operations.zh-CN.md)
 
+用户审批方案时可授权结题后自动复验一次。`auto_verify` 随选定的 AI 预算一起冻结，默认关闭。分析可通过 `result.retention` 独立留存引用证据，不新增模型回合，也不产生验证授权或采纳。详见[研究实验](research-experiments.zh-CN.md)。
+
 Quant 的 Topic 页面支持本机 Codex 对话、模型与强度选择、审批及自动轮次分析。方案、冻结范围、确定性计算和证据由 Quant 持有。独立信号中心和 broker 不在接入范围内；AgentOps 已退役。
 
 讨论标题旁常驻显示当前对话状态：等待对话、等待处理、正在连接、正在回复、已完成、已停止、回复失败、已取消或执行状态待核对。查看更早的消息时仍显示当前状态，切换到其他研究标签后可在工作台查看 AI 状态；读取失败时显示状态暂不可用，不把历史完成状态当成当前进度。`GET /api/research/topics/{topic_id}/chat` 新增可空的 `current_turn`（`id`、`status`、`error_code`、UTC `created_at`）：优先返回执行中或待核对的调用，再返回排队调用，最后返回最近结束的调用。此投影只读取已保存的状态，不启动任务或改变执行行为。

@@ -99,7 +99,9 @@ export function SelectControl({
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal>
-        <Select.Content className={`${styles.content} ${researchTheme?researchAppearance:''}`} style={layer === undefined ? undefined : {zIndex: layer}} position="popper" sideOffset={6} collisionPadding={12}>
+        <Select.Content className={`${styles.content} ${researchTheme?researchAppearance:''}`}
+          style={layer === undefined ? undefined : {zIndex: layer}} data-invalid={invalid || undefined}
+          position="popper" align="start" sideOffset={-1} collisionPadding={{top:12,bottom:12}}>
           <Select.ScrollUpButton className={styles.scrollButton} aria-hidden="true">⌃</Select.ScrollUpButton>
           <Select.Viewport className={styles.viewport}>
             {options.map((option) => (
@@ -111,9 +113,7 @@ export function SelectControl({
               >
                 {option.accent ? (
                   <span className={styles.dot} style={{ background: option.accent }} aria-hidden="true" />
-                ) : (
-                  <span className={styles.dotPlaceholder} aria-hidden="true" />
-                )}
+                ) : null}
                 <Select.ItemText>
                   <span className={styles.optionText}>
                     <span>{option.label}</span>

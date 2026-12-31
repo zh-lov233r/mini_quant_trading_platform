@@ -45,7 +45,8 @@
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 16px 24px; margin: 16px 0; padding: 16px 0; border-top: 1px solid var(--line); }
 .stat { min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
 .lifecycleSummary { display: grid; gap: 12px; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-.lifecycleStats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px 24px; }
+.lifecycleStats, .closedStats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px 24px; }
+.closedStats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .lifecycleToolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--line); }
 .lifecycleFilters,.lifecycleActions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .lifecycleScope { color: var(--muted); font-size: var(--font-body); line-height: 1.55; }
@@ -59,6 +60,20 @@
 .position { display: grid; grid-template-columns: minmax(80px, .5fr) minmax(0, 4fr); align-items: center; gap: 16px; padding: 16px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .positionMetrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 
+@container workspace (max-width: 960px) {
+  .lifecycleStats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.embeddedHeader .actionToggle { display: none; }
+@container workspace (max-width: 600px) {
+  header.embeddedHeader { padding-block: 6px; margin-bottom: 0; }
+  .embeddedHeader h2 { flex: 1; min-width: 0; }
+  .embeddedHeader .actionToggle { display: inline-flex; font-size: 12px; padding-inline: 6px; }
+  .embeddedHeader [data-expanded=false] { display: none; }
+  .embeddedHeader [data-expanded=true] { flex: 1 0 100%; }
+  .section { padding: 12px; }
+  .primaryMetrics, .positionMetrics, .lifecycleStats, .closedStats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .reviewTabs { flex-wrap: wrap; gap: 4px; }
+}
 @media (min-width: 1600px) {
   .infoGrid { grid-template-columns: minmax(0, 1.25fr) minmax(0, .85fr) max-content minmax(0, 1.1fr) minmax(0, .8fr) minmax(0, .8fr) minmax(0, 1.15fr) minmax(0, .65fr); }
 }
@@ -72,7 +87,7 @@
   .windowField { grid-column: 1 / -1; }
   .position { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .positionMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .lifecycleStats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lifecycleStats, .closedStats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 480px) {

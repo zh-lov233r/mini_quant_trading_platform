@@ -45,6 +45,20 @@ describe("strategy clone draft", () => {
     expect(cloneName.endsWith(" Copy")).toBe(true);
   });
 
+  it("clones an old trend signal without replacing its independent ATR stop", () => {
+    const original = strategy();
+    const signal = { atr_multiplier: 8, fast_indicator: {kind: "ema" as const, window: 15},
+      slow_indicator: {kind: "sma" as const, window: 200}, min_strength_score: 50,
+      volume_multiplier: 1.5, price_field: "close", trigger: "cross_over" };
+    const risk = { max_positions: 10, position_size_pct: 0.1, stop_loss_pct: 0.1,
+      stop_loss_atr: 1.25, take_profit_atr: 4 };
+    const source = strategy({ strategy_type: "trend", params: { ...original.params, signal, risk } });
+    const copy = buildStrategyCloneDraft(source);
+    expect(copy.params.signal).not.toHaveProperty("atr_multiplier");
+    expect(copy.params.risk).toEqual(risk);
+    expect(signal.atr_multiplier).toBe(8);
+  });
+
   it("copies a historical SR configuration onto the current fitting rules", () => {
     const historicalSignal = {
       min_strength_score: 55, support_bounce_enabled: true, pivot_left_bars: 3,

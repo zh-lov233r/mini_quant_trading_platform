@@ -5,13 +5,15 @@ from sqlalchemy import select, text
 from src.models.tables import MarketLifecycleReview
 
 
-def require_settleable_window(db, ids: list[int], start: date, end: date):
+def require_settleable_window(db, ids: list[int], start: date, end: date, *, verified=()):
     review = MarketLifecycleReview
-    row = db.scalars(select(review).where(
+    rows = db.scalars(select(review).where(
         review.kind == "merger_pending", review.instrument_id.in_(ids),
         review.starts_on <= end, review.ends_on.is_(None) | (review.ends_on >= start),
-    ).order_by(review.starts_on, review.instrument_id).limit(1)).first()
-    if row:
+    ).order_by(review.starts_on, review.instrument_id))
+    for row in rows:
+        if (row.instrument_id, row.symbol, row.share_class_figi, row.starts_on) in verified:
+            continue
         raise ValueError(
             f"Merger review required for {row.symbol} (ID {row.instrument_id}), "
             f"risk window from {row.starts_on}. Verify settlement date, ratio, currency "

@@ -158,6 +158,16 @@ class SignalExecutionTests(TestCase):
         label = labels_for_event(event, rows, benchmark, sessions, [])["5"]
         self.assertEqual(label["status"], "delisted_exit_missing"); self.assertIsNone(label["excess"])
 
+    def test_signal_prefix_starts_at_listing(self):
+        helper = golden.NativeNineStrategyGoldenTests(); helper.setUp()
+        _, dataset, _ = next(case for case in helper._cases() if case[0] == "trend")
+        days = np.unique(dataset.integers[dataset.integers[:, 1] == 1, 3])
+        values = dataset.integers.copy(order="F")
+        values[:, 7] = days[1]
+        prefix = prefix_dataset(PreparedDataset.opened(values, dataset.floats, dataset.sidecar),
+                                date.fromordinal(int(days[1])), [1])
+        self.assertEqual(prefix.integers[:, 3].tolist(), [days[1]])
+
     def test_prefix_removes_future_prices_symbols_actions_and_delisting(self):
         helper = golden.NativeNineStrategyGoldenTests(); helper.setUp()
         _, dataset, runtime = next(case for case in helper._cases() if case[0] == "trend")

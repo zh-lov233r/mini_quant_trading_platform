@@ -2,6 +2,8 @@
 
 [中文](codex-chat.zh-CN.md) · [Research](research-experiments.md) · [Operations](research-operations.md)
 
+At plan approval, the user may authorize one automatic verification after the conclusion. The request freezes `auto_verify` with the chosen AI budget. The default is off. Analysis may independently retain cited evidence through `result.retention`. This adds no model turn, verification authorization or adoption. See [research experiments](research-experiments.md).
+
 Quant's Topic page supports local Codex conversations, model/effort selection, approval and automatic round analysis. Quant owns plans, frozen scope, deterministic calculations and evidence. The independent Signal Center and broker are outside this integration. AgentOps is retired.
 
 The discussion heading always shows the current conversation state: ready to chat, waiting, connecting, replying, completed, stopped, reply failed, cancelled or execution needing reconciliation. It stays current while older messages are displayed; the workspace AI state remains available when another research tab is selected. Read failures show status unavailable rather than presenting an old completed state as current progress. `GET /api/research/topics/{topic_id}/chat` adds nullable `current_turn` (`id`, `status`, `error_code`, UTC `created_at`), prioritizing executing or uncertain turns, then queued turns, then the latest finished turn. This projection only reads persisted state; it never starts work or changes execution behavior.

@@ -1,0 +1,16 @@
+.range {
+  white-space: normal;
+  overflow-wrap: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.range > span,
+.range time {
+  white-space: nowrap;
+}
+
+:global([role="combobox"]) .range,
+:global([role="option"]) .range {
+  font-size: 13px;
+  font-weight: 500;
+}

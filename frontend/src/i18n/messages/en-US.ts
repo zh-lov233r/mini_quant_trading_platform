@@ -5,6 +5,8 @@ import { strategyCreateEnUS } from "./strategy-create/en-US";
 export const enUSMessages: MessageSchema = {
   dashboard: dashboardEnUS,
   lifecycleZones: {
+    ambiguousChart: "The ticker changed or was reused. The symbol-only price feed cannot verify this chart's instrument.",
+    ambiguousAudit: "Cannot confirm the security for these support and resistance records. The records are hidden.",
     showAll: "Show all zones",
     all: "Showing all support/resistance zone history in this window.",
     tradeOnly: "Showing only support/resistance zone history explicitly linked to this trade.",
@@ -13,6 +15,7 @@ export const enUSMessages: MessageSchema = {
   },
   common: {
     appName: "Quant Strategy Workspace",
+    frontendBuild: "Frontend build",
     language: "Language",
     chinese: "中文",
     english: "English",

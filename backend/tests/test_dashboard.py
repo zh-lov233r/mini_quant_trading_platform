@@ -70,6 +70,21 @@ class DashboardTests(unittest.TestCase):
         row = next(item for item in activity if item.id == f"run:{run.id}")
         self.assertEqual(row.strategy_type, "trend")
 
+    def test_activity_uses_experiment_route_and_removes_sealed_results_before_counting(self):
+        start = NOW.date()
+        run = self.make_run(self.strategy(), window_start=start, window_end=start)
+        window = {"startDate": start.isoformat(), "endDate": start.isoformat()}
+        experiment = ResearchExperiment(research_topic_id="wf", idempotency_key="activity",
+            status="completed", finished_at=NOW, spec={"inSample": window})
+        self.db.add(experiment)
+        visible = self.overview()
+        self.assertIn(f"/research/experiments/{experiment.id}", [item.href for item in visible.activity])
+        with patch("src.services.dashboard_service.sealed_windows", return_value=[(start, start)]):
+            result = self.overview()
+        self.assertFalse({f"run:{run.id}", f"experiment:{experiment.id}"}.intersection(item.id for item in result.activity))
+        self.assertEqual(result.task_summary.completed_last_24h, 0)
+        self.assertEqual(result.research_progress.experiments, 0)
+
     def test_empty_read_only_api_and_missing_maintenance(self):
         result = self.overview()
         self.assertEqual(result.research_kpis.active_strategies, 0)

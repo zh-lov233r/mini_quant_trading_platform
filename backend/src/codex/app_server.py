@@ -31,8 +31,9 @@ class RpcError(RuntimeError):
 
 
 class AppServer:
-    def __init__(self, home=None):
+    def __init__(self, home=None, *, database_access=True):
         self.home = Path(home) if home else profile_home()
+        self.database_access = database_access
         self.process = None; self.reader_task = None
         self.pending = {}; self.serial = 0; self.events = asyncio.Queue(maxsize=10000)
 
@@ -51,7 +52,10 @@ class AppServer:
                         for child, flag in item.items(): args += ["-c", f"{key}.{nested}.{child}={json.dumps(flag)}"]
                     else: args += ["-c", f"{key}.{nested}={json.dumps(item)}"]
             else: args += ["-c", f"{key}={json.dumps(value)}"]
-        self.process = await asyncio.create_subprocess_exec(*args, cwd=self.cwd, env=safe_environment(self.home),
+        env = safe_environment(self.home)
+        if not self.database_access:
+            env.pop("DATABASE_URL", None)
+        self.process = await asyncio.create_subprocess_exec(*args, cwd=self.cwd, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=4 * 1024 * 1024)
         self.reader_task = asyncio.create_task(self._read())
         await self.request("initialize", {"clientInfo": {"name": "quant_research", "title": "Quant Research", "version": "1.0"}, "capabilities": {"experimentalApi": False}})

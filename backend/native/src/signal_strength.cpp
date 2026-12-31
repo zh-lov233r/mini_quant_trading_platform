@@ -1,4 +1,6 @@
 #include "signal_strength.hpp"
+#include "execution_profile.hpp"
+#include "pattern_core.hpp"
 
 #include <pybind11/stl.h>
 
@@ -207,7 +209,7 @@ py::dict strength_for(
         if (metadata.contains("setup") && !metadata["setup"].is_none()) {
             stage = string_or(py::cast<py::dict>(metadata["setup"]), "stage_key", "unknown");
         }
-        return strength_record(type + ":" + stage + ":v1", threshold, {
+        return strength_record(pattern_strength_model(type, stage), threshold, {
             component("structure_quality", inputs, 0.25, 0.0, 1.0),
             component("price_confirmation", inputs, 0.25, 0.0, 1.0),
             component("volume_quality", inputs, 0.25, 0.0, 1.0),
@@ -251,17 +253,44 @@ std::int64_t stable_instrument_id(const py::dict& event) {
 void annotate_signal_strength(
     const std::string& strategy_type,
     const py::dict& runtime,
-    py::list& signals
+    py::list& signals,
+    const py::dict& market
 ) {
     const py::dict params = py::cast<py::dict>(runtime["params"]);
     const py::dict signal = py::cast<py::dict>(params["signal"]);
     const py::dict risk = py::cast<py::dict>(params["risk"]);
+    const auto profile = execution_profile::calendar(strategy_type, signal, runtime);
     std::vector<py::dict> entries;
     for (const py::handle raw : signals) {
         py::dict event = py::cast<py::dict>(raw);
         if (!entry_buy(event)) continue;
         py::dict metadata = py::cast<py::dict>(event["metadata"]);
-        metadata["strength"] = strength_for(strategy_type, signal, risk, metadata);
+        py::dict strength = strength_for(strategy_type, signal, risk, metadata);
+        metadata["strength"] = strength;
+        if (profile.rule) {
+            const py::dict snapshot = py::cast<py::dict>(market[event["symbol"]]);
+            const auto day = py::cast<std::int64_t>(snapshot["dt_ny"].attr("toordinal")());
+            if (profile.active(day)) {
+                auto value = [&](const char* key) {
+                    return snapshot[key].is_none() ? std::numeric_limits<double>::quiet_NaN()
+                                                   : py::cast<double>(snapshot[key]);
+                };
+                const execution_profile::Bar bar{value("close"), value("high"), value("low"),
+                    value("volume"), value("volume_sma_20"), value("atr_14")};
+                const int stage = metadata.contains("setup") ? py::cast<int>(metadata["setup"]["stage_index"]) : 0;
+                const auto rank = execution_profile::rank(*profile.rule, bar, stage, dictionary_number(strength, "score"));
+                if (rank) strength["ranking_score"] = *rank;
+                if (profile.rule->size) {
+                    metadata["entry_budget_scale"] = execution_profile::budget_scale(*profile.rule, bar, stage);
+                    if (strategy_type == "double_bottom" && bar.close > 0. && bar.atr > 0.) {
+                        py::dict basis;
+                        basis["close"] = bar.close;
+                        basis["atr"] = bar.atr;
+                        metadata["opening_budget_basis"] = basis;
+                    }
+                }
+            }
+        }
         entries.push_back(event);
     }
     std::sort(entries.begin(), entries.end(), [](const py::dict& left, const py::dict& right) {
@@ -269,8 +298,8 @@ void annotate_signal_strength(
         const py::dict right_meta = py::cast<py::dict>(right["metadata"]);
         const py::dict left_strength = py::cast<py::dict>(left_meta["strength"]);
         const py::dict right_strength = py::cast<py::dict>(right_meta["strength"]);
-        const double left_score = dictionary_number(left_strength, "score");
-        const double right_score = dictionary_number(right_strength, "score");
+        const double left_score = dictionary_number(left_strength, left_strength.contains("ranking_score") ? "ranking_score" : "score");
+        const double right_score = dictionary_number(right_strength, right_strength.contains("ranking_score") ? "ranking_score" : "score");
         if (left_score != right_score) return left_score > right_score;
         const std::int64_t left_id = stable_instrument_id(left);
         const std::int64_t right_id = stable_instrument_id(right);

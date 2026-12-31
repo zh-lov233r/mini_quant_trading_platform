@@ -169,7 +169,7 @@ class AdaptiveSearchPolicy(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
     max_rounds: int = Field(default=3, ge=1, le=5, alias="maxRounds")
-    max_trials: int = Field(default=48, ge=4, le=100, alias="maxTrials")
+    max_trials: int = Field(default=48, ge=4, le=10010, alias="maxTrials")
     objectives: list[ParetoObjective] = Field(min_length=2, max_length=4)
 
     @model_validator(mode="after")

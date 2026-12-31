@@ -108,6 +108,51 @@ class VirtualSubportfolioConfig:
 
 
 @dataclass(slots=True)
+class VirtualShareReplay:
+    """Offline only. Inputs use stable IDs and already resolved economic actions.
+
+    Fills, prior marks and saved setups are in units observed on their own dates.
+    Only unadjusted bars need raw_price_actions. Today's quotes are already current.
+    """
+    trade_date: date
+    symbols: dict[int, str]
+    share_actions: dict[date, dict[int, float]]
+    raw_price_actions: dict[date, dict[int, float]]
+    previous_marks: dict[int, tuple[date, float]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if (len(set(self.symbols.values())) != len(self.symbols)
+                or any(i <= 0 or not s or s != s.strip().upper() for i, s in self.symbols.items())):
+            raise ValueError("offline share replay requires unambiguous canonical instrument symbols")
+        for day, ratios in self.share_actions.items():
+            for instrument, ratio in ratios.items():
+                if day > self.trade_date or instrument not in self.symbols or not math.isfinite(ratio) or ratio <= 0:
+                    raise ValueError("invalid resolved share action for offline replay")
+        for day, ratios in self.raw_price_actions.items():
+            for instrument, ratio in ratios.items():
+                if self.share_actions.get(day, {}).get(instrument) != ratio:
+                    raise ValueError("raw split adjustment conflicts with resolved share action")
+
+    def factor(self, instrument: int, observed: date) -> float:
+        factor = math.prod(
+            ratios[instrument] for day, ratios in sorted(self.share_actions.items())
+            if observed < day and instrument in ratios
+        )
+        if not math.isfinite(factor) or factor <= 0:
+            raise ValueError("invalid cumulative share factor")
+        return factor
+
+    def bind_history(self, snapshot: dict[str, Any], symbol: str) -> None:
+        instrument = snapshot.get("instrument_id")
+        if self.symbols.get(instrument) != symbol or snapshot.get("dt_ny") != self.trade_date:
+            raise ValueError("snapshot identity or date differs from offline share replay")
+        snapshot["pattern_raw_splits"] = [
+            (day.toordinal(), ratios[instrument]) for day, ratios in sorted(self.raw_price_actions.items())
+            if instrument in ratios
+        ]
+
+
+@dataclass(slots=True)
 class VirtualPosition:
     symbol: str
     qty: float
@@ -115,6 +160,7 @@ class VirtualPosition:
     current_price: float = 0.0
     entry_trade_date: date | None = None
     entry_signal_features: dict[str, Any] | None = None
+    pattern_setup_factor: float = 1.0
 
     @property
     def market_value(self) -> float:
@@ -451,7 +497,15 @@ def _run_paper_trading(
                 coverage_end=trade_date,
             )
         else:
+            from src.services.execution_profile_service import bind_profile_calendar, load_profile_market, profile_regime, require_profile_us_instruments
+            if profile_regime(runtime["params"]):
+                require_profile_us_instruments(db, [s["instrument_id"] for s in snapshots.values()])
+                states = load_profile_market(db, trade_date, trade_date)
+                runtime = bind_profile_calendar(runtime, states, expected_days=[trade_date])
+                run.config_snapshot = {**run.config_snapshot, "profile_signal_dates": runtime["profile_signal_dates"]}
             signals = evaluate_native_signals(runtime, snapshots)
+            from src.services.execution_profile_service import freeze_paper_opening_basis
+            freeze_paper_opening_basis(db, signals, trade_date)
         _prepare_paper_entries(
             signals,
             strategy=strategy,
@@ -1025,6 +1079,8 @@ def _rebuild_virtual_subportfolio_state(
     strategy_id: UUID,
     allocation_cfg: VirtualSubportfolioConfig,
     price_lookup: dict[str, float],
+    *,
+    replay: VirtualShareReplay | None = None,
 ) -> VirtualSubportfolioState:
     state = VirtualSubportfolioState(
         cash=allocation_cfg.capital_base,
@@ -1039,6 +1095,7 @@ def _rebuild_virtual_subportfolio_state(
         .order_by(Transaction.ts.asc(), Transaction.id.asc())
     ).scalars().all()
 
+    last_fills: dict[int, date] = {}
     for txn in transactions:
         source = str((txn.meta or {}).get("source") or "").strip().lower()
         if source == "backtest":
@@ -1057,21 +1114,70 @@ def _rebuild_virtual_subportfolio_state(
             continue
         if not _transaction_represents_virtual_fill(txn):
             continue
+        symbol = txn.symbol
+        trade_date = _transaction_trade_date(txn)
+        features = (txn.meta or {}).get("entry_signal_features")
+        quantity = float(txn.qty)
+        price = float(txn.price)
+        setup_factor = 1.0
+        if replay is not None:
+            if txn.ts is None or txn.ts.tzinfo is None:
+                raise ValueError("offline replay requires a timezone-aware execution timestamp")
+            executed = txn.ts.astimezone(NEW_YORK).date()
+            if executed > replay.trade_date:
+                continue
+            declared = (txn.meta or {}).get("execution_trade_date")
+            if declared is not None and declared != executed.isoformat():
+                raise ValueError("execution date differs from the New York fill date")
+            trade_date = executed
+            instrument = txn.instrument_id
+            if instrument not in replay.symbols:
+                raise ValueError("offline replay cannot infer instrument identity from a ticker")
+            symbol = replay.symbols[instrument]
+            last_fills[instrument] = trade_date
+            fill_factor = replay.factor(instrument, trade_date)
+            quantity *= fill_factor
+            price /= fill_factor
+            if (not math.isfinite(quantity) or quantity <= 0 or not math.isfinite(price) or price <= 0
+                    or not math.isfinite(float(txn.fee or 0))):
+                raise ValueError("offline replay requires finite positive fills and finite fees")
+            if txn.side == "SELL":
+                held = state.positions_by_symbol.get(symbol)
+                if held is None or quantity > held.qty + 1e-9:
+                    raise ValueError("offline sale exceeds reconstructed shares")
+            if isinstance(features, dict) and features.get("setup"):
+                raw_ts = (txn.meta or {}).get("signal_ts")
+                if not isinstance(raw_ts, str):
+                    raise ValueError("offline replay needs the original setup signal timestamp")
+                signal_at = datetime.fromisoformat(raw_ts)
+                if signal_at.tzinfo is None or signal_at > txn.ts:
+                    raise ValueError("invalid setup signal timestamp for offline replay")
+                setup_factor = replay.factor(instrument, signal_at.astimezone(NEW_YORK).date())
         _apply_virtual_fill(
             state,
-            symbol=txn.symbol,
+            symbol=symbol,
             side=str(txn.side),
-            qty=float(txn.qty),
-            price=float(txn.price),
+            qty=quantity,
+            price=price,
             fee=float(txn.fee or 0),
-            trade_date=_transaction_trade_date(txn),
-            entry_signal_features=(
-                (txn.meta or {}).get("entry_signal_features")
-                if isinstance((txn.meta or {}).get("entry_signal_features"), dict)
-                else None
-            ),
+            trade_date=trade_date,
+            entry_signal_features=features if isinstance(features, dict) else None,
+            pattern_setup_factor=setup_factor,
         )
 
+    if replay is not None:
+        price_lookup = dict(price_lookup)
+        for instrument, last_fill in last_fills.items():
+            symbol = replay.symbols[instrument]
+            if symbol not in state.positions_by_symbol:
+                continue
+            if symbol not in price_lookup:
+                prior = replay.previous_marks.get(instrument)
+                if prior is None or not last_fill <= prior[0] < replay.trade_date:
+                    raise ValueError("missing or stale carried mark for offline share replay")
+                price_lookup[symbol] = prior[1] / replay.factor(instrument, prior[0])
+            if not math.isfinite(price_lookup[symbol]) or price_lookup[symbol] <= 0:
+                raise ValueError("invalid current mark for offline share replay")
     return _mark_virtual_subportfolio_to_market(state, price_lookup)
 
 
@@ -1258,7 +1364,7 @@ def _execute_paper_orders(
             continue
 
         target_fraction = float(staged_setup["stage_target_pct"]) if staged_setup else 1.0
-        desired_position_value = projected_sleeve.equity * position_size_pct * target_fraction
+        desired_position_value = projected_sleeve.equity * position_size_pct * target_fraction * event.metadata.get("entry_budget_scale", 1.)
         current_position_value = current_qty * reference_price
         incremental_target = max(desired_position_value - current_position_value, 0.0)
         target_value = min(
@@ -1825,6 +1931,7 @@ def _apply_virtual_fill(
     fee: float,
     trade_date: date | None = None,
     entry_signal_features: dict[str, Any] | None = None,
+    pattern_setup_factor: float = 1.0,
 ) -> None:
     normalized_symbol = symbol.upper()
     position = state.positions_by_symbol.get(normalized_symbol)
@@ -1848,6 +1955,10 @@ def _apply_virtual_fill(
             current_price=price,
             entry_trade_date=current_entry_trade_date or trade_date,
             entry_signal_features=entry_signal_features or current_entry_signal_features,
+            pattern_setup_factor=(
+                position.pattern_setup_factor if position is not None and not entry_signal_features
+                else pattern_setup_factor
+            ),
         )
         return
 
@@ -1864,6 +1975,7 @@ def _apply_virtual_fill(
         current_price=price,
         entry_trade_date=current_entry_trade_date,
         entry_signal_features=current_entry_signal_features,
+        pattern_setup_factor=position.pattern_setup_factor,
     )
 
 
@@ -1882,6 +1994,7 @@ def _mark_virtual_subportfolio_to_market(
             current_price=current_price,
             entry_trade_date=position.entry_trade_date,
             entry_signal_features=position.entry_signal_features,
+            pattern_setup_factor=position.pattern_setup_factor,
         )
         market_value = state.positions_by_symbol[symbol].market_value
         gross_exposure += abs(market_value)
@@ -1906,6 +2019,7 @@ def _clone_virtual_state(state: VirtualSubportfolioState) -> VirtualSubportfolio
                 current_price=position.current_price,
                 entry_trade_date=position.entry_trade_date,
                 entry_signal_features=position.entry_signal_features,
+                pattern_setup_factor=position.pattern_setup_factor,
             )
             for symbol, position in state.positions_by_symbol.items()
         },
@@ -1918,9 +2032,15 @@ def _inject_virtual_positions(
     trade_date: date,
     *,
     use_trading_days: bool = False,
+    replay: VirtualShareReplay | None = None,
 ) -> None:
+    if replay is not None and trade_date != replay.trade_date:
+        raise ValueError("position and replay dates differ")
     for symbol, snapshot in snapshots.items():
         position = positions_by_symbol.get(symbol)
+        if replay is not None:
+            replay.bind_history(snapshot, symbol)
+            snapshot["pattern_setup_factor"] = position.pattern_setup_factor if position else 1.0
         snapshot["position"] = position.qty if position is not None else 0.0
         snapshot["avg_entry_price"] = position.avg_entry_price if position is not None else None
         snapshot["entry_trade_date"] = position.entry_trade_date if position is not None else None

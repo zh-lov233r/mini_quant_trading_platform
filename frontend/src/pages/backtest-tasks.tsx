@@ -4,6 +4,8 @@ import { formatDurationMs } from "@/utils/strategy";
 import Link from "@/components/workspace/WorkspaceLink";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import * as DropdownMenu from "radix-ui/dropdown-menu";
+import { conditions } from "@/components/backtests/catalog";
 import { backtestTaskDurationMs } from "@/utils/backtestTasks";
 import type { PaginationState } from "@tanstack/react-table";
 
@@ -205,20 +207,20 @@ export default function BacktestTasksPage() {
   };
 
   const columns = useMemo<DenseDataColumn<BacktestTask>[]>(() => [
-    { id: "source", header: isZh ? "来源" : "Source", accessor: (item) => item.source, cell: (_value, item) => <Badge tone={item.source === "manual" ? "info" : item.source === "verification" ? "warning" : "neutral"}>{sourceLabel(item.source, isZh)}</Badge>, width: 125 },
-    { id: "identity", header: isZh ? "任务" : "Task", accessor: (item) => `${item.strategy_name || ""} ${item.experiment_name || ""}`, cell: (_value, item) => <TaskIdentity task={item} isZh={isZh} />, width: 300 },
-    { id: "progress", header: isZh ? "阶段与进度" : "Stage & progress", accessor: (item) => item.stage, cell: (_value, item) => <TaskProgress task={item} isZh={isZh} />, width: 260 },
-    { id: "duration", header: isZh ? "总耗时" : "Total duration", accessor: backtestTaskDurationMs, cell: (_value, item) => formatDurationMs(backtestTaskDurationMs(item), locale), width: 150 },
-    { id: "window", header: isZh ? "窗口 / 场景" : "Window / scenario", accessor: (item) => `${item.window_start || ""} ${item.sample_kind || ""} ${item.cost_scenario || ""}`, cell: (_value, item) => <TaskWindow task={item} />, width: 230 },
+    { id: "source", header: isZh ? "来源" : "Source", accessor: (item) => item.source, cell: (_value, item) => <Badge tone={item.source === "manual" ? "info" : item.source === "verification" ? "warning" : "neutral"}>{sourceLabel(item.source, isZh)}</Badge>, width: 112 },
+    { id: "identity", header: isZh ? "任务" : "Task", accessor: (item) => `${item.strategy_name || ""} ${item.experiment_name || ""}`, cell: (_value, item) => <TaskIdentity task={item} isZh={isZh} />, width: 248 },
+    { id: "progress", header: isZh ? "阶段与进度" : "Stage & progress", accessor: (item) => item.stage, cell: (_value, item) => <TaskProgress task={item} isZh={isZh} />, width: 220 },
+    { id: "duration", header: isZh ? "总耗时" : "Total duration", accessor: backtestTaskDurationMs, cell: (_value, item) => formatDurationMs(backtestTaskDurationMs(item), locale), width: 116 },
+    { id: "window", header: isZh ? "窗口 / 场景" : "Window / scenario", accessor: (item) => `${item.window_start || ""} ${item.sample_kind || ""} ${item.cost_scenario || ""}`, cell: (_value, item) => <TaskWindow task={item} isZh={isZh} />, width: 191 },
     { id: "attempt", header: isZh ? "尝试" : "Attempt", accessor: (item) => item.attempt, cell: (_value, item) => `${item.attempt}${item.max_attempts ? ` / ${item.max_attempts}` : ""}`, width: 90 },
     { id: "updated", header: isZh ? "更新时间" : "Updated", accessor: (item) => item.updated_at || "", cell: (_value, item) => formatDateTime(item.updated_at, locale), width: 180 },
-    { id: "actions", header: isZh ? "操作" : "Actions", accessor: (item) => item.task_key, cell: (_value, item) => <TaskActions task={item} isZh={isZh} deletingRunId={deletingRunId} onCancel={setPendingCancel} onRetry={setPendingRetry} onDelete={setPendingDelete} />, hideable: false, width: 300 },
+    { id: "actions", header: isZh ? "操作" : "Actions", accessor: (item) => item.task_key, cell: (_value, item) => <TaskActions task={item} isZh={isZh} deletingRunId={deletingRunId} onCancel={setPendingCancel} onRetry={setPendingRetry} onDelete={setPendingDelete} />, hideable: false, width: 206 },
   ], [deletingRunId, isZh, locale]);
 
   return (
     <AppShell
       title={isZh ? "回测任务中心" : "Backtest Task Center"}
-      subtitle={isZh ? "统一查看普通回测、研究 Trial 与验证回测的调度和执行进度。" : "Monitor scheduling and execution across manual, research-trial, and verification backtests."}
+      subtitle={isZh ? "统一查看普通回测、研究试验与验证回测的调度和执行进度。" : "Monitor scheduling and execution across manual, research-trial, and verification backtests."}
       actions={<Button variant="secondary" type="button" className={`${motion.control} ${styles.refreshButton}`} onClick={() => refresh.current(true)}>{isZh ? "刷新" : "Refresh"}</Button>}
     >
       <WorkspaceConfirmDialog
@@ -232,7 +234,7 @@ export default function BacktestTasksPage() {
         onConfirm={() => void cancelTask()}
       >
         {pendingCancel?.source === "research"
-          ? (isZh ? "只取消这个 Trial；不会自动补跑。证据不完整的候选将不会进入 Pareto 排名，实验会继续执行其他 Trial。" : "Only this trial is cancelled and it will not be replaced. An incomplete candidate is excluded from Pareto ranking while the experiment continues.")
+          ? (isZh ? "只取消这次试验，不会自动补跑。证据不完整的候选将不会进入帕累托排名，实验会继续执行其他试验。" : "Only this trial is cancelled and it will not be replaced. An incomplete candidate is excluded from Pareto ranking while the experiment continues.")
           : (isZh ? "排队任务会立即取消；运行中任务会在当前安全检查点协作停止。" : "Queued work is cancelled immediately. Running work stops cooperatively at the next safe checkpoint.")}
       </WorkspaceConfirmDialog>
 
@@ -277,20 +279,20 @@ export default function BacktestTasksPage() {
         <HealthCard
           title={isZh ? "研究调度" : "Research scheduler"}
           healthy={researchWorker?.state === "idle" || researchWorker?.state === "running"}
-          state={researchWorker ? researchWorker.state : "unavailable"}
-          detail={researchWorker ? (isZh ? `${researchWorker.active_trials} 个活动 Trial · ${researchWorker.queued_trials} 个等待调度` : `${researchWorker.active_trials} active · ${researchWorker.queued_trials} waiting`) : (isZh ? "状态接口不可用" : "Status unavailable")}
+          state={workerLabel(researchWorker?.state, isZh)}
+          detail={researchWorker ? (isZh ? `${researchWorker.active_trials} 个活动试验 · ${researchWorker.queued_trials} 个等待调度` : `${researchWorker.active_trials} active · ${researchWorker.queued_trials} waiting`) : (isZh ? "状态接口不可用" : "Status unavailable")}
         />
         <HealthCard
           title={isZh ? "回测执行" : "Backtest worker"}
           healthy={backtestWorker?.automation_available === true}
-          state={backtestWorker?.manager_state || "unavailable"}
+          state={workerLabel(backtestWorker?.manager_state, isZh)}
           detail={backtestWorker ? (isZh ? `${backtestWorker.active_jobs} 个执行中 · ${backtestWorker.queued_jobs} 个已入队 · ${formatBacktestWorkerExecutionModel(backtestWorker, true)}` : `${backtestWorker.active_jobs} active · ${backtestWorker.queued_jobs} queued · ${formatBacktestWorkerExecutionModel(backtestWorker, false)}`) : (isZh ? "状态接口不可用" : "Status unavailable")}
         />
       </section>
 
       <section className={styles.panel}>
         <div className={styles.panelHeader}>
-          <div><h2>{isZh ? "全部回测任务" : "All backtest tasks"}</h2><p>{isZh ? `当前筛选共 ${page.total} 条；活动任务优先显示。` : `${page.total} matching tasks; active work is shown first.`}</p></div>
+          <div><h2>{isZh ? "全部回测任务" : "All backtest tasks"}</h2><p>{isZh ? `当前筛选共 ${page.total} 条，活动任务优先显示。` : `${page.total} matching tasks; active work is shown first.`}</p></div>
           <div className={styles.filters} role="search" aria-label={isZh ? "筛选回测任务" : "Filter backtest tasks"}>
             <label><span>{isZh ? "来源" : "Source"}</span><SelectControl value={source} onValueChange={changeSource} options={sourceOptions(isZh)} /></label>
             <label><span>{isZh ? "阶段" : "Stage"}</span><SelectControl value={stage} onValueChange={changeStage} options={stageOptions(isZh)} /></label>
@@ -328,10 +330,35 @@ export default function BacktestTasksPage() {
 }
 
 function TaskIdentity({ task, isZh }: { task: BacktestTask; isZh: boolean }) {
-  return <div className={styles.identity}><strong>{task.strategy_name || (isZh ? "未知策略" : "Unknown strategy")}</strong>{task.experiment_name ? <span>{task.experiment_name}{task.trial_ordinal != null ? ` · Trial #${task.trial_ordinal}` : ""}</span> : null}</div>;
+  return <div className={styles.identity}><strong>{task.strategy_name || (isZh ? "未知策略" : "Unknown strategy")}</strong>{task.experiment_name ? <span>{task.experiment_name}{task.trial_ordinal != null ? ` · ${isZh ? "试验" : "Trial"} #${task.trial_ordinal + 1}` : ""}</span> : null}</div>;
 }
 
 function TaskProgress({ task, isZh }: { task: BacktestTask; isZh: boolean }) {
+  const info = task.exact_execution;
+  if (!info) return <TaskStage task={task} isZh={isZh} />;
+  const [code, detail] = info.reason?.split(":", 2) ?? [];
+  const messages: Record<string, string> = isZh ? {
+    archive_hit: "复用已归档的回测", cpu_requested: "指定 CPU", not_certified: "未通过自动加速验收", no_orders: "无可核对订单",
+    input_mismatch: "批次输入不同", peer_stopped: "同批任务中断", ledger_mismatch: "账本差异", device_failure: "设备不可用",
+  } : {
+    archive_hit: "Reused archived backtest", cpu_requested: "CPU requested", not_certified: "Acceleration not certified", no_orders: "No eligible orders",
+    input_mismatch: "Different batch inputs", peer_stopped: "Peer stopped", ledger_mismatch: "Ledger mismatch", device_failure: "Device unavailable",
+  };
+  const request = info.requested === "verify" ? (isZh ? "双跑核验" : "Verify") :
+    info.requested === "auto" ? (isZh ? "自动" : "Auto") : "CPU";
+  const state = info.actual === "archive" ? (isZh ? "归档" : "Archive") :
+    info.actual === "hybrid_verified" ? (isZh ? "CPU 与 GPU 核对一致" : "CPU and GPU verified") : "CPU";
+  return <div className={styles.stageOnly}>
+    <TaskStage task={task} isZh={isZh} />
+    <small>{request} → {state} · {info.accounts} {isZh ? "账户" : "accounts"}</small>
+    {info.orders != null && info.settlement_ms != null && <small>
+      {isZh ? "批次订单" : "Batch orders"} {info.orders} · {info.settlement_ms.toFixed(1)} ms
+    </small>}
+    {code && <small>{messages[code] ?? code}{detail && " · " + detail}</small>}
+  </div>;
+}
+
+function TaskStage({ task, isZh }: { task: BacktestTask; isZh: boolean }) {
   if (task.stage === "cancel_requested") {
     return <div className={styles.cancelProgress}><strong>{backtestTaskStageLabel(task.stage, isZh)}</strong>{task.progress ? <BacktestProgressBar progress={task.progress} isZh={isZh} /> : null}</div>;
   }
@@ -339,16 +366,36 @@ function TaskProgress({ task, isZh }: { task: BacktestTask; isZh: boolean }) {
   return <div className={styles.stageOnly}><strong>{backtestTaskStageLabel(task.stage, isZh)}</strong>{task.stage === "waiting_research" ? <div className={styles.zeroTrack}><span /></div> : null}</div>;
 }
 
-function TaskWindow({ task }: { task: BacktestTask }) {
-  return <div className={styles.window}><span>{task.window_start || "—"} → {task.window_end || "—"}</span>{task.sample_kind || task.cost_scenario ? <small>{[task.sample_kind, task.cost_scenario].filter(Boolean).join(" · ")}</small> : null}</div>;
+function TaskWindow({ task, isZh }: { task: BacktestTask; isZh: boolean }) {
+  return <div className={styles.window}><span>{task.window_start || "—"} → {task.window_end || "—"}</span>{task.sample_kind || task.cost_scenario ? <small>{conditions(task, isZh)}</small> : null}</div>;
 }
 
 function TaskActions({ task, isZh, deletingRunId, onCancel, onRetry, onDelete }: { task: BacktestTask; isZh: boolean; deletingRunId: string | null; onCancel: (task: BacktestTask) => void; onRetry: (task: BacktestTask) => void; onDelete: (task: BacktestTask) => void }) {
-  return <div className={styles.actions}>{task.run_id ? <Link href={`/backtests/${encodeURIComponent(task.run_id)}`}>{isZh ? "查看" : "View"}</Link> : null}{task.experiment_id ? <Link href={`/research/${encodeURIComponent(task.experiment_id)}`}>{isZh ? "实验" : "Experiment"}</Link> : null}{task.retryable ? <Button variant="secondary" type="button" className={`${motion.control} ${styles.retryButton}`} onClick={() => onRetry(task)}>{isZh ? "重试" : "Retry"}</Button> : null}{task.cancellable ? <Button variant="secondary" className={motion.control} type="button" onClick={() => onCancel(task)}>{isZh ? "取消" : "Cancel"}</Button> : null}{task.deletable ? <Button variant="danger" className={motion.control} type="button" disabled={deletingRunId === task.run_id} onClick={() => onDelete(task)}>{deletingRunId === task.run_id ? (isZh ? "删除中…" : "Deleting…") : (isZh ? "删除" : "Delete")}</Button> : null}</div>;
+  return <div className={styles.actions}>
+    {task.run_id && <Link href={`/backtests/${encodeURIComponent(task.run_id)}`}>{isZh ? "查看" : "View"}</Link>}
+    {task.experiment_id && <Link href={`/research/experiments/${encodeURIComponent(task.experiment_id)}`}>{isZh ? "实验" : "Experiment"}</Link>}
+    {task.retryable && <Button variant="secondary" type="button" className={motion.control} onClick={() => onRetry(task)}>{isZh ? "重试" : "Retry"}</Button>}
+    {task.cancellable && <Button variant="secondary" className={motion.control} type="button" onClick={() => onCancel(task)}>{isZh ? "取消" : "Cancel"}</Button>}
+    {task.deletable && <DropdownMenu.Root>
+      <DropdownMenu.Trigger type="button" disabled={deletingRunId === task.run_id}
+        aria-label={isZh ? "更多操作" : "More actions"}>{deletingRunId === task.run_id ? (isZh ? "删除中…" : "Deleting…") : "•••"}</DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="end" sideOffset={5} className={styles.menu}>
+          <DropdownMenu.Item onSelect={() => onDelete(task)}>{isZh ? "删除任务" : "Delete task"}</DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>}
+  </div>;
 }
 
 function TaskCard({ task, isZh, locale, deletingRunId, onCancel, onRetry, onDelete }: { task: BacktestTask; isZh: boolean; locale: string; deletingRunId: string | null; onCancel: (task: BacktestTask) => void; onRetry: (task: BacktestTask) => void; onDelete: (task: BacktestTask) => void }) {
-  return <article className={styles.taskCard}><div className={styles.cardTop}><Badge>{sourceLabel(task.source, isZh)}</Badge><Badge tone={isActiveBacktestTask(task.stage) ? "info" : task.stage === "failed" ? "danger" : "neutral"}>{backtestTaskStageLabel(task.stage, isZh)}</Badge></div><TaskIdentity task={task} isZh={isZh} /><TaskProgress task={task} isZh={isZh} /><TaskWindow task={task} /><div className={styles.cardFooter}><span>{formatDateTime(task.updated_at, locale)}</span><TaskActions task={task} isZh={isZh} deletingRunId={deletingRunId} onCancel={onCancel} onRetry={onRetry} onDelete={onDelete} /></div></article>;
+  return <article className={styles.taskCard}><div className={styles.cardTop}><Badge>{sourceLabel(task.source, isZh)}</Badge><Badge tone={isActiveBacktestTask(task.stage) ? "info" : task.stage === "failed" ? "danger" : "neutral"}>{backtestTaskStageLabel(task.stage, isZh)}</Badge></div><TaskIdentity task={task} isZh={isZh} /><TaskProgress task={task} isZh={isZh} /><TaskWindow task={task} isZh={isZh} /><div className={styles.cardFooter}><span>{formatDateTime(task.updated_at, locale)}</span><TaskActions task={task} isZh={isZh} deletingRunId={deletingRunId} onCancel={onCancel} onRetry={onRetry} onDelete={onDelete} /></div></article>;
+}
+
+function workerLabel(state: ResearchWorkerStatus["state"] | BacktestWorkerStatus["manager_state"] = "unavailable", isZh: boolean) {
+  const labels = { idle: "空闲", running: "运行中", disabled: "已停用", starting: "启动中", stopping: "停止中",
+    standby: "待命", failed: "失败", unavailable: "不可用", backoff: "等待重试" };
+  return isZh ? labels[state] : state;
 }
 
 function HealthCard({ title, healthy, state, detail }: { title: string; healthy: boolean; state: string; detail: string }) {
@@ -363,7 +410,7 @@ function MobilePager({ pagination, total, setPagination, isZh }: { pagination: P
 function sourceLabel(source: BacktestTaskSource, isZh: boolean): string {
   if (source === "manual") return isZh ? "普通回测" : "Manual";
   if (source === "verification") return isZh ? "验证回测" : "Verification";
-  return isZh ? "研究 Trial" : "Research trial";
+  return isZh ? "研究试验" : "Research trial";
 }
 
 function sourceOptions(isZh: boolean) {

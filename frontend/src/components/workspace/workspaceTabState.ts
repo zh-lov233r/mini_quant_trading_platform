@@ -5,7 +5,7 @@ export const TAB_STORAGE_KEY = 'quant.workspace.tabs.v1';
 export interface TabRoute { href: string; pathname: string; query: ParsedUrlQuery; key: string }
 export interface SavedTab { id: string; href: string; title?: string; aliases?: string[] }
 export interface SavedTabs { tabs: SavedTab[]; activeId: string }
-const staticRoutes = new Set(['/knowledge', '/research', '/research/new', '/dashboard', '/strategies', '/strategies/new', '/backtests', '/backtest-tasks', '/stock-baskets', '/paper-trading', '/signals']);
+const staticRoutes = new Set(['/','/event-risk','/knowledge', '/research', '/research/new', '/research/explorations', '/research/portfolios', '/dashboard', '/strategies', '/strategies/new', '/backtests', '/backtest-tasks', '/stock-baskets', '/paper-trading', '/signals']);
 const dynamicRoutes = [
   ['/strategies/[strategyId]/edit', /^\/strategies\/([^/]+)\/edit$/, 'strategyId'],
   ['/strategies/[strategyId]', /^\/strategies\/([^/]+)$/, 'strategyId'],
@@ -31,9 +31,8 @@ export function tabRoute(href: string): TabRoute | null {
   const url = new URL(href, 'http://workspace.local');
   if (url.origin !== 'http://workspace.local') return null;
   try { decodeURIComponent(url.hash); } catch { return null; }
-  if (url.pathname === '/') url.pathname = '/research';
   if (url.pathname === '/strategy-allocations') { url.pathname = '/paper-trading'; url.hash = 'allocations'; }
-  const path = url.pathname.replace(/\/$/, '');
+  const path = url.pathname.replace(/\/$/, '') || '/';
   const query: ParsedUrlQuery = {};
   for (const key of new Set(url.searchParams.keys())) { const values = url.searchParams.getAll(key); query[key] = values.length > 1 ? values : values[0]; }
   let pathname = path;
@@ -49,6 +48,7 @@ export function tabRoute(href: string): TabRoute | null {
     const seed = new URLSearchParams(url.searchParams); seed.delete('tab'); seed.sort();
     key = `${path === '/research' ? '/research/new' : path}${seed.size ? `?${seed}` : ''}`;
   } else if (pathname === '/research/projects/[projectId]' && query.draft_id) key += `?draft_id=${encodeURIComponent(String(query.draft_id))}`;
+  else if (pathname === '/strategies/[strategyId]/edit' && query.branch) key += `?branch=${encodeURIComponent(String(query.branch))}`;
   else if (pathname === '/paper-trading/portfolios/[portfolioId]' && query.accountId) key += `?accountId=${encodeURIComponent(String(query.accountId))}`;
   return { href: path + url.search + url.hash, pathname, query, key };
 }

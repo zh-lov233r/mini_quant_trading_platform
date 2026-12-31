@@ -160,6 +160,28 @@ class NativeBacktestKernelTests(unittest.TestCase):
             ),
         }
 
+    def test_momentum_budget_is_attached_to_the_native_day_decision(self):
+        runtime = self._runtime()
+        runtime["params"]["signal"]["execution_profile"] = "entry_always"
+        days = self._market_days()[:1]
+        result = quant_kernel.evaluate_day(self._dataset(days), runtime, {})
+        self.assertGreater(len(result), 0)
+        for i, raw in enumerate(result.signals["metadata_json"]):
+            metadata = json.loads(raw)
+            symbol = result.symbols[result.signals["symbol_id"][i]]
+            bar = days[0][1][symbol]
+            self.assertAlmostEqual(metadata["entry_budget_scale"], max(.4, min(1., .035 * bar["close"] / bar["atr_14"])))
+
+    def test_conditional_native_session_accepts_a_frozen_json_date_list(self):
+        runtime = dict(strategy_id="double", strategy_type="double_bottom",
+                       params=normalize_strategy_params("double_bottom", {"signal": {"execution_profile": "joint_range"}}))
+        day = date(2025, 1, 2)
+        options = dict(start_date=day, end_date=day, initial_cash=100000.)
+        with self.assertRaisesRegex(ValueError, "frozen SPY"):
+            quant_kernel.create_backtest_session(runtime, options)
+        runtime["profile_signal_dates"] = [day.toordinal()]
+        self.assertIsNotNone(quant_kernel.create_backtest_session(runtime, options))
+
     def _universe_policy(self) -> dict[str, object]:
         return {
             "type": "point_in_time_liquid",
@@ -529,6 +551,30 @@ class NativeBacktestKernelTests(unittest.TestCase):
         np.testing.assert_allclose(native_trades["quantity"], [50.0, 50.0, 22.5], atol=1e-10)
         np.testing.assert_allclose(native_trades["price"], [10.0, 8.0, 20.0], atol=1e-10)
 
+    def test_momentum_exits_use_available_features_and_keep_missing_scores_null(self) -> None:
+        runtime = self._runtime()
+        for close, missing, reason in (
+            (9.0, "volume_sma_20", "8.0% stop-loss"),
+            (12.0, "volume", "20.0% take-profit"),
+            (9.5, "ret_20d", "SMA20 support failed"),
+            (10.5, "sma_20", "20-day momentum"),
+        ):
+            with self.subTest(missing=missing):
+                days = [(day, {"AAA": snapshots["AAA"]}) for day, snapshots in self._market_days()]
+                held = days[1][1]["AAA"]
+                held.update(close=close, high=max(close, 10.), low=min(close, 10.), volume=200.)
+                held[missing] = None
+                result = self._run_native(days, runtime)
+                self.assertEqual(result.trades["side"].tolist(), [1, -1])
+                self.assertEqual(result.trades["session_index"].tolist(), [1, 2])
+                self.assertEqual(result.trades["price"].tolist(), [10., 8.])
+                self.assertIn(reason, result.signals["reason"][1])
+                self.assertTrue(math.isnan(result.signals["score"][1]))
+                self.assertIsNone(json.loads(result.signals["metadata_json"][1])[missing])
+                self._assert_prepared_day_matches_backtest(self._dataset(days[:2]), runtime, result, 1)
+                days[0][1]["AAA"][missing] = None
+                self.assertEqual(self._run_native(days[:2], runtime).summary["trade_count"], 0)
+
     def test_prepared_day_signal_matches_backtest_signal_for_same_session(self) -> None:
         dataset = self._dataset(self._market_days()[:2])
         runtime = self._runtime()
@@ -666,6 +712,19 @@ class NativeBacktestKernelTests(unittest.TestCase):
         ]
         return cases
 
+    def test_missing_confirmation_day_volume_keeps_finite_head_shoulders_rank(self):
+        kind, bars, params = next(case for case in self._staged_pattern_cases() if case[0] == "head_shoulders_bottom")
+        bars[7]["volume"] = None
+        days = self._pattern_days(bars[:8])
+        runtime = self._pattern_runtime(kind, params)
+        runtime["params"]["signal"]["execution_profile"] = "joint_always"
+        result = quant_kernel.evaluate_day(self._dataset(days), runtime, {})
+        self.assertEqual(len(result), 1)
+        metadata = json.loads(result.signals["metadata_json"][0])
+        self.assertEqual(metadata["setup"]["stage_index"], 2)
+        strength = metadata["strength"]
+        self.assertTrue(math.isfinite(strength.get("ranking_score", strength["score"])))
+
     def test_all_staged_pattern_ledgers_match_frozen_golden(self) -> None:
         cases = self._staged_pattern_cases()
         golden = json.loads(self.GOLDEN_PATH.read_text(encoding="utf-8"))
@@ -789,6 +848,25 @@ class NativeBacktestKernelTests(unittest.TestCase):
                 np.testing.assert_allclose(result.trades["quantity"], [cash * 0.5 / mark] * 2,
                     rtol=1e-15, atol=0.0)
 
+    def test_split_rescales_carried_marks_without_overriding_fresh_prices(self) -> None:
+        options = dict(initial_cash=1000.0, commission_bps=0.0, commission_min=0.0, slippage_bps=0.0)
+        for factor, close, expected in ((2.0, None, 950.0), (0.5, None, 950.0), (2.0, 5.0, 1000.0)):
+            with self.subTest(factor=factor, close=close):
+                days = self._market_days()
+                # 50 shares at the previous mark of 9, plus 500 cash.
+                if close is None:
+                    del days[2][1]["AAA"]
+                else:
+                    days[2][1]["AAA"].update(open=None, close=close)
+                dataset = self._dataset(days, split_adjustments=[["2025-01-03", 1, factor]])
+                result = quant_kernel.run_backtest(dataset, self._runtime(), options)
+                np.testing.assert_allclose(result.equity["equity"], [1000.0, 950.0, expected])
+                holding = json.loads(result.equity["positions_json"][-1])["AAA"]
+                self.assertEqual(holding["qty"], 50 * factor)
+                self.assertEqual(holding["close"], close if close is not None else 9 / factor)
+                self._assert_results_equal(result, self._chunked_result(
+                    dataset, self._runtime(), split_after=date(2025, 1, 2), options=options))
+
     def test_delisted_missing_position_is_written_off(self) -> None:
         days = self._market_days()
         days[0][1]["AAA"]["delisted_at"] = date(2025, 1, 2)
@@ -823,6 +901,7 @@ class NativeBacktestKernelTests(unittest.TestCase):
         for kind, reason, exit_price, fee, slip, bbb_qty, cash in (
             ("cash", "merger_cash_settlement", 12.0, 0.0, 0.0, 25.0, 600.0),
             ("stock", "merger_stock_liquidation", 11.88, 1.0, 6.0, 548.5 / 20.2, 549.5),
+            ("otc", "otc_stock_liquidation", 11.88, 1.0, 6.0, 548.5 / 20.2, 549.5),
         ):
             with self.subTest(kind=kind):
                 dataset = self._dataset(days)
@@ -851,6 +930,37 @@ class NativeBacktestKernelTests(unittest.TestCase):
                 self.assertEqual(result.summary["delisting_zero_write_off"], 0.0)
                 self.assertAlmostEqual(result.equity["cash"][-1], cash)
                 self.assertAlmostEqual(result.summary["final_equity"], cash + bbb_qty * 20.0)
+
+    def test_mixed_merger_only_stock_funds_open_and_incurs_trading_costs(self):
+        days, terms, options = self._merger_market()
+        dataset = self._dataset(days)
+        dataset.sidecar["merger_settlements"] = [dict(terms, kind="mixed", cash_component=11.5)]
+        result = quant_kernel.run_backtest(dataset, self._runtime(), options)
+        trades = result.trades
+        # 50 shares, each receives $11.50 after close and $0.50 of stock at open.
+        self.assertAlmostEqual(trades["gross_notional"][1], 24.75)
+        self.assertAlmostEqual(trades["net_cash_flow"][1], 598.75)
+        self.assertAlmostEqual(trades["slippage_cost"][1], .25)
+        self.assertAlmostEqual(trades["quantity"][2], (506 + 23.75 - 1) / 20.2)
+        self.assertAlmostEqual(result.equity["cash"][-1], 575.)
+        dataset.sidecar["merger_settlements"][0]["cash_component"] = 12.
+        with self.assertRaisesRegex(ValueError, "mixed merger"):
+            quant_kernel.run_backtest(dataset, self._runtime(), options)
+
+    def test_sell_commission_cannot_consume_the_fixed_cash_leg(self) -> None:
+        days, terms, options = self._merger_market()
+        dataset = self._dataset(days)
+        dataset.sidecar["merger_settlements"] = [
+            dict(terms, kind="mixed", price=10.005, cash_component=10.0)
+        ]
+        result = quant_kernel.run_backtest(dataset, self._runtime(), options)
+        # 50 shares x $0.005 of stock less 1% slippage. The $500 cash leg is deferred.
+        self.assertAlmostEqual(result.trades["fee"][1], .2475)
+        self.assertAlmostEqual(result.trades["net_cash_flow"][1], 500.0)
+        # BBB's half-equity budget is (506 + 500) / 2. The unused $3 stays in cash.
+        self.assertAlmostEqual(result.trades["quantity"][2], 502 / 20.2)
+        self.assertAlmostEqual(result.equity["cash"][-1], 503.0)
+        self.assertAlmostEqual(result.summary["total_fees"], 2.2475)
 
     def test_merger_missing_session_fails_only_for_a_held_position(self) -> None:
         days, terms, options = self._merger_market()
@@ -1020,8 +1130,75 @@ class NativeBacktestKernelTests(unittest.TestCase):
         golden = json.loads(self.GOLDEN_PATH.read_text(encoding="utf-8"))[strategy_type]
         self._assert_pattern_golden(result, golden)
 
+    def test_raw_split_rebases_history_pending_and_held_setups_once(self) -> None:
+        kind, bars, params = next(case for case in self._staged_pattern_cases() if case[0] == "v_reversal")
+        runtime = self._pattern_runtime(kind, params)
+        options = dict(initial_cash=1000.0, commission_bps=0.0, commission_min=0.0, slippage_bps=0.0)
+        control = self._run_native(self._pattern_days(bars), runtime)
+        for index in (59, 61, 62, 63):
+            for factor in (2.0, 0.5):
+                with self.subTest(index=index, factor=factor):
+                    changed = copy.deepcopy(bars)
+                    for bar in changed[index:]:
+                        for key in ("open", "high", "low", "close", "atr_14"):
+                            bar[key] /= factor
+                        for key in ("volume", "volume_sma_20"):
+                            bar[key] *= factor
+                    days = self._pattern_days(changed)
+                    data = self._dataset(days, split_adjustments=[[days[index][0].isoformat(), 1, factor]])
+                    result = quant_kernel.run_backtest(data, runtime, options)
+                    self.assertEqual(result.trades["session_index"].tolist(), [61, 63, 68])
+                    self.assertEqual(result.trades["side"].tolist(), [1, 1, 1])
+                    self.assertEqual(result.trades["stage_index"].tolist(), [1, 2, 3])
+                    np.testing.assert_allclose(
+                        result.equity["equity"], control.equity["equity"], rtol=0.0, atol=1e-9
+                    )
+                    issued = json.loads(result.trades["entry_signal_features_json"][0])["setup"]
+                    self.assertEqual(issued["invalidation_price"], 90 / factor if index <= 60 else 90)
+                    if index == 61:
+                        from src.services.portfolio_engine import Costs, Policy, Replay
+                        from src.services.portfolio_market import Market
+                        market = Market()
+                        market.add_period([data], [(d.isoformat(), 100.) for d, *_ in days], {1})
+                        market.add_member("V", [runtime], [[data]])
+                        portfolio = Replay(market, Policy(capital=1000., weights=(1.,),
+                                                        costs=Costs(0, 0, 0)), detail=True).run()
+                        self.assertEqual([event["stage"] for event in portfolio.fills], [1, 2, 3])
+                        np.testing.assert_allclose([d["equity"] for d in portfolio.daily],
+                                                   control.equity["equity"], rtol=0, atol=1e-9)
+                    self._assert_results_equal(result, self._chunked_result(
+                        data, runtime, split_after=days[index - 1][0], options=options))
+
+    def test_raw_split_with_no_market_rows_on_ex_date(self) -> None:
+        days = self._market_days()
+        # The ex-date is between datasets. The sidecar for the first chunk
+        # still reports it, even though no symbol has a row on that date.
+        days[2] = (date(2025, 1, 4), days[2][1])
+        for bar in days[2][1].values():
+            bar.update(dt_ny=days[2][0], ts=datetime(2025, 1, 4, 21, tzinfo=timezone.utc))
+        days[2][1]["AAA"].update(open=None, close=4.5)
+        options = dict(initial_cash=1000.0, commission_bps=0.0, commission_min=0.0, slippage_bps=0.0)
+        session = quant_kernel.create_backtest_session(self._runtime(), options)
+        session.consume(self._dataset(days[:2], split_adjustments=[["2025-01-03", 1, 2.0]]))
+        session.consume(self._dataset(days[2:]))
+        result = session.finish()
+        self.assertEqual(json.loads(result.equity["positions_json"][-1])["AAA"]["qty"], 100.0)
+        self.assertEqual(result.equity["equity"][-1], 950.0)
+
+    def test_split_rejects_nonfinite_combined_factor(self) -> None:
+        rows = [["2025-01-03", 1, 1e200]] * 2
+        with self.assertRaisesRegex(ValueError, "combined split adjustment"):
+            quant_kernel.run_backtest(self._dataset(self._market_days(), split_adjustments=rows),
+                                      self._runtime(), {"initial_cash": 1000.0})
+
     def test_split_between_pattern_stages_preserves_setup_and_entry_history(self) -> None:
         strategy_type, bars, params = self._staged_pattern_cases()[0]
+        # The action uses raw-share units, so move prices and volumes together.
+        for bar in bars[5:]:
+            for key in ("open", "high", "low", "close", "atr_14"):
+                bar[key] /= 2.0
+            for key in ("volume", "volume_sma_20"):
+                bar[key] *= 2.0
         days = self._pattern_days(bars)
         split_params = copy.deepcopy(params)
         split_params.setdefault("risk", {}).update(
@@ -1360,6 +1537,33 @@ class NativeBacktestKernelTests(unittest.TestCase):
                 {"initial_cash": 1_000.0},
             )
 
+    def test_listing_restarts_history_across_warmup_and_chunks(self) -> None:
+        from src.services.native_support_state import NativeSupportHistory
+
+        ipo = date(2025, 1, 2)
+        days = []
+        for offset in range(-201, 200):
+            day = ipo + timedelta(days=offset)
+            row = self._momentum_snapshot(day, 1, signal=offset in (-1, 0, 198, 199))
+            row["listed_at"] = ipo
+            days.append((day, {"S01": row}))
+        dataset = self._dataset(days)
+        history = NativeSupportHistory()
+        history.consume(dataset)
+        self.assertEqual(history.chunks[0][2].tolist(), list(range(ipo.toordinal(), ipo.toordinal()+200)))
+        options = {"initial_cash": 1000., "start_date": ipo - timedelta(days=1), "end_date": days[-1][0]}
+        runtime = self._runtime()
+        fixed = quant_kernel.run_backtest(dataset, runtime, options)
+        self.assertEqual(fixed.signals["session_index"].tolist()[0], 201)
+        runtime["params"]["universe"]["policy"] = {**self._universe_policy(), "minHistorySessions": 200}
+        for result in (quant_kernel.run_backtest(dataset, runtime, options),
+                       self._chunked_result(dataset, runtime, split_after=ipo + timedelta(days=98), options=options)):
+            counts = result.universe_membership
+            self.assertEqual(counts["excluded_before_listing"].tolist(), [1] + [0] * 200)
+            self.assertEqual(counts["excluded_history"].tolist(), [0] + [1] * 199 + [0])
+            self.assertEqual(counts["eligible_count"].tolist(), [0] * 200 + [1])
+            self.assertEqual(result.signals["session_index"].tolist(), [400])
+
     def test_dynamic_universe_matches_python_exclusion_order_and_filters_only_buys(self) -> None:
         first_day = date(2025, 3, 1)
         days: list[tuple[date, dict[str, dict[str, object]]]] = []
@@ -1643,6 +1847,14 @@ class NativeBacktestKernelTests(unittest.TestCase):
         self.assertEqual(result.trades["signal_session_index"].tolist(), [1])
         self.assertEqual(result.trades["session_index"].tolist(), [2])
         support = result.support_resistance
+        from src.services.backtest_engine import _validate_sr_timing
+        _validate_sr_timing(result.signals, result.trades)
+        with self.assertRaisesRegex(ValueError, "fill timing"):
+            _validate_sr_timing(result.signals, {**result.trades, "session_index": [1]})
+        metadata = json.loads(result.signals["metadata_json"][0])
+        metadata["support_resistance"]["zone"]["valid_from"] = "2025-01-03"
+        with self.assertRaisesRegex(ValueError, "zone timing"):
+            _validate_sr_timing({**result.signals, "metadata_json": [json.dumps(metadata)]}, result.trades)
         self.assertIsNotNone(support)
         self.assertGreater(len(support["events"]["payload_json"]), 0)
         first_signal = json.loads(result.signals["metadata_json"][0])

@@ -34,6 +34,7 @@ class ControlInput(StrictModel):
 
 class ApprovalInput(StrictModel):
     config_id: str = Field(min_length=1, max_length=64)
+    auto_verify: bool = Field(False, strict=True)
 
 
 class CommandInput(StrictModel):

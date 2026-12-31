@@ -1,3 +1,5 @@
+import ResearchSplit from "@/components/backtests/ResearchSplit";
+import {useSavedScroll} from "@/components/backtests/detailState";
 import type {ResearchNotice} from '@/utils/researchNavigationStatus';
 import { WorkspaceTabContext, useWorkspaceActive, useWorkspaceTab } from "@/components/workspace/WorkspaceTabContext";
 import type {ContextItem} from '@/types/research-context';
@@ -52,7 +54,7 @@ export default function ResearchWorkspace(){
  const router=useRouter(),{locale}=useI18n(),m=researchWorkspaceMessages[locale],n=researchNavigationMessages[locale],g=researchGuideMessages[locale];
  const routeProject=queryText(router.query.projectId)||queryText(router.query.project_id),routeDraft=queryText(router.query.draft_id),routeTopic=queryText(router.query.topicId),creating=router.pathname==='/research/new'||router.pathname==='/research';
  const [workspace,setWorkspace]=useState<ResearchDraftWorkspace|null>(null),[chat,setChat]=useState<ChatState|null>(null),[wide,setWide]=useState(false);
- const topicId=workspace?.draft.topic_id||routeTopic;
+ const topicId=routeTopic||(workspace?.draft.id===routeDraft?workspace.draft.topic_id:null)||'';
  const topic=useResearchQuery(useCallback(()=>getResearchTopic(topicId),[topicId]),data=>['completed','cancelled'].includes(data.topic.status)&&data.summary.guide.notice!=='verifying',!!topicId,{refreshOnVisible:true});
  const conversationProjectId=routeDraft?routeProject:topic.data?.intake?.project_id||'',draftId=routeDraft||topic.data?.intake?.draft_id||'';
  const scope=useMemo(()=>conversationProjectId&&draftId?{projectId:conversationProjectId,draftId}:undefined,[conversationProjectId,draftId]);
@@ -85,6 +87,8 @@ export default function ResearchWorkspace(){
    if(entryKey && (routeDraft||topicReady) && entry?.key!==entryKey) setEntry({key:entryKey,view:suggested});
  },[entryKey,routeDraft,topicReady,entry,suggested]);
  const tab=workspaceViews.find(value=>value===router.query.tab) ?? (entry?.key===entryKey?entry.view:suggested);
+ const active=!!scope||!!routeTopic&&topicReady;
+ const bodyScroll=useSavedScroll("quant.research."+topicId+"."+tab,mounted&&router.isReady&&active&&!!topicId&&tab!=="discussion");
  const discussing=tab==='discussion';
  const selectedButton=useRef<HTMLButtonElement>(null);
  useEffect(()=>{
@@ -103,7 +107,7 @@ export default function ResearchWorkspace(){
  const subjects:ResearchSubject[]=sourceId&&(sourceType==='strategy'||sourceType==='backtest')?[{kind:sourceType,id:sourceId,name:queryText(router.query.source_name),version:Number(queryText(router.query.source_version))||undefined}]:strategyType?[{kind:'strategy_type',strategy_type:strategyType}]:[];
  const contextKind=queryText(router.query.context_kind),contextId=queryText(router.query.context_id);
  const initialContext:ContextItem[]=(contextKind==='strategy'||contextKind==='backtest')&&contextId?[{reference:{kind:contextKind,id:contextId},title:queryText(router.query.context_title)||contextId,status:'ready',summary:{}}]:[];
- const guide=topic.data?.summary.guide,active=!!scope||!!routeTopic&&!!topic.data,title=workspace?.draft.proposal?.title||topic.data?.topic.title||workspace?.draft.initial_text||project.data?.project.name||m.title;
+ const guide=topic.data?.summary.guide,title=workspace?.draft.proposal?.title||topic.data?.topic.title||workspace?.draft.initial_text||project.data?.project.name||m.title;
  const currentProject=project.data?.project.id===projectId?project.data.project:undefined;
  const archived=!!currentProject?.archived_at;
  const current=identity&&active?{
@@ -128,6 +132,7 @@ export default function ResearchWorkspace(){
  if(!mounted||!router.isReady)return null;
  return <AppShell title={title} contentMode='conversation' navigation={<ResearchNavigation selected={currentProject} current={current} recent={recent} onMove={setMoving} revision={membershipRevision}/>}>
   {moving&&<TopicProject target={moving} onClose={()=>setMoving(null)} onChange={refreshMembership}/>}
+  <ResearchSplit key={topicId||"draft"} topic={topicId||""}>
   <div ref={workspaceRef} className={styles.workspace}><section className={styles.center}>
    {(topic.error||project.error)&&<div role='alert'><p>{topic.error||project.error}</p><Button onClick={()=>{void topic.refresh();void project.refresh();}}>{locale==='zh-CN'?'重新加载':'Reload'}</Button><Link href={projectId?`/research/projects/${projectId}`:'/research'}>{locale==='zh-CN'?'返回项目':'Back to projects'}</Link></div>}
    {currentProject&&<div className={styles.breadcrumb}><span>{locale==='zh-CN'?'所属项目':'Project'}: </span><Link href={`/research/projects/${projectId}`} title={currentProject.name}>{currentProject.name}</Link><span aria-hidden='true'> → </span><span>{title}</span>{topicId&&summary&&<TopicOrigin id={topicId} origin={summary.creation_origin}/>}</div>}
@@ -148,12 +153,13 @@ export default function ResearchWorkspace(){
      {!archived&&(!projectId||currentProject)&&<Link className={styles.source} href={continuationHref(topicId,projectId||null)}>{n.continue}</Link>}
     </div>}
     <div className={styles.chat} hidden={!discussing}><CodexChat visible={discussing} key={scope?.draftId||routeTopic} topicId={scope?.draftId||routeTopic} kind={scope?'projects':'topics'} draftScope={scope} inlineMaterials={inlineMaterials} onMaterialsPanel={setMaterialsInline} continuous expanded onExpandedChange={()=>{}} onState={setChat} onResearchStatus={setDraftNotice} onWorkspace={setWorkspace} membershipRevision={membershipRevision} onResearchChange={()=>{void topic.refresh();}} disabled={closed||!identity||archived||!!projectId&&!currentProject}/></div>
-    <div className={styles.detailBody} hidden={discussing} role="region" aria-label={labels[shownPanel]}>
+    <div ref={bodyScroll} className={styles.detailBody} hidden={discussing} role="region" aria-label={labels[shownPanel]}>
      <WorkspaceTabContext.Provider value={workspaceTab?{...workspaceTab,active:workspaceActive&&!discussing}:null}>
       {detail}
      </WorkspaceTabContext.Provider>
     </div>
    </>:projectId?<div className={styles.empty}><ProjectWorkbench projectId={projectId} onProjectChange={refreshMembership}/></div>:!topic.error&&!project.error?<p role='status'>{m.loading}</p>:null}
   </section>{materialsInline&&<div className={styles.materialSpacer} aria-hidden='true'/>}</div>
+  </ResearchSplit>
  </AppShell>;
 }

@@ -47,11 +47,6 @@ std::int64_t ordinal(const py::handle& value) {
 PatternBar parse_bar(const py::dict& value) {
     PatternBar bar;
     if (value.contains("dt_ny")) bar.date_ordinal = ordinal(value["dt_ny"]);
-    if (value.contains("ts") && !value["ts"].is_none()) {
-        bar.timestamp_us = static_cast<std::int64_t>(
-            py::cast<double>(py::reinterpret_borrow<py::object>(value["ts"]).attr("timestamp")()) * 1'000'000.0
-        );
-    }
     bar.open = optional_number(value, "open");
     bar.high = optional_number(value, "high");
     bar.low = optional_number(value, "low");
@@ -59,10 +54,6 @@ PatternBar parse_bar(const py::dict& value) {
     bar.volume = optional_number(value, "volume");
     bar.atr_14 = optional_number(value, "atr_14");
     bar.volume_sma_20 = optional_number(value, "volume_sma_20");
-    bar.return_20d = optional_number(value, "ret_20d");
-    bar.return_60d = optional_number(value, "ret_60d");
-    bar.sma_20 = optional_number(value, "sma_20");
-    bar.sma_50 = optional_number(value, "sma_50");
     return bar;
 }
 
@@ -227,6 +218,9 @@ PatternConfig parse_pattern_config(const py::dict& runtime) {
             number_or(signal, "rebound_volume_ratio_min"),
             number_or(signal, "rebound_volume_ratio_max"),
         };
+        if (!(value.head_depth_min_pct > 0.0 && value.head_depth_min_pct <= 1.0)) {
+            throw std::invalid_argument("signal.head_depth_min_pct must be within (0, 1]");
+        }
         config.history_limit = std::max(40, value.downtrend_lookback + 2 * value.max_segment_bars + value.pivot_right_bars + 10);
         config.signal = value;
     } else if (type == "rounded_bottom") {
@@ -272,6 +266,7 @@ PatternConfig parse_pattern_config(const py::dict& runtime) {
 
 py::list evaluate_pattern_day(const py::dict& runtime, const py::dict& market, bool observation_only) {
     const PatternConfig config = parse_pattern_config(runtime);
+    const std::string config_json = pattern_config_json(config);
     const py::dict params = py::cast<py::dict>(runtime["params"]);
     const py::object json_loads = py::module_::import("json").attr("loads");
     py::list results;
@@ -280,10 +275,34 @@ py::list evaluate_pattern_day(const py::dict& runtime, const py::dict& market, b
         const py::dict snapshot = py::cast<py::dict>(market[py::str(symbol)]);
         if (!snapshot.contains("recent_bars") || snapshot["recent_bars"].is_none()) continue;
         PatternState state;
-        for (const py::handle raw_bar : py::reinterpret_borrow<py::iterable>(snapshot["recent_bars"])) {
-            append_pattern_bar(state, config, parse_bar(py::cast<py::dict>(raw_bar)));
+        std::vector<std::pair<std::int64_t, double>> splits;
+        if (snapshot.contains("pattern_raw_splits") && !snapshot["pattern_raw_splits"].is_none()) {
+            splits = py::cast<decltype(splits)>(snapshot["pattern_raw_splits"]);
+            std::int64_t previous = 0;
+            for (const auto& [day, factor] : splits) {
+                if (day <= previous || !std::isfinite(factor) || factor <= 0.0) {
+                    throw std::invalid_argument("pattern splits require increasing dates and positive finite factors");
+                }
+                previous = day;
+            }
         }
-        const auto stored = parse_stored_setup(config.kind, snapshot);
+        auto next = splits.begin();
+        for (const py::handle raw_bar : py::reinterpret_borrow<py::iterable>(snapshot["recent_bars"])) {
+            auto bar = parse_bar(py::cast<py::dict>(raw_bar));
+            while (next != splits.end() && next->first <= bar.date_ordinal) {
+                if (std::abs(next->second - 1.0) > 1e-12) {
+                    rescale_pattern_history(state, config.kind, next->second);
+                }
+                ++next;
+            }
+            append_pattern_bar(state, config, std::move(bar));
+        }
+        auto stored = parse_stored_setup(config.kind, snapshot);
+        const double factor = number_or(snapshot, "pattern_setup_factor", 1.0);
+        if (!std::isfinite(factor) || factor <= 0.0) {
+            throw std::invalid_argument("pattern setup factor must be positive and finite");
+        }
+        if (stored && std::abs(factor - 1.0) > 1e-12) rescale_pattern_setup(*stored, factor);
         const PatternPositionView position{
             number_or(snapshot, "position"), optional_number(snapshot, "avg_entry_price"), stored ? &*stored : nullptr,
         };
@@ -301,7 +320,12 @@ py::list evaluate_pattern_day(const py::dict& runtime, const py::dict& market, b
             metadata["setup"] = json_loads(pattern_setup_json(decision->setup));
             metadata["strength_inputs"] = json_loads(pattern_strength_inputs_json(decision->strength_inputs));
             event["metadata"] = metadata;
-        } else event["metadata"] = json_loads(pattern_metadata_json(config, state.bars.back(), position, *decision));
+        } else {
+            event["metadata"] = json_loads(pattern_metadata_json(
+                state.bars.back(), position, decision->strength_inputs,
+                pattern_setup_json(decision->setup), config_json
+            ));
+        }
         event["instrument_id"] = snapshot.contains("instrument_id")
             ? py::reinterpret_borrow<py::object>(snapshot["instrument_id"])
             : py::object(py::none());

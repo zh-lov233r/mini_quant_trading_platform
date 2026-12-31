@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from src.services.backtest_engine import run_backtest
+from src.services.strategy_registry import build_strategy_catalog
 
 
 class BacktestRuntimeOverrideTests(unittest.TestCase):
@@ -41,7 +42,8 @@ class BacktestRuntimeOverrideTests(unittest.TestCase):
 
     def test_public_entrypoint_normalizes_runtime_override(self) -> None:
         db = MagicMock()
-        db.get.return_value = SimpleNamespace(id="strategy", strategy_key="trend", name="Trend", version=1, status="draft", strategy_type="trend", algorithm_revision=1, params={"invalid_later_configuration": True})
+        revision = next(item["algorithm_revision"] for item in build_strategy_catalog() if item["strategy_type"] == "trend")
+        db.get.return_value = SimpleNamespace(id="strategy", strategy_key="trend", name="Trend", version=1, status="draft", strategy_type="trend", algorithm_revision=revision, params={"invalid_later_configuration": True})
         override = {"risk": {"position_size_pct": 0.07}}
         with (
             patch(

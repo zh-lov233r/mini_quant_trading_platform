@@ -19,16 +19,18 @@ it("sends family filters and pagination together, and reads switch impact withou
 });
 
 it("derives a version with an explicit source and never patches its parameters", async () => {
-  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: "new-version" }) });
+  const fetchMock = vi.fn().mockResolvedValueOnce({ok: true, json: async () => ({csrf_token:"test-only"})})
+    .mockResolvedValue({ ok: true, json: async () => ({ id: "new-version" }) });
   vi.stubGlobal("fetch", fetchMock);
-  await createStrategyVersion("source/id", { params: { signal: { lookback_window: 10 } } }, "request-id");
-  expect(fetchMock.mock.calls[0][0]).toContain("/api/strategies/source%2Fid/versions");
-  expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": "request-id" } });
-  await setCurrentStrategy("new-version");
-  expect(fetchMock.mock.calls[1][0]).toContain("/api/strategies/new-version/set-current");
-  expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: "POST" });
+  const payload = { params: { signal: { lookback_window: 10 } }, branch: "research/10", message: "Test 10 days" };
+  await createStrategyVersion("source/id", payload, "request-id");
+  expect(fetchMock.mock.calls[1][0]).toContain("/api/strategies/source%2Fid/versions");
+  expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": "request-id", "X-Research-CSRF":"test-only" }, body:JSON.stringify(payload) });
+  await setCurrentStrategy("new-version", "snapshot", "approved");
+  expect(fetchMock.mock.calls[2][0]).toContain("/api/strategies/new-version/set-current");
+  expect(fetchMock.mock.calls[2][1]).toMatchObject({ method: "POST", credentials: "include", body: JSON.stringify({ preview_token:"snapshot",message:"approved" }) });
   await listStrategies({ currentOnly: true });
-  expect(fetchMock.mock.calls[2][0]).toContain("/api/strategies?current_only=true");
+  expect(fetchMock.mock.calls[3][0]).toContain("/api/strategies?current_only=true");
 });
 
 describe("cloneStrategy", () => {

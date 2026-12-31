@@ -105,11 +105,14 @@ class NativeSupportHistory:
 
     def consume(self, dataset: Any) -> None:
         integers = dataset.integers
-        self.chunks.append((
-            np.array(integers[:, PREPARED_INTEGER_INDEX["instrument_id"]], copy=True),
-            np.array(integers[:, PREPARED_INTEGER_INDEX["symbol_id"]], copy=True),
-            np.array(integers[:, PREPARED_INTEGER_INDEX["dt_ordinal"]], copy=True),
-        ))
+        days = integers[:, PREPARED_INTEGER_INDEX["dt_ordinal"]]
+        valid = days >= integers[:, PREPARED_INTEGER_INDEX["listed_ordinal"]]
+        if valid.any():
+            self.chunks.append((
+                integers[valid, PREPARED_INTEGER_INDEX["instrument_id"]],
+                integers[valid, PREPARED_INTEGER_INDEX["symbol_id"]],
+                days[valid],
+            ))
 
 
 @dataclass(slots=True)
@@ -129,18 +132,12 @@ class NativeSupportState:
     def __init__(self, result: Any, dataset: Any, check_cancel: Callable[[], None] | None = None):
         self.symbols: dict[str, NativeSupportSymbol] = {}
         symbols = list(result.symbols)
-        if isinstance(dataset, NativeSupportHistory):
-            history_chunks = dataset.chunks
-        else:
-            datasets = dataset if isinstance(dataset, (list, tuple)) else [dataset]
-            history_chunks = [
-                (
-                    chunk.integers[:, PREPARED_INTEGER_INDEX["instrument_id"]],
-                    chunk.integers[:, PREPARED_INTEGER_INDEX["symbol_id"]],
-                    chunk.integers[:, PREPARED_INTEGER_INDEX["dt_ordinal"]],
-                )
-                for chunk in datasets
-            ]
+        if not isinstance(dataset, NativeSupportHistory):
+            history = NativeSupportHistory()
+            for chunk in dataset if isinstance(dataset, (list, tuple)) else [dataset]:
+                history.consume(chunk)
+            dataset = history
+        history_chunks = dataset.chunks
         history_parts: dict[int, list[np.ndarray]] = defaultdict(list)
         latest_symbol_ids: dict[int, int] = {}
         for instrument_ids, symbol_ids, ordinals in history_chunks:

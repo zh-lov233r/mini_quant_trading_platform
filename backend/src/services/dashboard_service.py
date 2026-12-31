@@ -25,6 +25,7 @@ from src.services.backtest_worker_status_service import load_backtest_worker_sta
 from src.services.signal_dashboard_service import dashboard_signals
 from src.services.strategy_registry import normalize_strategy_params
 from src.services.strategy_evidence_service import strategy_evidence
+from src.services.research_read_service import sealed_backtests, sealed_windows
 
 log = logging.getLogger(__name__)
 
@@ -115,22 +116,23 @@ def _paper_data(db: Session, configuration_errors: dict) -> tuple[dict, dict]:
     }, dict(summary._mapping)
 
 
-def _activity(db: Session) -> list[dict]:
+def _activity(db: Session, hidden_runs, hidden_experiments) -> list[dict]:
     events = []
     # Four independently bounded sources; a run is represented once, never again as a job.
     for mode in ("backtest", "paper"):
         rows = db.execute(select(StrategyRun.id, StrategyRun.status, StrategyRun.finished_at, Strategy.name, Strategy.strategy_type)
             .join(Strategy, Strategy.id == StrategyRun.strategy_id)
-            .where(StrategyRun.mode == mode, StrategyRun.status.in_(["completed", "failed", "cancelled"]), StrategyRun.finished_at.is_not(None))
+            .where(StrategyRun.mode == mode, StrategyRun.id.not_in(hidden_runs) if mode == "backtest" else True,
+                   StrategyRun.status.in_(["completed", "failed", "cancelled"]), StrategyRun.finished_at.is_not(None))
             .order_by(StrategyRun.finished_at.desc(), StrategyRun.id.desc()).limit(20))
         for r in rows:
             events.append(dict(id=f"run:{r.id}", category=mode, status=r.status, name=r.name, strategy_type=str(r.strategy_type),
                 occurred_at=_utc(r.finished_at), href=f"/backtests/{r.id}" if mode == "backtest" else "/paper-trading"))
     for r in db.execute(select(ResearchExperiment.id, ResearchExperiment.status, ResearchExperiment.finished_at)
-        .where(ResearchExperiment.finished_at.is_not(None))
+        .where(ResearchExperiment.finished_at.is_not(None), ResearchExperiment.id.not_in(hidden_experiments))
         .order_by(ResearchExperiment.finished_at.desc(), ResearchExperiment.id.desc()).limit(20)):
         events.append(dict(id=f"experiment:{r.id}", category="research", status=r.status, name=str(r.id),
-            occurred_at=_utc(r.finished_at), href=f"/research/{r.id}"))
+            occurred_at=_utc(r.finished_at), href=f"/research/experiments/{r.id}"))
     for r in db.execute(select(Strategy.id, Strategy.name, Strategy.created_at, Strategy.updated_at)
         .order_by(Strategy.updated_at.desc(), Strategy.id.desc()).limit(20)):
         events.append(dict(id=f"strategy:{r.id}", category="strategy", status="updated" if r.updated_at != r.created_at else "created",
@@ -150,23 +152,25 @@ def build_dashboard_overview(db: Session, *, research: dict, scheduler: dict, ch
             normalize_strategy_params(strategy.strategy_type, strategy.params)
         except (TypeError, ValueError) as exc:
             configuration_errors[strategy.id] = str(exc)
+    hidden_runs, hidden_experiments = sealed_backtests(db, sealed_windows(db))
     # Waiting means a trial has not entered the durable queue, not every queued trial.
-    waiting = _count(db, ExperimentTrial, ExperimentTrial.status == "queued", ExperimentTrial.backtest_run_id.is_(None))
+    waiting = _count(db, ExperimentTrial, ExperimentTrial.status == "queued", ExperimentTrial.backtest_run_id.is_(None),
+                     ExperimentTrial.experiment_id.not_in(hidden_experiments))
     run_counts = db.execute(select(
         _sum(StrategyRun.status == "completed").label("completed"),
         _sum(StrategyRun.status == "failed").label("failed"),
         func.max(case((StrategyRun.status == "failed", StrategyRun.finished_at))).label("failed_at"),
-    ).where(StrategyRun.mode == "backtest", StrategyRun.finished_at >= since)).one()
+    ).where(StrategyRun.mode == "backtest", StrategyRun.finished_at >= since, StrategyRun.id.not_in(hidden_runs))).one()
     experiments = db.execute(select(func.count().label("total"),
         _sum(ResearchExperiment.status == "running").label("running"),
         _sum(and_(ResearchExperiment.status.in_(["failed", "partially_failed"]), ResearchExperiment.finished_at >= since)).label("failed"),
         func.max(case((and_(ResearchExperiment.status.in_(["failed", "partially_failed"]), ResearchExperiment.finished_at >= since), ResearchExperiment.finished_at))).label("failed_at"),
-    )).one()
+    ).where(ResearchExperiment.id.not_in(hidden_experiments))).one()
     candidates = db.execute(select(
         _sum(ExperimentCandidate.pareto_rank.is_not(None)).label("evaluated"),
         _sum(ExperimentCandidate.aggregate_metrics["verification"]["status"].as_string() == "completed").label("verified"),
         func.count(func.distinct(ExperimentCandidate.promoted_strategy_id)).label("promoted"),
-    )).one()
+    ).where(ExperimentCandidate.experiment_id.not_in(hidden_experiments))).one()
     paper, paper_alerts = _paper_data(db, configuration_errors)
     paper_strategies = db.scalar(select(func.count(func.distinct(StrategyAllocation.strategy_id)))
         .join(StrategyPortfolio, StrategyPortfolio.name == StrategyAllocation.portfolio_name)
@@ -239,5 +243,6 @@ def build_dashboard_overview(db: Session, *, research: dict, scheduler: dict, ch
                           failed_backtests_last_24h=run_counts.failed, failed_research_last_24h=experiments.failed),
         research_progress=dict(experiments=experiments.total, evaluated_candidates=candidates.evaluated,
                                verified_candidates=candidates.verified, promoted_strategies=candidates.promoted, paper_strategies=paper_strategies),
-        strategy_evidence=strategy_evidence(db, strategies[:10], configuration_errors), paper_summary=paper, alerts=alerts, activity=_activity(db),
+        strategy_evidence=strategy_evidence(db, strategies[:10], configuration_errors, visibility=(hidden_runs, hidden_experiments)),
+        paper_summary=paper, alerts=alerts, activity=_activity(db, hidden_runs, hidden_experiments),
     )

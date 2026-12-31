@@ -60,7 +60,7 @@ test('workspace tabs preserve independent routes, buffers, history and lazy rest
   await tabs().nth(1).locator('[data-research-status=executing]').waitFor();
   assert.equal(await tabs().nth(1).locator('[data-research-status]').getAttribute('data-tone'),'accent');
   assert.equal(await tabs().nth(0).locator('[data-research-status]').count(),1);
-  assert(!await page.evaluate(()=>sessionStorage.getItem('quant.workspace.tabs.v1').includes('researchNotice')));
+  assert(!await page.evaluate(()=>localStorage.getItem('quant.workspace.tabs.v1').includes('researchNotice')));
   await tabs().nth(0).click();
   await page.waitForFunction(id=>document.querySelector('[data-workspace-tab]:not([hidden])')?.getAttribute('data-workspace-tab')===id,firstId);
   assert.equal(await active().locator('textarea').first().inputValue(),'first unsent question');
@@ -73,8 +73,8 @@ test('workspace tabs preserve independent routes, buffers, history and lazy rest
   await recentOrder([F.topic.id,secondTopic.id]);
   await tabs().nth(1).click();await page.waitForFunction(id=>document.querySelector('[data-workspace-tab]:not([hidden])')?.getAttribute('data-workspace-tab')===id,secondId);assert.equal(await active().locator('textarea').first().inputValue(),'second unsent question');
   // Use existing navigation links (not a document reload) to open the other workspaces.
-  await active().locator('details').filter({has:page.locator('a[href="/backtests"]')}).locator('summary').click();
   await active().locator('a[href="/backtests"]').first().click();
+  await active().locator('a[href="/backtests?manage=1"]').first().click();
   await active().locator(`a[href="/backtests/${F.run.id}"]`).first().click();await waitActive(`/backtests/${F.run.id}`);
   await active().getByRole('heading',{level:1}).waitFor();
   await tabs().filter({hasText:'回测'}).first().click();await waitActive('/backtests');
@@ -138,6 +138,7 @@ test('a save finishing in a hidden editor replaces its tab without stealing focu
    const req=route.request(),url=new URL(req.url());
    const headers={'access-control-allow-origin':base,'access-control-allow-credentials':'true','access-control-allow-headers':'Content-Type,X-Research-CSRF,Idempotency-Key','access-control-allow-methods':'GET,POST,OPTIONS','content-type':'application/json'};
    if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
+   if(url.pathname==='/api/research/browser-session')return route.fulfill({status:200,headers,body:JSON.stringify({csrf_token:'fixture'})});
    if(req.method()==='POST'&&url.pathname===`/api/strategies/${F.strategy.id}/versions`){writes.push(url.pathname);posted();await released;return route.fulfill({status:200,headers,body:JSON.stringify(saved)});}
    if(req.method()!=='GET'){writes.push('unexpected '+url.pathname);return route.abort();}
    let body;
@@ -196,7 +197,7 @@ test('dialog edits survive tab changes; keyboard selection and close fallback st
   await page.waitForFunction(()=>document.querySelector('[data-workspace-tab]:not([hidden])')?.getAttribute('data-workspace-href')==='/dashboard');
   assert.equal(await tabs().count(),1);
   await page.getByRole('tab',{selected:true}).press('Delete');
-  await page.waitForFunction(()=>document.querySelector('[data-workspace-tab]:not([hidden])')?.getAttribute('data-workspace-href')==='/research');
+  await page.waitForFunction(()=>document.querySelector('[data-workspace-tab]:not([hidden])')?.getAttribute('data-workspace-href')==='/');
   assert.equal(await tabs().count(),1);
   assert.equal(requests.filter(r=>r.method!=='GET'&&r.p!=='/api/research/browser-session').length,0);assert.deepEqual(errors,[]);
  }finally{await browser.close();}

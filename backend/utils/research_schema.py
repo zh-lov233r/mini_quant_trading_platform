@@ -5,8 +5,9 @@ from sqlalchemy.schema import CreateTable,CreateIndex
 from sqlalchemy.dialects import postgresql
 from src.core.db import engine
 from src.models.tables import (ResearchProject,ResearchTopic,ResearchPlan,ResearchStep,AITask,ResearchConclusion,
-    ResearchOperation,ResearchAudit,ResearchWorkerHeartbeat)
-MODELS=(ResearchProject,ResearchTopic,ResearchPlan,ResearchStep,AITask,ResearchConclusion,ResearchOperation,ResearchAudit,ResearchWorkerHeartbeat)
+    ResearchOperation,ResearchAudit,ResearchWorkerHeartbeat,ParameterExploration,ResearchRetention,StrategyVersionEvent,
+    ResearchPortfolioRun)
+MODELS=(ResearchPortfolioRun,ResearchProject,ResearchTopic,ResearchPlan,ResearchStep,AITask,ResearchConclusion,ResearchOperation,ResearchAudit,ResearchWorkerHeartbeat,ParameterExploration,ResearchRetention,StrategyVersionEvent)
 
 
 def ddl():

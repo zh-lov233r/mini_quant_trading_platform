@@ -41,6 +41,7 @@ class RuntimeStrategyParams(TypedDict):
 
 
 class RuntimeStrategy(TypedDict):
+    profile_signal_dates: NotRequired[list[int]]
     strategy_id: str
     strategy_key: str
     display_name: str
@@ -75,6 +76,8 @@ class MarketSnapshot(HistoryBar, total=False):
     entry_trade_date: date | None
     position_holding_days: int | None
     entry_signal_features: dict[str, Any] | None
+    pattern_raw_splits: list[tuple[int, float]]
+    pattern_setup_factor: float
     recent_bars: list[HistoryBar]
     instrument_id: int
     sma_10: float | None

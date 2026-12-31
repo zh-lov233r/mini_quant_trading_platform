@@ -24,9 +24,11 @@ class PostgresColumnarContractTests(unittest.TestCase):
                     cursor.execute(sql.SQL('CREATE TEMP TABLE daily_features (instrument_id bigint, dt_ny date, {}) ON COMMIT DROP').format(
                         sql.SQL(',').join(sql.SQL('{} double precision').format(sql.Identifier(name)) for name in FEATURE_FIELDS)))
                     cursor.execute('CREATE TEMP TABLE eod_bars (instrument_id bigint, dt_ny date, ts_utc timestamptz, open_fa float8, open_u float8, high_fa float8, high_u float8, low_fa float8, low_u float8, close_fa float8, close_u float8, volume bigint) ON COMMIT DROP')
+                    cursor.execute("CREATE TEMP TABLE instruments(id bigint, listed_at date) ON COMMIT DROP")
+                    cursor.execute("INSERT INTO instruments VALUES (1, NULL), (2, '2025-01-02')")
                     # Instrument 1's exact predecessor is years before the window.
                     # Jan 3 has a feature but no bar; Jan 4 must still use it.
-                    for identity, day, value in [(1,'2020-01-01',10),(1,'2025-01-02',20),(1,'2025-01-03',30),(1,'2025-01-04',40),(2,'2025-01-02',50)]:
+                    for identity, day, value in [(1,'2020-01-01',10),(1,'2025-01-02',20),(1,'2025-01-03',30),(1,'2025-01-04',40),(2,'2025-01-01',45),(2,'2025-01-02',50)]:
                         cursor.execute(sql.SQL('INSERT INTO daily_features (instrument_id,dt_ny,{}) VALUES (%s,%s,{})').format(
                             sql.SQL(',').join(map(sql.Identifier, PREVIOUS_FIELDS)),
                             sql.SQL(',').join(sql.Placeholder() for _ in PREVIOUS_FIELDS)),

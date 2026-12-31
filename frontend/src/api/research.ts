@@ -1,4 +1,6 @@
 import http from "@/api/client";
+import { researchBrowser } from "./research-browser";
+import type { StrategyReplay } from "@/types/strategy";
 import type {
   ExperimentCandidate,
   ExperimentRound,
@@ -7,6 +9,12 @@ import type {
   ResearchWorkerStatus,
 } from "@/types/research";
 import type { BacktestDeleteResult } from "@/types/backtest";
+
+export function replayResearchBacktest(topicId: string, runId: string, key: string) {
+  return researchBrowser<StrategyReplay>(`/api/research/topics/${encodeURIComponent(topicId)}/replays`, {
+    method: "POST", headers: { "Idempotency-Key": key }, body: JSON.stringify({ run_id: runId }),
+  });
+}
 
 export function listResearchExperiments(): Promise<ResearchExperiment[]> {
   return http<ResearchExperiment[]>("/api/research/experiments", { method: "GET" });
@@ -42,11 +50,18 @@ export function researchArtifactUrl(id: string, kind: ResearchArtifactKind): str
   return `/api/research/experiments/${encodeURIComponent(id)}/report-artifacts/${kind}`;
 }
 
+async function readExperimentRows<T>(id:string,section:"trials"|"candidates"):Promise<T[]> {
+  const rows:T[]=[];
+  const limit=250;
+  while(true){
+    const page=await http<T[]>(`/api/research/experiments/${encodeURIComponent(id)}/${section}?offset=${rows.length}&limit=${limit}`,{method:"GET"});
+    rows.push(...page);
+    if(page.length<limit)return rows;
+  }
+}
+
 export function listExperimentTrials(id: string): Promise<ExperimentTrial[]> {
-  return http<ExperimentTrial[]>(
-    `/api/research/experiments/${encodeURIComponent(id)}/trials`,
-    { method: "GET" },
-  );
+  return readExperimentRows<ExperimentTrial>(id,"trials");
 }
 
 export function listExperimentRounds(id: string): Promise<ExperimentRound[]> {
@@ -57,10 +72,8 @@ export function listExperimentRounds(id: string): Promise<ExperimentRound[]> {
 }
 
 export function listExperimentCandidates(id: string): Promise<ExperimentCandidate[]> {
-  return http<ExperimentCandidate[]>(
-    `/api/research/experiments/${encodeURIComponent(id)}/candidates`,
-    { method: "GET" },
-  );
+  return readExperimentRows<ExperimentCandidate>(id,"candidates").then(rows=>
+    rows.sort((a,b)=>(a.paretoRank??Infinity)-(b.paretoRank??Infinity)||a.paramsHash.localeCompare(b.paramsHash)));
 }
 
 export function deleteResearchBacktest(

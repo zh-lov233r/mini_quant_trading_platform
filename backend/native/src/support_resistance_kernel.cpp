@@ -569,8 +569,11 @@ void hydrate_support_resistance_symbol_state(sr::SymbolState& state, const py::d
     const py::object births = value_for(payload, "frozen_zone_births");
     if (!births.is_none()) {
         state.replay_frozen_geometry = true;
-        for (const py::handle raw : py::reinterpret_borrow<py::iterable>(births))
-            state.frozen_zone_births.push_back(zone_from_python(raw));
+        for (const py::handle raw : py::reinterpret_borrow<py::iterable>(births)) {
+            auto zone = zone_from_python(raw);
+            zone.timeline_effective_from_ordinal = ordinal(value_for(raw, "effective_from"));
+            state.frozen_zone_births.push_back(std::move(zone));
+        }
     }
     const py::object zone_timeline = value_for(payload, "zone_timeline");
     if (!zone_timeline.is_none()) {

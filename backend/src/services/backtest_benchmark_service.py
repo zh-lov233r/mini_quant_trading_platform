@@ -86,7 +86,9 @@ def equity_statistics(equity_points, initial_cash):
     else:
         reasons.update(sharpe="insufficient_return_observations", sortino="insufficient_return_observations")
     annualized_return = None
-    if equity_points and initial_cash > 0:
+    if equity_points and equity_points[-1] <= 0:
+        reasons["annualized_return"] = "nonpositive_terminal_equity"
+    elif equity_points and initial_cash > 0:
         annualized_return = (equity_points[-1] / initial_cash) ** (252 / max(len(equity_points) - 1, 1)) - 1
     else:
         reasons["annualized_return"] = "no_equity_observations"

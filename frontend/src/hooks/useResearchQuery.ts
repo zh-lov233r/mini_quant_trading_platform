@@ -3,7 +3,7 @@ import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** One request at a time; obsolete routes and hidden/terminal pages never poll. */
-export function useResearchQuery<T>(fetcher: () => Promise<T>, terminal: (data: T) => boolean, enabled = true, {refreshOnVisible=false} = {}) {
+export function useResearchQuery<T>(fetcher: () => Promise<T>, terminal: (data: T) => boolean, enabled = true, {refreshOnVisible=false, pollMs=5000}: {refreshOnVisible?:boolean;pollMs?:number|((data:T|null)=>number)} = {}) {
   const enabledRef=useRef(enabled);enabledRef.current=enabled;
   const active = useWorkspaceActive(); const activeRef = useRef(active); activeRef.current = active;
   const [data, setData] = useState<T | null>(null); const [error, setError] = useState('');
@@ -29,15 +29,18 @@ export function useResearchQuery<T>(fetcher: () => Promise<T>, terminal: (data: 
     const epoch = ++generation.current; dataRef.current = null; stopPolling.current = false; setData(null); setError(''); if (activeRef.current) void refresh();
     return () => { generation.current = epoch + 1; };
   }, [refresh]);
+  const intervalMs = typeof pollMs === "function" ? pollMs(data) : pollMs;
+  useEffect(() => {
+    if (active && enabled && !document.hidden) void refresh();
+  }, [refresh, active, enabled]);
   useEffect(() => {
     if (!active || !enabled) return;
     const poll = () => { if (!stopPolling.current && !document.hidden && (!dataRef.current || !terminalRef.current(dataRef.current))) void refresh(); };
-    if (!document.hidden) void refresh();
     const visible = refreshOnVisible ? () => {
       if (!document.hidden && !stopPolling.current) void refresh();
     } : poll;
-    const timer = window.setInterval(poll, 5000); document.addEventListener('visibilitychange', visible);
+    const timer = window.setInterval(poll, intervalMs); document.addEventListener('visibilitychange', visible);
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
-  }, [refresh, active, enabled, refreshOnVisible]);
+  }, [refresh, active, enabled, refreshOnVisible, intervalMs]);
   return { data, error, loading, refresh };
 }

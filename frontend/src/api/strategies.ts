@@ -1,4 +1,5 @@
 import http, { API_BASE, readApiError } from "@/api/client";
+import { detectLocale } from "@/i18n";
 import {researchBrowser} from './research-browser';
 import type {
   StrategyCatalogItem,
@@ -16,6 +17,11 @@ import type {
   StrategyOriginKind,
   StrategyType,
   StrategyUsage,
+  StrategyHistory,
+  StrategyRef,
+  StrategyMergePreview,
+  StrategyMergeSide,
+  StrategyReplay,
 } from "@/types/strategy";
 
 export const STRATEGY_DELETE_CLOSE_REQUIRED_PREFIX =
@@ -70,7 +76,15 @@ export function validateStrategy(payload: StrategyCreate): Promise<StrategyValid
   });
 }
 
-export function listStrategies(options?: { currentOnly?: boolean }): Promise<StrategyOut[]> {
+export async function listStrategies(options?: { currentOnly?: boolean; includeVersions?: boolean }): Promise<StrategyOut[]> {
+  if (options?.includeVersions) {
+    const result: StrategyOut[] = [];
+    for (let offset=0; ; offset+=500) {
+      const rows=await http<StrategyOut[]>(`/api/strategies?limit=500&offset=${offset}`, {method:"GET"});
+      result.push(...rows);
+      if (rows.length<500) return result;
+    }
+  }
   return http<StrategyOut[]>(`/api/strategies${options?.currentOnly ? "?current_only=true" : ""}`, { method: "GET" });
 }
 
@@ -133,14 +147,36 @@ export function listStrategyVersions(strategyId: string): Promise<StrategyOut[]>
 export function createStrategyVersion(
   strategyId: string, payload: StrategyVersionCreate, idempotencyKey: string,
 ): Promise<StrategyOut> {
-  return http<StrategyOut>(`/api/strategies/${encodeURIComponent(strategyId)}/versions`, {
-    method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey }, body: JSON.stringify(payload),
+  return versionAction<StrategyOut>(strategyId, "versions", payload, idempotencyKey);
+}
+
+function versionAction<T>(id: string, action: string, payload: unknown, key: string = crypto.randomUUID()) {
+  return researchBrowser<T>(`/api/strategies/${encodeURIComponent(id)}/${action}`, {
+    method: "POST", headers: { "Idempotency-Key": key, "Accept-Language": detectLocale() }, body: JSON.stringify(payload),
   });
 }
 
-export function setCurrentStrategy(strategyId: string): Promise<StrategyOut> {
-  return http<StrategyOut>(`/api/strategies/${encodeURIComponent(strategyId)}/set-current`, { method: "POST" });
-}
+export const getStrategyHistory = (id: string) =>
+  http<StrategyHistory>(`/api/strategies/${encodeURIComponent(id)}/history`, { method: "GET" });
+export const addStrategyRef = (id: string, kind: StrategyRef["kind"], name: string) =>
+  versionAction<{ok: boolean}>(id, "refs", { kind, name });
+export const upgradeStrategy = (id: string, message: string, params: Record<string, unknown>) =>
+  versionAction<StrategyOut>(id, "upgrade", { message, params });
+export const revertStrategy = (mainId: string, source_id: string, message: string) =>
+  versionAction<StrategyOut>(mainId, "revert", { source_id, message });
+export const previewStrategyMerge = (mainId: string, branch: string, ai = false) =>
+  versionAction<StrategyMergePreview>(mainId, "merge-preview", { branch, ai });
+export const mergeStrategy = (mainId: string, branch: string, preview: StrategyMergePreview,
+  choices: Record<string, StrategyMergeSide>, message: string) =>
+  versionAction<StrategyOut>(mainId, "merge", {
+    branch, source_id: preview.source_id, base_id: preview.base_id, choices, message,
+  });
+export const admitStrategy = (id: string, expected_main_id: string | null, message: string) =>
+  versionAction<StrategyOut>(id, "admit", { expected_main_id, message });
+export const setCurrentStrategy = (id: string, preview_token: string, message: string) =>
+  versionAction<StrategyOut>(id, "set-current", { preview_token, message });
+export const replayStrategy = (id: string, run_id: string, action: "verify" | "replay") =>
+  versionAction<StrategyReplay>(id, action, { run_id });
 
 export function updateStrategyStatus(strategyId: string, status: StrategyStatus): Promise<StrategyOut> {
   return http<StrategyOut>(`/api/strategies/${encodeURIComponent(strategyId)}/status`, {

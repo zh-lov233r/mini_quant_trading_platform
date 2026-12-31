@@ -186,6 +186,7 @@ export default function StrategiesPage() {
                 <td className={terminal.nowrap}>{formatDateTime(family.updated_at, locale)}</td>
                 <td><div className={terminal.actions}>
                   <Link className={buttonClassName("ghost")} href={`/strategies/${targetId}`}>{isZh ? "查看详情" : "View Details"}</Link>
+                  <Link className={buttonClassName("ghost")} href={`/strategies/${targetId}?section=history`}>{copy.history}</Link>
                   {item && !item.execution_unavailable_reason && <Link className={buttonClassName("ghost")} href={`/strategies/${targetId}/edit`}>{copy.createVersion}</Link>}
                   <Link className={buttonClassName("ghost")} href={`/strategies/new?cloneFrom=${encodeURIComponent(targetId)}`}>{copy.copyIndependent}</Link>
                   <Link className={buttonClassName("ghost")} href={`/strategies/${targetId}?section=evidence`}>{copy.viewEvidence}</Link>

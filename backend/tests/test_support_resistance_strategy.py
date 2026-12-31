@@ -2255,6 +2255,33 @@ class SupportResistancePersistenceTests(unittest.TestCase):
                 {"OTHER", "TEST"},
             )
 
+            # A reused ticker must not mix two securities in the lifecycle view.
+            db.add_all([
+                SupportResistanceRunEvent(
+                    run_id=run.id, materialization_id=linked.materialization_id,
+                    instrument_id=2, symbol="TEST", event_type="candidate",
+                    event_date=date(2025, 1, 13), zone_key="zone", payload={},
+                ),
+                SupportResistanceMaterializationEvent(
+                    materialization_id=linked.materialization_id, instrument_id=2,
+                    symbol="TEST", event_type="touch", event_date=date(2025, 1, 13),
+                    zone_key="zone", payload={},
+                ),
+            ])
+            db.flush()
+            by_identity = get_backtest_support_resistance(
+                run.id, db=db, symbol=None, instrument_id=1,
+                zone_key=None, start_date=None, end_date=None,
+            )
+            self.assertEqual([v["instrument_id"] for v in by_identity.zone_versions], [1])
+            self.assertEqual([v["instrument_id"] for v in by_identity.regime_intervals], [1])
+            self.assertEqual([v["instrument_id"] for v in by_identity.events], [1, 1])
+            missing = get_backtest_support_resistance(
+                run.id, db=db, symbol=None, instrument_id=3,
+                zone_key=None, start_date=None, end_date=None,
+            )
+            self.assertEqual((missing.zone_versions, missing.regime_intervals, missing.events), ([], [], []))
+
             no_symbol_match = get_backtest_support_resistance(
                 run.id,
                 db=db,

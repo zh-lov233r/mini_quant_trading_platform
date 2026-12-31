@@ -1,4 +1,24 @@
-import type { BacktestSignalOut, SupportResistanceZoneVersionOut } from "@/types/backtest";
+import type { BacktestSignalOut, SupportResistanceBacktestOut, SupportResistanceZoneVersionOut } from "@/types/backtest";
+
+/** An audit may use the instrument's final ticker even for pre-rename dates. */
+export function lifecycleAuditMatchesSecurity(
+  detail: SupportResistanceBacktestOut, instrumentId: number | null | undefined, symbol: string,
+): boolean {
+  const identities = new Set<number | null>();
+  for (const rows of [detail.zone_versions, detail.events, detail.regime_intervals]) {
+    for (const row of rows) {
+      if (row.instrument_id !== null && (!Number.isSafeInteger(row.instrument_id) || row.instrument_id <= 0)) return false;
+      if (instrumentId != null) {
+        if (row.instrument_id !== instrumentId) return false;
+      } else {
+        if (row.symbol.toUpperCase() !== symbol.toUpperCase()) return false;
+        identities.add(row.instrument_id);
+        if (identities.size > 1) return false;
+      }
+    }
+  }
+  return true;
+}
 
 export function lifecycleSignalFeatures(
   signals: BacktestSignalOut[], symbol: string, action: "BUY" | "SELL", timestamp: string | null,

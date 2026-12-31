@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { BacktestSignalOut, SupportResistanceZoneVersionOut } from "@/types/backtest";
-import { lifecycleSignalFeatures, lifecycleTradeZoneKeys, lifecycleZoneBands } from "./supportResistanceLifecycle";
+import type { BacktestSignalOut, SupportResistanceBacktestOut, SupportResistanceZoneVersionOut } from "@/types/backtest";
+import { lifecycleAuditMatchesSecurity, lifecycleSignalFeatures, lifecycleTradeZoneKeys, lifecycleZoneBands } from "./supportResistanceLifecycle";
 
 const dates = ["2026-07-09", "2026-07-10", "2026-07-13", "2026-07-14"];
 function version(number: number, start: number, end: number): SupportResistanceZoneVersionOut {
   const center = 10 + start * 0.1;
   const endCenter = 10 + end * 0.1;
   return {
-    id: `v${number}`, symbol: "GRCE", zone_key: "support", version: number,
+    id: `v${number}`, instrument_id: 71, symbol: "GRCE", zone_key: "support", version: number,
     effective_from: dates[start], effective_to: dates[end], role: "support", status: "active",
     center_price: center, lower_price: center - 1, upper_price: center + 1,
     atr_width: 2, anchor_session_index: start, slope_per_session: 0.1,
@@ -24,6 +24,27 @@ function version(number: number, start: number, end: number): SupportResistanceZ
 }
 
 describe("trade-linked support/resistance history", () => {
+  it("follows an instrument through renaming and rejects mixed sources in ticker-only audits", () => {
+    const detail: SupportResistanceBacktestOut = {
+      run_id: "run", zone_versions: [version(1, 0, 1)], events: [],
+      regime_intervals: [{ version_id: "r", instrument_id: 71, symbol: "GRCE", regime: "range",
+        start_date: dates[0], end_date: dates[1], session_count: 2, reason_code: "flat", evidence: {} }],
+    };
+    expect(lifecycleAuditMatchesSecurity(detail, 71, "OLD")).toBe(true);
+    expect(lifecycleAuditMatchesSecurity(detail, 72, "GRCE")).toBe(false);
+    expect(lifecycleAuditMatchesSecurity(detail, null, "grce")).toBe(true);
+    expect(lifecycleAuditMatchesSecurity(detail, null, "OLD")).toBe(false);
+    detail.regime_intervals[0].instrument_id = 72;
+    expect(lifecycleAuditMatchesSecurity(detail, null, "GRCE")).toBe(false);
+    detail.regime_intervals[0].instrument_id = null;
+    expect(lifecycleAuditMatchesSecurity(detail, 71, "GRCE")).toBe(false);
+    expect(lifecycleAuditMatchesSecurity(detail, null, "GRCE")).toBe(false);
+    detail.zone_versions[0].instrument_id = null;
+    expect(lifecycleAuditMatchesSecurity(detail, null, "GRCE")).toBe(true);
+    detail.regime_intervals[0].instrument_id = 0;
+    expect(lifecycleAuditMatchesSecurity(detail, null, "GRCE")).toBe(false);
+  });
+
   it("separates retrospective fitting from the frozen effective segment", () => {
     const active = version(1, 2, 3);
     active.formation_geometry = version(1, 0, 2).geometry;

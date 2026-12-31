@@ -1,4 +1,5 @@
 #include "strategy_descriptor.hpp"
+#include "execution_profile.hpp"
 
 #include <pybind11/stl.h>
 
@@ -30,9 +31,9 @@ const std::vector<Descriptor>& descriptors() {
     static const std::vector<Descriptor> values = {
         {
             "trend", "Trend Following",
-            "双均线趋势策略，带成交量过滤、ATR 风控和调仓配置。", 1, 0,
+            "双均线趋势策略，带成交量过滤、ATR 风控和调仓配置。", 2, 0,
             {"open", "close", "volume", "volume_sma_20", "atr_14", "ema_15", "sma_200"},
-            R"json({"execution":{"rebalance":"daily","run_at":"close","timeframe":"1d"},"metadata":{"description":"","schema_version":1},"risk":{"max_positions":10,"position_size_pct":0.1,"stop_loss_atr":2.0,"stop_loss_pct":0.1,"take_profit_atr":4.0},"signal":{"atr_multiplier":2.0,"fast_indicator":{"kind":"ema","window":15},"min_strength_score":50.0,"price_field":"close","slow_indicator":{"kind":"sma","window":200},"trigger":"cross_over","volume_multiplier":1.5},"universe":{"selection_mode":"all_common_stock","symbols":[]}})json"
+            R"json({"execution":{"rebalance":"daily","run_at":"close","timeframe":"1d"},"metadata":{"description":"","schema_version":1},"risk":{"max_positions":10,"position_size_pct":0.1,"stop_loss_atr":2.0,"stop_loss_pct":0.1,"take_profit_atr":4.0},"signal":{"fast_indicator":{"kind":"ema","window":15},"min_strength_score":50.0,"price_field":"close","slow_indicator":{"kind":"sma","window":200},"trigger":"cross_over","volume_multiplier":1.5},"universe":{"selection_mode":"all_common_stock","symbols":[]}})json"
         },
         {
             "mean_reversion", "Mean Reversion",
@@ -42,25 +43,25 @@ const std::vector<Descriptor>& descriptors() {
         },
         {
             "momentum_breakout", "Momentum Breakout",
-            "动量突破策略，使用 20 日收益、20 日均线和成交量确认日线突破。", 1, 0,
+            "动量突破策略，使用 20 日收益、20 日均线和成交量确认日线突破。", 2, 0,
             {"open", "close", "sma_20", "ret_20d", "volume", "volume_sma_20", "atr_14"},
             R"json({"execution":{"rebalance":"daily","run_at":"close","timeframe":"1d"},"metadata":{"description":"","schema_version":1},"risk":{"max_positions":10,"position_size_pct":0.1,"stop_loss_pct":0.08,"take_profit_pct":0.2},"signal":{"breakout_buffer_pct":0.02,"exit_return_20d":0.0,"min_strength_score":50.0,"minimum_return_20d":0.1,"price_field":"close","volume_multiplier":1.5},"universe":{"selection_mode":"all_common_stock","symbols":[]}})json"
         },
         {
             "island_reversal", "Island Reversal Bottom",
-            "底部岛形反转策略，识别缩量向下衰竭缺口、放量向上突破缺口和缩量回踩缺口。", 2, 80,
+            "底部岛形反转策略，识别缩量向下衰竭缺口、放量向上突破缺口和缩量回踩缺口。", 3, 80,
             {"open", "high", "low", "close", "volume", "volume_sma_20", "atr_14", "ret_60d"},
             R"json({"execution":{"rebalance":"daily","run_at":"close","timeframe":"1d"},"metadata":{"description":"","schema_version":1},"risk":{"max_loss_pct":0.1,"max_positions":6,"position_size_pct":0.15,"stage_1_target_pct":0.2,"stage_2_target_pct":0.5,"stage_3_target_pct":1.0,"stop_loss_atr":1.5,"take_profit_atr":3.0},"signal":{"breakout_body_atr_min":0.5,"downtrend_lookback":60,"downtrend_min_drop_pct":0.15,"exhaustion_body_atr_max":1.0,"island_body_atr_max":0.5,"left_gap_min_pct":0.02,"left_volume_ratio_max":0.8,"max_island_bars":8,"min_island_bars":1,"min_strength_score":50.0,"previous_body_atr_min":0.5,"retest_volume_ratio_max":0.7,"retest_window":10,"right_gap_min_pct":0.02,"right_volume_ratio_min":1.5,"support_tolerance_pct":0.01},"universe":{"selection_mode":"all_common_stock","symbols":[]}})json"
         },
         {
             "double_bottom", "Double Bottom",
-            "双底三阶段策略，第二底不破前低，温和放量反弹、缩量回踩，并以收盘放量突破颈线确认。", 2, 151,
+            "双底三阶段策略，第二底不破前低，温和放量反弹、缩量回踩，并以收盘放量突破颈线确认。", 3, 151,
             {"open", "high", "low", "close", "volume", "volume_sma_20", "atr_14", "ret_60d"},
             R"json({"execution":{"rebalance":"daily","run_at":"close","timeframe":"1d"},"metadata":{"description":"","schema_version":1},"risk":{"max_loss_pct":0.08,"max_positions":6,"position_size_pct":0.15,"stage_1_target_pct":0.2,"stage_2_target_pct":0.5,"stage_3_target_pct":1.0,"stop_loss_atr":1.5,"take_profit_atr":3.0},"signal":{"bottom_tolerance_pct":0.03,"breakout_buffer_pct":0.005,"breakout_volume_ratio_min":1.5,"downtrend_lookback":60,"downtrend_max_up_day_ratio":0.35,"downtrend_min_drop_pct":0.2,"downtrend_min_r_squared":0.65,"left_bottom_after_bars":1,"left_bottom_before_bars":1,"max_bottom_spacing":30,"max_breakout_bars_after_right_bottom":40,"min_bottom_spacing":5,"min_strength_score":50.0,"neckline_min_rebound_pct":0.06,"rebound_up_day_ratio_min":0.6,"rebound_volume_ratio_max":1.5,"rebound_volume_ratio_min":1.0,"retest_volume_ratio_max":0.8,"retest_window":10,"second_bottom_volume_ratio_max":0.9,"support_tolerance_pct":0.02},"universe":{"selection_mode":"all_common_stock","symbols":[]}})json"
         },
         {
             "head_shoulders_bottom", "Head and Shoulders Bottom",
-            "头肩底反转策略，分阶段识别缩量头部、右肩回踩与放量突破动态颈线。", 2, 152,
+            "头肩底反转策略，分阶段识别缩量头部、右肩回踩与放量突破动态颈线。", 4, 152,
             {"open", "high", "low", "close", "volume", "volume_sma_20", "atr_14", "ret_60d"},
             R"json({"execution":{"rebalance":"daily","run_at":"close","timeframe":"1d"},"metadata":{"algorithm_version":"confirmed-pivots-v2","description":"","schema_version":1},"risk":{"max_loss_pct":0.08,"max_positions":6,"position_size_pct":0.15,"stage_1_target_pct":0.2,"stage_2_target_pct":0.5,"stage_3_target_pct":1.0,"stop_loss_atr":1.5,"take_profit_atr":3.0},"signal":{"breakout_buffer_pct":0.005,"breakout_volume_ratio_min":1.5,"downtrend_lookback":60,"downtrend_min_drop_pct":0.2,"head_depth_min_pct":0.05,"head_volume_ratio_max":0.8,"max_segment_bars":40,"min_segment_bars":5,"min_strength_score":50.0,"pivot_left_bars":2,"pivot_right_bars":2,"platform_bars":5,"platform_drift_atr_max":1.0,"platform_range_atr_max":3.0,"rebound_volume_ratio_max":1.5,"rebound_volume_ratio_min":1.0,"right_shoulder_volume_ratio_max":0.9,"shoulder_tolerance_pct":0.05},"universe":{"selection_mode":"all_common_stock","symbols":[]}})json"
         },
@@ -78,7 +79,7 @@ const std::vector<Descriptor>& descriptors() {
         },
         {
             "support_resistance", "Support / Resistance Zones",
-            "根据已确认的同类枢轴拟合支撑/压力区，并交易符合条件的支撑反弹。", 12, 163,
+            "根据已确认的同类枢轴拟合支撑/压力区，并交易符合条件的支撑反弹。", 13, 163,
             {"open", "high", "low", "close", "volume", "volume_sma_20", "atr_14"},
             R"json({"execution":{"rebalance":"daily","run_at":"close","timeframe":"1d"},"metadata":{"algorithm_version":"pivot-slope-regime-v3","description":"","price_semantics":"forward_adjusted_preferred_unadjusted_fallback","schema_version":1},"risk":{"break_even_at_r":1.0,"market_filter_enabled":false,"market_filter_symbol":"SPY","max_holding_days":40,"max_loss_pct":0.08,"max_positions":6,"min_reward_risk":1.5,"position_size_pct":0.15,"risk_per_trade_pct":0.005,"stop_cooldown_sessions":5,"stop_loss_atr":1.5,"take_profit_atr":3.0},"signal":{"bounce_confirmation_atr":0.25,"decay_half_life":60,"detection_window":120,"line_inlier_tolerance_atr":0.75,"max_abs_slope_atr_per_session":0.25,"max_zones_per_kind":3,"min_line_pivots":2,"min_strength_score":50.0,"pivot_left_bars":3,"pivot_right_bars":3,"pivot_tolerance_atr":0.05,"support_bounce_enabled":true,"zone_half_width_atr":0.5},"universe":{"selection_mode":"all_common_stock","symbols":[]}})json"
         },
@@ -99,6 +100,13 @@ const Descriptor& descriptor(const std::string& type) {
 
 py::dict parse_json_object(const char* value) {
     return py::module_::import("json").attr("loads")(value).cast<py::dict>();
+}
+
+py::dict default_params(const Descriptor& value) {
+    py::dict params = parse_json_object(value.defaults_json);
+    if (!execution_profile::options(value.strategy_type).empty())
+        py::cast<py::dict>(params["signal"])["execution_profile"] = "off";
+    return params;
 }
 
 void merge_dict(py::dict& target, const py::dict& incoming) {
@@ -293,6 +301,7 @@ void validate_common(const std::string& type, py::dict& normalized, const py::di
     if (strength < 0.0 || strength > 100.0) {
         throw std::invalid_argument("signal.min_strength_score must be within [0, 100]");
     }
+    signal["min_strength_score"] = strength;
     positive_integer(risk, "max_positions", "risk.max_positions");
     const double position_size = finite_number(risk, "position_size_pct", "risk.position_size_pct");
     if (position_size <= 0.0 || position_size > 1.0) {
@@ -323,13 +332,15 @@ void validate_common(const std::string& type, py::dict& normalized, const py::di
             throw std::invalid_argument("signal.lookback_window must be one of: 5, 10, 20");
         }
     }
-    if (type == "support_resistance") {
+    if (type == "trend" || type == "support_resistance") {
         const auto declared_signal = py::cast<py::dict>(defaults["signal"]);
         for (const auto& [key, value] : signal) {
             if (!declared_signal.contains(key)) {
                 throw std::invalid_argument("unknown signal parameter: " + py::cast<std::string>(py::str(key)));
             }
         }
+    }
+    if (type == "support_resistance") {
         for (const char* key : {"min_line_pivots", "decay_half_life"}) {
             positive_integer(signal, key, std::string("signal.") + key);
         }
@@ -401,7 +412,7 @@ void validate_common(const std::string& type, py::dict& normalized, const py::di
         const auto declared_signal = py::cast<py::dict>(defaults["signal"]);
         for (const auto& [raw_key, value] : signal) {
             const std::string key = py::cast<std::string>(raw_key);
-            if (key == "min_strength_score") continue;
+            if (key == "min_strength_score" || key == "execution_profile") continue;
             if (py::isinstance<py::int_>(declared_signal[raw_key])) {
                 positive_integer(signal, key.c_str(), "signal." + key);
                 continue;
@@ -455,7 +466,7 @@ void validate_common(const std::string& type, py::dict& normalized, const py::di
 py::list strategy_catalog() {
     py::list result;
     for (const Descriptor& value : descriptors()) {
-        py::dict defaults = parse_json_object(value.defaults_json);
+        py::dict defaults = default_params(value);
         py::dict item;
         item["strategy_type"] = value.strategy_type;
         item["label"] = value.label;
@@ -464,7 +475,12 @@ py::list strategy_catalog() {
         item["algorithm_revision"] = value.revision;
         item["history_length"] = value.history_length;
         item["required_features"] = value.features;
-        item["parameter_schema"] = schema_for(defaults, "", value.revision == 2);
+        item["parameter_schema"] = schema_for(defaults, "", py::cast<py::dict>(defaults["risk"]).contains("stage_1_target_pct"));
+        const auto choices = execution_profile::options(value.strategy_type);
+        if (!choices.empty()) {
+            py::dict schema = py::cast<py::dict>(item["parameter_schema"]);
+            schema["properties"]["signal"]["properties"]["execution_profile"]["enum"] = py::cast(choices);
+        }
         result.append(std::move(item));
     }
     return result;
@@ -474,11 +490,12 @@ py::dict normalize_strategy_params(
     const std::string& strategy_type,
     const py::dict& params
 ) {
-    py::dict defaults = parse_json_object(descriptor(strategy_type).defaults_json);
+    py::dict defaults = default_params(descriptor(strategy_type));
     py::dict normalized = py::module_::import("copy").attr("deepcopy")(defaults).cast<py::dict>();
     merge_dict(normalized, params);
     validate_declared_types(defaults, normalized);
     validate_common(strategy_type, normalized, defaults);
+    execution_profile::find(strategy_type, py::cast<py::dict>(normalized["signal"]));
     return normalized;
 }
 

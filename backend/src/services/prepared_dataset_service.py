@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
 import shutil
 from typing import Any, Callable, Iterator
 from uuid import uuid4
@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 
-PREPARED_DATASET_SCHEMA_VERSION = "v5"
+PREPARED_DATASET_SCHEMA_VERSION = "v6"
 PREPARED_READ_PATH_REVISION = "binary-shards-4"
 PREPARED_INTEGER_FIELDS = (
     "session_index", "instrument_id", "ts_us", "dt_ordinal", "symbol_id",
@@ -38,7 +38,7 @@ PREPARED_DATE_SENTINEL = np.iinfo(np.int64).min
 
 @dataclass(slots=True)
 class PreparedDataset:
-    """Two Fortran-order arrays plus dictionary sidecars for the v5 dataset.
+    """Two Fortran-order arrays plus dictionary sidecars for the prepared dataset.
 
     Prepared caches use read-only arrays (memory-mapped outside Windows). Paper evaluation uses the same schema
     in ordinary in-memory NumPy arrays.
@@ -335,7 +335,15 @@ class PreparedDatasetCache:
                 del dataset, integers, floats
                 if directory.exists():
                     self._remove_directory(directory)
-                os.replace(temporary, directory)
+                # Short-lived Windows file handles can block directory publication.
+                for delay in (0.02, 0.08, 0.32, None):
+                    try:
+                        os.replace(temporary, directory)
+                        break
+                    except PermissionError as exc:
+                        if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                            raise
+                        sleep(delay)
             finally:
                 if temporary.exists():
                     self._remove_directory(temporary)
@@ -379,7 +387,7 @@ class PreparedDatasetCache:
         if shards.is_dir():
             removed += PreparedDatasetCache(shards).invalidate_all()
         for directory in sorted(self.root.iterdir()):
-            if not directory.is_dir() or directory.suffix not in {".v3", ".v4", ".v5"}:
+            if not directory.is_dir() or directory.suffix not in {".v3", ".v4", ".v5", "." + PREPARED_DATASET_SCHEMA_VERSION}:
                 continue
             shutil.rmtree(directory)
             removed += 1

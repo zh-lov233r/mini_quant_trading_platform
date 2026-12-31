@@ -11,6 +11,11 @@ from sqlalchemy.orm import Session
 
 from src.api.backtests import BacktestCreate, create_backtest, get_backtest_worker_status
 from src.models.tables import BacktestJob, BacktestWorkerManager, Base, StockBasket, Strategy
+from src.services.strategy_registry import build_strategy_catalog
+
+
+TREND_REVISION = next(item["algorithm_revision"] for item in build_strategy_catalog()
+                      if item["strategy_type"] == "trend")
 
 
 class BacktestWorkerStatusApiTests(unittest.TestCase):
@@ -103,7 +108,7 @@ class BacktestWorkerStatusApiTests(unittest.TestCase):
             strategy_key="offline-queue-test",
             name="offline queue test",
             strategy_type="trend",
-            algorithm_revision=1,
+            algorithm_revision=TREND_REVISION,
             params={},
             status="active",
             version=1,
@@ -130,7 +135,7 @@ class BacktestWorkerStatusApiTests(unittest.TestCase):
             strategy_key="missing-scope-test",
             name="missing scope test",
             strategy_type="trend",
-            algorithm_revision=1,
+            algorithm_revision=TREND_REVISION,
             params={},
             status="active",
             version=1,
@@ -158,7 +163,7 @@ class BacktestWorkerStatusApiTests(unittest.TestCase):
             strategy_key="a-share-benchmark-test",
             name="A-share benchmark test",
             strategy_type="trend",
-            algorithm_revision=1,
+            algorithm_revision=TREND_REVISION,
             params={},
             status="active",
             version=1,
@@ -191,7 +196,7 @@ class BacktestWorkerStatusApiTests(unittest.TestCase):
             strategy_key="worker-capacity-test",
             name="worker capacity test",
             strategy_type="trend",
-            algorithm_revision=1,
+            algorithm_revision=TREND_REVISION,
             params={},
             status="active",
             version=1,

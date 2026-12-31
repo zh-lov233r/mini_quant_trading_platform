@@ -44,7 +44,9 @@ class ResearchControllerTests(TestCase):
         self.db=Session(self.engine,expire_on_commit=False)
         self.basket=StockBasket(name="Test",symbols=["AAPL"],status="active")
         params=next(x["defaults"] for x in build_strategy_catalog() if x["strategy_type"]=="mean_reversion")
-        self.strategy=Strategy(strategy_key="test",name="Test",strategy_type="mean_reversion",version=1,params=copy.deepcopy(params),status="draft")
+        # SQLite assigns numeric affinity to UUID. A random ID containing just
+        # digits and an exponent can otherwise come back as a float.
+        self.strategy=Strategy(id=UUID("83a3ee7d-49c4-4467-b6d3-9c1fcc37f158"),strategy_key="test",name="Test",strategy_type="mean_reversion",version=1,params=copy.deepcopy(params),status="draft")
         self.strategy.algorithm_revision=next(x['algorithm_revision'] for x in build_strategy_catalog() if x['strategy_type']=='mean_reversion')
         self.db.add_all([self.basket,self.strategy]);self.db.commit()
         self.project_id = create_project(self.db)
@@ -64,6 +66,71 @@ class ResearchControllerTests(TestCase):
         self.db.flush();finalize_adaptive_round_if_ready(self.db,e)
         self.db.commit();tick(self.db);self.db.commit()
         return self.db.scalar(select(AITask).where(AITask.step_id==step.id))
+
+    def test_batch_reserves_verification_and_blocks_partial_winner(self):
+        self.payload["batch_search"] = {"mode":"exact"}
+        self.payload["search_policy"].update(maxRounds=1,maxTrials=101)
+        self.payload["parameter_space"] = {"signal.zscore_entry":[1.,1.5,2.,2.5,3.],
+                                           "signal.min_strength_score":[0,5,10,15,20]}
+        step = self.start()
+        self.assertEqual(step.status,"running",step.error_detail)
+        exp = self.db.get(ResearchExperiment, step.experiment_id)
+        trials = list(self.db.scalars(select(ExperimentTrial)))
+        self.assertEqual(len(trials),100)
+        for trial in trials:
+            trial.status = "completed"
+        trials[-1].status = "failed"
+        self.db.flush()
+        finalize_adaptive_round_if_ready(self.db,exp)
+        self.db.commit()
+        tick(self.db)
+        self.assertEqual(step.error_code,"batch_incomplete")
+
+    def test_exact_grid_is_not_limited_by_manual_round(self):
+        self.payload["batch_search"] = {"mode":"exact"}
+        self.payload["parameter_space"] = {"signal.zscore_entry":[1.,1.5,2.,2.5,3.,3.5,3.5]}
+        self.payload["search_policy"].update(maxRounds=1,maxTrials=24)
+        with self.assertRaisesRegex(s.ResearchError,"short by 1"):
+            s.validate_plan(self.db,self.topic["id"],PlanDraft.model_validate(self.payload))
+        self.payload["search_policy"]["maxTrials"] = 25
+        step = self.start()
+        self.assertEqual(step.status,"running",step.error_detail)
+        self.assertEqual(len(list(self.db.scalars(select(ExperimentTrial)))),24)
+        tick(self.db)
+        self.assertEqual(len(list(self.db.scalars(select(ExperimentTrial)))),24)
+
+    def test_replay_rechecks_approved_topic_and_seals_before_idempotency(self):
+        from src.codex.scope import actor
+        from src.models.tables import StrategyRun
+        from src.research.backtests import enqueue_trial, replay_backtest
+
+        step = self.start()
+        experiment = self.db.get(ResearchExperiment, step.experiment_id)
+        trial = self.db.scalar(select(ExperimentTrial).where(ExperimentTrial.experiment_id == experiment.id))
+        job = enqueue_trial(self.db, trial, experiment)
+        run = self.db.get(StrategyRun, job.run_id)
+        run.status = job.status = trial.status = "completed"
+        self.db.commit()
+        args = self.db, self.topic["id"], run.id, "replay"
+        with self.assertRaises(s.ResearchError) as error:
+            replay_backtest(*args)
+        self.assertEqual(error.exception.status, 403)
+        token = actor.set({"human": True})
+        self.addCleanup(actor.reset, token)
+        with self.assertRaises(s.ResearchError) as error:
+            replay_backtest(self.db, str(uuid4()), run.id, "replay")
+        self.assertEqual(error.exception.status, 404)
+        with patch("src.research.backtests.guard_replay_windows"), patch(
+                "src.research.backtests.replay_run", return_value={"matched": True}) as worker:
+            first = replay_backtest(*args)
+            self.db.commit()
+            self.assertEqual(replay_backtest(*args), first)
+            with patch("src.services.research_read_service.sealed_windows",
+                       return_value=[(trial.window_start, trial.window_end)]):
+                with self.assertRaises(s.ResearchError) as error:
+                    replay_backtest(*args)
+                self.assertEqual(error.exception.code, "sealed_holdout")
+            worker.assert_called_once_with(run)
 
     def test_create_is_durable_idempotent_and_conflicting_key_fails(self):
         again=s.create_topic(self.db,TopicCreate(project_id=self.project_id, research_kind='new_strategy',question="Does volume filtering help?"),"create")
@@ -241,6 +308,46 @@ class ResearchControllerTests(TestCase):
         self.assertEqual(self.db.scalar(select(func.count()).select_from(ExperimentTrial)),4)
         with self.assertRaises(s.ResearchError):
             s.submit_result(self.db,task.id,AIResult(version=1,outcome="conclude",analysis="Done",evidence_refs=[f"quant://experiment/{step.experiment_id}/summary"]),"late")
+
+    def test_superseded_lab_ledger_is_stale_but_still_visible(self):
+        from src.models.tables import ParameterExploration
+        from src.services.exploration_catalog import visible_rows
+
+        lab = dict(conditions={"start": "2018-01-01", "end": "2020-12-31"},
+                   origins=[{"name": "original"}], params={}, metrics={}, ledger="old",
+                   audit={"validation": "replay", "superseded_by": "corrected"})
+        self.db.add(ParameterExploration(key="original", lab=lab))
+        self.db.flush()
+        row = next(visible_rows(self.db, "original"))
+        self.assertTrue(row["stale"])
+        self.assertEqual(row["audit"]["superseded_by"], "corrected")
+
+    def test_cited_screening_is_bound_to_this_experiment_and_respects_manual_review(self):
+        from src.models.tables import ParameterExploration
+        from src.services.exploration_catalog import visible_rows, review
+        from uuid import uuid4
+        step = self.start()
+        task = self.finish_round(step)
+        trials = list(self.db.scalars(select(ExperimentTrial).where(ExperimentTrial.experiment_id == step.experiment_id)))
+        for trial in trials:
+            trial.metrics = {**trial.metrics, "exploration": {"key": trial.id.hex}}
+            self.db.add(ParameterExploration(key=trial.id.hex, trial_id=trial.id))
+        self.db.commit()
+        def result(candidate_id):
+            return AIResult(version=task.version, outcome="conclude", analysis="Excluded by stress review",
+                evidence_refs=[f"quant://experiment/{step.experiment_id}/summary"],
+                screening=[dict(candidate_id=candidate_id, decision="reject", reason="stress limit")])
+        with self.assertRaisesRegex(s.ResearchError, "distinct completed"):
+            s.submit_result(self.db, task.id, result(uuid4()), "unrelated")
+        self.db.rollback()
+        s.submit_result(self.db, task.id, result(trials[0].candidate_id), "judged")
+        self.db.commit()
+        key = trials[0].id.hex
+        self.assertEqual(next(visible_rows(self.db, key))["decision"], "reject")
+        review(self.db, key, "keep", "manual")
+        self.assertEqual(next(visible_rows(self.db, key))["decision"], "keep")
+        review(self.db, key, "pending", None)
+        self.assertEqual(next(visible_rows(self.db, key))["reason"], "stress limit")
 
     def test_cited_conclusion_is_saved_and_foreign_evidence_is_rejected(self):
         step=self.start();task=self.finish_round(step)

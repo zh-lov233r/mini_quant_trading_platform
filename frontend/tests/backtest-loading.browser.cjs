@@ -39,12 +39,61 @@ const chart = page => page.locator('[role="img"] canvas').first();
 const windowText = page => page.getByText(/^(Current Window|当前窗口):/);
 const frame = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
+test('transaction controls operate on all fills and restore filters after reloading', async () => {
+  const browser=await chromium.launch({channel:process.env.QUANT_UI_BROWSER||'chrome',headless:true});
+  const gate=deferred();
+  try {
+    const fills=Array.from({length:52},(_,i)=>({
+      id:F.id(5000+i),symbol:i===10?'BRK.A':'AAPL',side:i===10?'SELL':'BUY',
+      qty:1,price:i===10?618769.14:10+i,fee:0,ts:new Date(Date.UTC(2024,0,1,21,-i)).toISOString()
+    }));
+    const {page,errors}=await setup(browser,{respond:async url=>{
+      if(url.pathname.endsWith('/summary'))return {body:{...F.fullRun,transaction_count:fills.length,research_context:null}};
+      if(url.pathname==='/api/research/topics')return {body:{total:0,items:[],owner_topic:{id:F.topic.id,title:'Owner study'}}};
+      if(!url.pathname.endsWith('/transactions'))return;
+      if(!url.searchParams.has('cursor'))return {body:{items:fills.slice(0,10),total:fills.length,next_cursor:'more'}};
+      await gate.promise;
+      return {body:{items:fills.slice(10),total:fills.length,next_cursor:null}};
+    }});
+    await page.goto(base+'/backtests/'+F.run.id);
+    await page.getByRole('link',{name:/Owner study/}).waitFor();
+    await page.getByRole('tab',{name:'Transactions'}).click();
+    await page.getByText(/Loading all transactions .*10 \/ 52/).waitFor();
+    const table=page.getByRole('table',{name:'Transactions',exact:true});
+    assert.equal(await table.count(),0);
+    gate.resolve();
+    const price=table.getByRole('button',{name:/^Price/});
+    await price.click();
+    if(await price.locator('xpath=ancestor::th').getAttribute('aria-sort')!=='descending')await price.click();
+    const first=table.locator('tbody tr').first();
+    await first.getByText('BRK.A').waitFor();
+    await page.getByRole('button',{name:'Next',exact:true}).click();
+    assert.equal(await table.locator('tbody tr').count(),2);
+    await page.reload();
+    await first.waitFor();
+    assert.equal(await table.locator('tbody tr').count(),2);
+    const side=table.getByLabel('Side filter');
+    await side.fill('SELL');
+    await first.getByText('BRK.A').waitFor();
+    assert.equal(await table.locator('tbody tr').count(),1);
+    await page.reload();
+    await first.getByText('BRK.A').waitFor();
+    assert.equal(await side.inputValue(),'SELL');
+    assert.equal(await price.locator('xpath=ancestor::th').getAttribute('aria-sort'),'descending');
+    await side.fill('missing');
+    await table.getByText('No matching trades').waitFor();
+    await side.fill('');
+    await first.getByText('BRK.A').waitFor();
+    assert.deepEqual(errors,[]);
+  } finally {gate.resolve();await browser.close();}
+});
+
 test('summary persistence shows saved fill count instead of zero persisted transaction rows', async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   try {
-    const { context, page, errors } = await setup(browser, { respond: async url => {
+    const { context, page, calls, errors } = await setup(browser, { respond: async url => {
       if (url.pathname.endsWith('/summary')) return { body: { ...F.fullRun, persist_level: 'summary', available_details: ['summary','equity'], transaction_count: 0,
-        summary_metrics: { ...F.fullRun.summary_metrics, trade_count: 233 } } };
+        summary_metrics: { ...F.fullRun.summary_metrics, trade_count: 233, closed_batch_count: 42, win_rate: .5, profit_factor: 2.3456 } } };
       if (url.pathname.endsWith('/transactions')) return { body: { items: [], total: 0, next_cursor: null } };
       if (url.pathname.endsWith('/equity')) return { body: [
         {ts:'2024-01-01T21:00:00-08:00', equity:100000},
@@ -57,6 +106,11 @@ test('summary persistence shows saved fill count instead of zero persisted trans
       const card = page.getByRole('region', { name: 'Backtest Overview' }).getByRole('article').filter({ hasText: 'Transactions' });
       await card.getByText('233', { exact: true }).waitFor();
       assert.equal(await card.getByText('0', { exact: true }).count(), 0);
+      await page.getByText('Closed lots', { exact: true }).locator('..').getByText('42', { exact: true }).waitFor();
+      await page.getByText('Win Rate', { exact: true }).locator('..').getByText('50.00%', { exact: true }).waitFor();
+      await page.getByText('Net profit factor', { exact: true }).locator('..').getByText('2.346', { exact: true }).waitFor();
+      assert.equal(await page.locator('tr[aria-expanded]').count(), 0);
+      assert.equal(calls.filter(path => path.endsWith('/transactions')).length, 0);
       await page.getByText('Current Window: 2024-01-02 → 2024-12-31 · 2/2', {exact:true}).waitFor();
       await page.getByRole('button', {name:'Run Configuration', exact:true}).press('Enter');
       const dialog = page.getByRole('dialog');
@@ -272,6 +326,45 @@ test('overview metrics are compact, lifecycle headers stay on one line and chart
   } finally { await browser.close(); }
 });
 
+test('unmatched sales can include a write-off alongside a marked holding', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const fills = [...transactions, { ...transactions[0], id: F.id(203), symbol: 'MSFT' },
+      { ...transactions[0], id: F.id(204), symbol: 'GONE' }];
+    for (const locale of ['zh-CN', 'en-US']) {
+      const zh = locale === 'zh-CN';
+      const { context, page, errors } = await setup(browser, { locale, width: zh ? 1440 : 390, respond: async url => {
+        if (url.pathname.endsWith('/summary')) return { body: { ...F.fullRun, transaction_count: fills.length,
+          latest_snapshot: { ts: '2024-01-30T21:00:00Z', positions: { MSFT: { qty: 10, close: 110, market_value: 1100 } } },
+          summary_metrics: { ...F.fullRun.summary_metrics, delisting_zero_write_off: 1050 } } };
+        if (url.pathname.endsWith('/transactions')) return { body: { items: fills, total: fills.length, next_cursor: null } };
+      } });
+      try {
+        await page.goto(`${base}/backtests/${F.run.id}`);
+        const rows = page.locator('tr[aria-expanded]');
+        const gone = rows.filter({ hasText: 'GONE' });
+        await gone.waitFor();
+        const unmatched = zh ? '未匹配卖出' : 'No matching sale';
+        assert.equal(await gone.locator('td').nth(2).innerText(), unmatched);
+        assert.equal(await gone.locator('td').nth(10).innerText(), '-');
+        assert.equal(await gone.locator('td').last().innerText(), zh ? '缺少期末估值' : 'No closing mark');
+        assert.equal(await rows.filter({ hasText: 'MSFT' }).locator('td').nth(10).innerText(), zh ? '25 天' : '25 d');
+        const panel = page.getByText(zh ? '已平仓批次' : 'Closed lots', { exact: true }).locator('../..');
+        const metric = label => panel.getByText(label, { exact: true }).locator('..').locator('div').last().innerText();
+        assert.equal(await metric(unmatched), '2');
+        assert.equal(await metric(zh ? '平均持有天数' : 'Avg Hold Days'), '20');
+        assert.equal(await metric(zh ? '胜率' : 'Win Rate'), '100.00%');
+        assert.equal(await metric(zh ? '净获利因子' : 'Net profit factor'), zh ? '无亏损' : 'No losses');
+        assert.match(await panel.locator('..').innerText(), zh ? /核销.*期末快照/ : /write-offs.*final snapshot/);
+        await gone.click();
+        await gone.locator('xpath=following-sibling::tr[1]').getByText(unmatched, { exact: true }).waitFor();
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+});
+
 test('lifecycles reuse the complete shared fill stream and retain the oldest tiny closed trade', async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   try {
@@ -302,6 +395,7 @@ test('lifecycles reuse the complete shared fill stream and retain the oldest tin
         await failed.getByRole('button', { name: zh ? '继续加载' : 'Resume Loading', exact: true }).click();
         await page.getByText(zh ? /当前显示 12 \/ 61 段生命周期；基于完整周期 122 \/ 122/ : /Showing 12 \/ 61 lifecycles, based on all 122 \/ 122/).waitFor();
         assert.equal(await page.locator('tr[aria-expanded]').count(), 12);
+        await page.getByText(zh ? '无亏损' : 'No losses', { exact: true }).waitFor();
         await page.getByRole('columnheader', { name: zh ? /^标的/ : /^Symbol/ }).getByRole('button').click();
         const tiny = page.locator('tr[aria-expanded]').filter({ hasText: 'MSI' });
         await tiny.waitFor();
@@ -310,6 +404,22 @@ test('lifecycles reuse the complete shared fill stream and retain the oldest tin
         await page.getByRole('button', { name: zh ? '再显示 12 段' : 'Show 12 More', exact: true }).click();
         assert.equal(await page.locator('tr[aria-expanded]').count(), 24);
         assert.equal(calls.filter(path => path.endsWith('/transactions')).length, 3, 'row pagination must reuse the shared transactions');
+        if (!zh) {
+          const selected=page.locator('tr[aria-expanded]').nth(19);
+          await selected.click();
+          const panel = page.getByRole('tabpanel',{name:'Lifecycles'});
+          await panel.evaluate(el=>el.scrollTop=252);
+          await frame(page);
+          assert.equal(await panel.evaluate(el=>el.scrollTop),252);
+          await page.getByRole('tab',{name:'Transactions'}).click();
+          await page.reload();
+          await page.getByRole('tab',{name:'Lifecycles'}).click();
+          await selected.waitFor();
+          assert.equal(await selected.getAttribute('aria-expanded'),'true');
+          await frame(page);
+          assert.equal(await panel.evaluate(el=>el.scrollTop),252);
+          assert.equal(await page.locator('tr[aria-expanded]').count(),24);
+        }
         assert.deepEqual(errors, []);
       } finally { gate.resolve(); await context.close(); }
     }
@@ -438,6 +548,8 @@ test('equity chart permits mobile page swipes before tap selection', async () =>
       }
       await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await chartState(equity, 'active');
+      // The logical range change can be painted after touchEnd.
+      await windowText(page).filter({hasNotText:initial}).waitFor();
       assert.notEqual(await windowText(page).innerText(), initial);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }

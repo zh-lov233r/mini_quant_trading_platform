@@ -32,7 +32,7 @@ export interface ResearchGuide {
   outcomes: {total: number; pending_integration: number; integrated: number};
 }
 export interface CumulativeResearchBudget {allocated:number;completed:number;failed:number;cancelled:number;plan_count:number;}
-export interface ResearchPreflight {status:"ready"|"warn"|"blocked";checked_at:string;checks:{code:string;status:"ready"|"warn"|"blocked";message:string;details:Record<string,unknown>}[];latest_observed_date:string|null;latest_research_ready_date:string|null;scope_fingerprint:string;}
+export interface ResearchPreflight {market?:"US"|"CN"|null;status:"ready"|"warn"|"blocked";checked_at:string;checks:{code:string;status:"ready"|"warn"|"blocked";message:string;details:Record<string,unknown>}[];latest_observed_date:string|null;latest_research_ready_date:string|null;scope_fingerprint:string;}
 export interface ResearchExecutionProtocol {candidate_selection:"pareto_rank_then_params_hash"|'oos_cost_robustness';objectives:{metric:string;direction:string}[];metric_basis:string;}
 export type CreationOrigin = 'codex' | 'platform' | 'direct';
 export interface WorkspaceSummary {
@@ -46,10 +46,22 @@ export interface WorkspaceSummary {
 }
 export interface ResearchListItem extends ResearchTopic { summary: WorkspaceSummary; conclusion_preview: { text: string; created_at: string } | null; }
 export interface ResearchPage { items: ResearchListItem[]; total: number; limit: number; offset: number; owner_topic: { id: string; title: string } | null; }
+export type BatchSearch = {mode:'exact'; backend?:'auto'|'cpu'|'verify'} | {mode:'gpu'; top_k:number; rerank_factor?:number; min_events:number; max_prefix_calls:number};
+export interface ScreenPage {
+  total:number; next_offset:number|null; items:{params_hash:string; score:number|null; events:number; training_return:number|null; training_fills:number|null;
+    training_drawdown:number|null; window_returns:number[]|null; quality_score:number|null; exploration_score:number|null;
+    rolling_adjustment:number|null; model_adjustment:number|null; model_through:number|null;
+    market_regime:'up_normal'|'up_high'|'range_normal'|'range_high'|'down_normal'|'down_high'|null;
+    model_confidence:number|null; neighbor_count:number|null; neighbor_dispersion:number|null; neighbor_adjustment:number|null;
+    top_k_probability:number|null; unique_first_probability:number|null; coverage_penalty:number|null;
+    selected_window:number|null; selected_by:'event'|'return'|'diversity'|'quality'|'exploration'|'window'|'rolling'|'model'|null; selected:boolean}[];
+}
 export interface AdaptiveResearchPlan {
+  auto_verification_status?: string|null;
   id: string; topic_id: string; revision: number; approved_at: string | null; created_at: string;
   spec: {
 kind?: 'adaptive_backtest'; name: string; hypothesis: string; strategy_type: string; strategy_id: string | null; strategy_overrides: Record<string, unknown>;
+    batch_search?:BatchSearch|null;
     persist_level?: BacktestPersistLevel;
     event_risk?: EventRiskPolicy | null;
     runtime_artifact_id?: string | null;
@@ -60,6 +72,8 @@ kind?: 'adaptive_backtest'; name: string; hypothesis: string; strategy_type: str
     selection_policy?: FixedMatrixSelectionPolicy | null;
 };
   snapshot: {
+    batch_search?:{mode:'exact'|'gpu';total:number;valid:number;duplicates:number;invalid:number;formal:number;digest:string}|null;
+    auto_verify?: boolean;
     knowledge_extraction?:{enabled:boolean};
     preflight?:ResearchPreflight;execution_protocol?:ResearchExecutionProtocol;
 strategy: { id: string | null; version: number; strategy_type: string; algorithm_revision: string | number; params: Record<string, unknown> };
@@ -81,7 +95,7 @@ export interface SignalStudyStatistic {all_events?:{count:number;mean:number|nul
 export interface SignalStudyResult {summary:{kind:'signal_effectiveness';phase:'exploratory'|'confirmation';window:DateWindow;dataset_sha256:string;definitions:(Pick<FrozenSignalDefinition,'key'|'name'|'identity'|'params_hash'>&{strategy_type:string})[];funnel:Record<string,number>;definition_funnels:Record<string,Record<string,number>>;statistics:{hypotheses:SignalStudyStatistic[];calendar_sessions:number;statistic_cells:number};usage:{prefix_calls:number;events:number;statistic_cells:number;elapsed_seconds:number}};evidence:{uri:string;sha256:string};}
 export type ResearchStudy = {kind:'strategy_comparison';step_id:string;status:string;uri:string;available:boolean;result:ComparisonStudyResult|null;error:string|null}|{kind:'signal_effectiveness';step_id:string;status:string;uri:string;available:boolean;result:SignalStudyResult|null;error:string|null};
 export interface PlanHistory { items: ResearchPlan[]; previous_approved: ResearchPlan | null; total: number; limit: number; offset: number; }
-export interface ResearchStep { id: string; plan_id: string; sequence: number; step_type: string; executor_type: string; status: string; experiment_id: string | null; error_code: string | null; error_detail: string | null; started_at: string | null; completed_at: string | null; selection?: FixedMatrixSelection | null; selection_unavailable_reason?: string | null; }
+export interface ResearchStep { screen_processed?:number|null;screen_device?:string|null;screen_selected?:number|null; id: string; plan_id: string; sequence: number; step_type: string; executor_type: string; status: string; experiment_id: string | null; error_code: string | null; error_detail: string | null; started_at: string | null; completed_at: string | null; selection?: FixedMatrixSelection | null; selection_unavailable_reason?: string | null; }
 export interface TopicAITask {
 id: string; step_id: string | null; task_type: string; executor_type: string; status: string; version: number; created_at: string; completed_at: string | null;
   result: { analysis?: string; outcome?: string; analysis_truncated?: boolean; unavailable_reason?: string | null } | null; error: { error_code: string; message: string } | null;

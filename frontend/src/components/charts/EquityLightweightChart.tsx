@@ -1,3 +1,5 @@
+import {useDetailKey} from "@/components/backtests/detailState";
+import {readPreference,writePreference} from "@/components/workspace/preferences";
 import surface from "./EquityLightweightChart.module.css";
 import { Button } from "@/components/workspace/Button";
 import { chartColorWithAlpha, readChartTheme } from "./chartTheme";
@@ -54,6 +56,7 @@ export default function EquityLightweightChart({
   locale,
 }: Props) {
   const isZh = locale === "zh-CN";
+  const detailKey=useDetailKey();
   const interactionHintId = useId();
   const groupRef = useRef<HTMLDivElement | null>(null);
   const [interactionActive, setInteractionActive] = useState(false);
@@ -167,6 +170,7 @@ export default function EquityLightweightChart({
       const fromIndex = Math.max(0, Math.floor(range.from));
       const toIndex = Math.min(activePoints.length - 1, Math.ceil(range.to));
       if (!activePoints[fromIndex] || !activePoints[toIndex]) return;
+      if(detailKey && initialRangeAppliedRef.current) writePreference(detailKey+'.zoom', [range.from,range.to].join(','));
       setVisibleWindow({
         from: activePoints[fromIndex].time,
         to: activePoints[toIndex].time,
@@ -186,7 +190,7 @@ export default function EquityLightweightChart({
       markerPluginRef.current = null;
       referenceLineRef.current = null;
     };
-  }, []); // Create the imperative chart once; prop updates are handled below.
+  }, [detailKey]); // Create the imperative chart once; prop updates are handled below.
 
   useEffect(() => {
     chartRef.current?.applyOptions({ handleScroll: interactionActive, handleScale: interactionActive });
@@ -262,12 +266,15 @@ export default function EquityLightweightChart({
       });
     }
     if (!initialRangeAppliedRef.current && points.length > 0) {
+      const [from,to]=(readPreference(detailKey+'.zoom')||'').split(',').map(Number);
+      if(detailKey && Number.isFinite(from) && Number.isFinite(to) && from<to && to>=0 && from<points.length)
+        chart.timeScale().setVisibleLogicalRange({from,to});
+      else chart.timeScale().fitContent();
       initialRangeAppliedRef.current = true;
-      chart.timeScale().fitContent();
     } else if (visibleRange) {
       chart.timeScale().setVisibleLogicalRange(visibleRange);
     }
-  }, [comparisons, initialValue, isZh, locale, points]);
+  }, [comparisons, detailKey, initialValue, isZh, locale, points]);
 
   useEffect(() => {
     strategyRef.current?.applyOptions({ visible: strategyVisible });

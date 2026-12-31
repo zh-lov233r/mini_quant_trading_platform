@@ -5,6 +5,7 @@ export const SIDEBAR_MAX_WIDTH = 360;
 export const DEFAULT_VIRTUALIZE_ABOVE = 200;
 
 export type WorkspaceNavKey =
+  | "home"
   | "signals"
   | "dashboard"
   | "strategies"
@@ -23,10 +24,11 @@ export interface WorkspaceNavItem {
 }
 
 export const WORKSPACE_NAV_ITEMS: WorkspaceNavItem[] = [
+  { href: "/", key: "home", group: "research" },
   { href: "/research", key: "research", group: "research" },
+  { href: "/backtests", key: "backtests", group: "research" },
   { href: "/knowledge", key: "knowledge", group: "research" },
   { href: "/strategies", key: "strategies", group: "research" },
-  { href: "/backtests", key: "backtests", group: "research" },
   { href: "/signals", key: "signals", group: "observe" },
   { href: "/paper-trading", key: "paperTrading", group: "observe" },
   { href: "/stock-baskets", key: "stockBaskets", group: "tools" },

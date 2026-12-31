@@ -21,7 +21,7 @@ class SupportReplayAuditTests(unittest.TestCase):
             dict(zone_key=role, role=role, source_kind=kind, center=center,
                  lower=center - 1, upper=center + 1, atr=2, pivot_keys=["a", "b"], pivot_count=2,
                  first_pivot_date=date(2024, 2, 12), last_pivot_date=date(2024, 2, 20),
-                 valid_from=start, slope_per_session=slope)
+                 valid_from=start, effective_from=start, slope_per_session=slope)
             for role, kind, center, slope in (("support", "low", 100, .25), ("resistance", "high", 120, -0.0))
         ]
         geometry = {

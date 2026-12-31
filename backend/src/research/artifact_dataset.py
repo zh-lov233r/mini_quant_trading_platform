@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from time import perf_counter
 from types import SimpleNamespace
 from uuid import uuid4
 import numpy as np
@@ -45,9 +46,9 @@ def support_market_symbols(manifest, plan_spec, candidate_params):
 
 def guard_frozen_windows(db, manifest):
     guard_window(db, *map(date.fromisoformat, manifest['date_range']))
-    auxiliary = manifest.get('support_market_context')
-    if auxiliary:
-        guard_window(db, *map(date.fromisoformat, auxiliary['source_date_range']))
+    for field in ('support_market_context', 'profile_market_context'):
+        if context := manifest.get(field):
+            guard_window(db, *map(date.fromisoformat, context['source_date_range']))
     for window in (manifest.get('benchmark') or {}).get('windows', []):
         guard_window(db, *map(date.fromisoformat, window))
 
@@ -143,6 +144,20 @@ def prepared_for_experiment(db, experiment):
                 if comparison_members:
                     market_symbols = sorted({symbol for member in comparison_members for symbol in
                         support_market_symbols({'strategyType': member['strategy_type'], 'baseParams': member['params']}, {}, [])})
+                from src.services.execution_profile_service import load_profile_market, profile_regime, require_profile_us_instruments
+                configs = [experiment.run_manifest.get("baseParams", {}), *candidate_params]
+                if baseline:
+                    configs.append(baseline["params"])
+                configs.extend(member["params"] for member in comparison_members)
+                options = (plan.spec if plan else {}).get("parameter_space", {}).get("signal.execution_profile", [])
+                configs.extend({"signal": {"execution_profile": name}} for name in options)
+                profile_states = None
+                if any(profile_regime(params) for params in configs):
+                    source_start = start - timedelta(days=140)
+                    guard_window(db, source_start, end)
+                    require_profile_us_instruments(db, ids)
+                    profile_states = load_profile_market(db, start, end)
+                    manifest["profile_market_context"] = {"source_date_range": [source_start.isoformat(), end.isoformat()]}
                 market_context = {}
                 if market_symbols:
                     from src.services.support_resistance_risk_service import load_support_risk_context
@@ -174,6 +189,10 @@ def prepared_for_experiment(db, experiment):
                     if benchmark:
                         (temporary / "benchmark.json").write_text(json.dumps(benchmark, allow_nan=False, sort_keys=True))
                         hashes["benchmark.json"] = digest(temporary / "benchmark.json")
+                    if profile_states is not None:
+                        path = temporary / "profile-market.json"
+                        path.write_text(json.dumps(profile_states, sort_keys=True), encoding="utf8")
+                        hashes[path.name] = digest(path)
                     if market_context:
                         (temporary / "support-market.json").write_text(json.dumps(market_context, allow_nan=False, sort_keys=True))
                         hashes["support-market.json"] = digest(temporary / "support-market.json")
@@ -216,6 +235,7 @@ def prepared_for_experiment(db, experiment):
 
 class FrozenPipeline:
     def __init__(self, supplied, start_date, end_date, performance):
+        verify_started = perf_counter()
         self.root = Path(supplied["artifact_dataset_path"])
         if self.root.is_symlink() or not self.root.resolve().is_relative_to(storage_root() / "datasets"):
             raise ResearchError("dataset_path_invalid", "Frozen research inputs must be in managed storage")
@@ -241,6 +261,7 @@ class FrozenPipeline:
         if not first <= start_date <= end_date <= last:
             raise ResearchError("dataset_range_invalid", "Trial is outside the frozen research snapshot")
         self.performance = performance
+        self.performance["frozen_input_verify_ms"] = round((perf_counter() - verify_started) * 1000, 3)
         self.loaded_symbols: set[str] = set()
 
     def benchmark_input(self, symbol):
@@ -252,6 +273,12 @@ class FrozenPipeline:
             raise BenchmarkDataError("benchmark_identity_mismatch", "Frozen benchmark metadata differs from its manifest")
         return {**benchmark, "closes": [[day, value] for day, value in benchmark["closes"]
             if self.trial_start.isoformat() <= day <= self.end.isoformat()]}
+
+    def profile_market(self):
+        if "profile-market.json" not in self.metadata["hashes"]:
+            raise ResearchError("market_context_not_frozen", "SPY execution-profile context is missing from the frozen dataset")
+        states = json.loads((self.root / "profile-market.json").read_bytes())
+        return {day: value for day, value in states.items() if self.trial_start.isoformat() <= day <= self.end.isoformat()}
 
     def support_risk_context(self, risk):
         if not risk.get("market_filter_enabled"):
@@ -266,6 +293,7 @@ class FrozenPipeline:
 
     def __iter__(self):
         for chunk in self.metadata["chunks"]:
+            load_started = perf_counter()
             folder = self.root / chunk
             integers = np.load(folder / "integers.npy", mmap_mode="r", allow_pickle=False)
             floats = np.load(folder / "floats.npy", mmap_mode="r", allow_pickle=False)
@@ -291,7 +319,9 @@ class FrozenPipeline:
                 if self.start.isoformat() <= str(item[0]) <= self.end.isoformat()]
             integer_slice.flags.writeable = False; float_slice.flags.writeable = False
             self.performance["rows_loaded"] = self.performance.get("rows_loaded", 0) + len(dataset)
-            self.performance.setdefault("chunk_load_ms", []).append({"cache_hit": True, "load_ms": 0})
+            self.performance.setdefault("chunk_load_ms", []).append({
+                "cache_hit": True, "load_ms": round((perf_counter() - load_started) * 1000, 3),
+            })
             yield SimpleNamespace(dataset=dataset, manifest={"date_range": [self.start.isoformat(), self.end.isoformat()]})
 
     def record_compute(self, *_):

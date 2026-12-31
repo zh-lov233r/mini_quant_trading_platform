@@ -26,17 +26,45 @@ class StrategyTypeContractTests(unittest.TestCase):
         native = list(quant_kernel.catalog())
         self.assertEqual({item["strategy_type"] for item in native}, set(get_args(StrategyType)))
         self.assertNotIn("custom", get_args(StrategyType))
-        self.assertEqual(build_strategy_catalog(), native)
-        for item in native:
+        catalog = build_strategy_catalog()
+        for item in catalog:
             with self.subTest(strategy_type=item["strategy_type"]):
                 self.assertNotIn("engine_ready", item)
                 StrategyCatalogItem.model_validate(item)
                 self.assertEqual(normalize_strategy_params(item["strategy_type"], item["defaults"]), item["defaults"])
         for model in (StrategyCatalogItem, StrategyOut, StrategyRuntimeOut, StrategyValidationOut, DashboardStrategyEvidence):
             self.assertNotIn("engine_ready", model.model_json_schema()["properties"])
-        catalog = build_strategy_catalog()
         catalog[0]["defaults"]["risk"]["max_positions"] = 999
         self.assertNotEqual(build_strategy_catalog()[0]["defaults"]["risk"]["max_positions"], 999)
+
+    def test_buy_strength_boundaries_match_the_published_signal_schema(self) -> None:
+        expected = list(quant_kernel.catalog())
+        schemas = {item["strategy_type"]: item["parameter_schema"]["properties"]["signal"]["properties"]
+                   for item in expected}
+        for kind, field, boundary in (
+            ("trend", "volume_multiplier", 0),
+            ("mean_reversion", "zscore_entry", 0),
+            ("momentum_breakout", "minimum_return_20d", 0),
+            ("momentum_breakout", "volume_multiplier", 0),
+            ("momentum_breakout", "breakout_buffer_pct", 0),
+            ("momentum_breakout", "breakout_buffer_pct", 1),
+            ("double_bottom", "breakout_buffer_pct", 0),
+            ("double_bottom", "breakout_buffer_pct", 1),
+            ("double_bottom", "rebound_up_day_ratio_min", 1),
+        ):
+            with self.subTest(kind=kind, field=field, boundary=boundary):
+                schema = schemas[kind][field]
+                schema.pop("minimum" if boundary == 0 else "maximum", None)
+                schema["exclusiveMinimum" if boundary == 0 else "exclusiveMaximum"] = boundary
+                with self.assertRaisesRegex(ValueError, rf"signal\.{field}"):
+                    normalize_strategy_params(kind, {"signal": {field: boundary}})
+        published = build_strategy_catalog()
+        self.assertEqual(
+            [{key: value for key, value in item.items() if key != "research_presets"} for item in published],
+            expected,
+        )
+        valid = normalize_strategy_params("double_bottom", {"signal": {"rebound_up_day_ratio_min": 0}})
+        self.assertEqual(valid["signal"]["rebound_up_day_ratio_min"], 0)
 
     def test_type_errors_are_not_masked_by_missing_fields(self) -> None:
         valid = [
@@ -72,10 +100,11 @@ class StrategyTypeContractTests(unittest.TestCase):
         from src.services.backtest_engine import run_backtest
         from src.services.paper_trading_service import run_paper_trading
         from src.services.signal_scan_service import strategy_snapshots
+        revision = next(item["algorithm_revision"] for item in build_strategy_catalog() if item["strategy_type"] == "trend")
         for kind, params in (("custom", {}), ("future_strategy", {}), ("trend", []), ("trend", None), ("trend", {"risk": {"max_positions": 0}})):
             with self.subTest(kind=kind, params=params):
                 db, broker = MagicMock(), MagicMock()
-                db.get.return_value = SimpleNamespace(id=uuid4(), strategy_key="key", name="Test", version=1, status="draft", strategy_type=kind, algorithm_revision=1, params=params)
+                db.get.return_value = SimpleNamespace(id=uuid4(), strategy_key="key", name="Test", version=1, status="draft", strategy_type=kind, algorithm_revision=revision, params=params)
                 for action in (lambda: build_runtime_payload(db.get.return_value), lambda: run_backtest(db, "id", date(2025, 1, 1), date(2025, 1, 2)), lambda: run_paper_trading(db, "id", date(2025, 1, 1), alpaca_client=broker, submit_orders=False), lambda: strategy_snapshots(db, [uuid4()])):
                     with self.assertRaises((TypeError, ValueError)):
                         action()

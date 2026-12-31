@@ -17,7 +17,9 @@ from src.api.market_data import router as market_data_router
 from src.api.paper_accounts import router as paper_accounts_router
 from src.api.paper_trading import router as paper_trading_router
 from src.api.research import router as research_router
+from src.api.explorations import router as exploration_router
 from src.research.api import router as research_topics_router
+from src.research.portfolio_api import router as portfolio_router
 from src.codex.api import router as codex_router
 from src.research.project_api import router as research_projects_router
 from src.api.project_paper import router as project_paper_router
@@ -78,7 +80,9 @@ app.include_router(paper_accounts_router)
 app.include_router(strategy_allocations_router)
 app.include_router(paper_trading_router)
 app.include_router(research_router)
+app.include_router(exploration_router)
 app.include_router(research_topics_router)
+app.include_router(portfolio_router)
 app.include_router(codex_router)
 app.include_router(research_projects_router)
 app.include_router(project_paper_router)

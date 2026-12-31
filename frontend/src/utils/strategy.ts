@@ -117,8 +117,8 @@ export function getStrategyTemplateCopy(
       return {
         label: isZh ? "支撑 / 压力区域" : "Support / Resistance Zones",
         description: isZh
-          ? "使用已确认 Pivot 与 ATR 聚类识别动态价格区，仅在支撑与压力内沿通道中交易反弹/回踩；压力突破只做审计。"
-          : "Dynamic confirmed-Pivot and ATR-clustered zones for support bounces and breakout retests; direct breakouts are audit-only.",
+          ? "用已确认的同类枢轴拟合支撑区和压力区。仅在上行或震荡且通道有效时交易支撑反弹。"
+          : "Fits support and resistance zones to confirmed pivots. Trades support bounces in valid channels during uptrends and ranges.",
       };
     default:
       throw new Error(`Unregistered strategy type: ${String(strategyType)}`);

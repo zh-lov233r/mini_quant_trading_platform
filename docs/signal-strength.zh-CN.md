@@ -7,6 +7,7 @@
 ## 执行语义
 
 - `signal.min_strength_score` 的合法范围为 `[0, 100]`，默认值为 `50`。
+- 规范化时把阈值存为浮点数，`50` 和 `50.0` 等数值相等的写法生成同一规范化参数指纹。
 - T 日数据决定分数、等级、阈值结果和确定性排名，这些值在下一交易日前冻结。
 - 退出信号始终优先。通过阈值的 BUY 入场按 `strength DESC, instrument_id ASC, symbol ASC` 在下一有效交易日开盘执行，直到现金或 `risk.max_positions` 用完。
 - 某候选缺少下一有效交易日（T+1）开盘价时跳过并尝试下一名；该开盘价不能改变已经冻结的排名。
@@ -23,7 +24,18 @@ rise(value, gate, cap) = 100 × clamp((value - gate) / (cap - gate), 0, 1)
 fall(value, gate, ideal) = 100 × clamp((gate - value) / (gate - ideal), 0, 1)
 ```
 
-| 大类/setup | v1 组成与归一化 |
+平台在参数校验时拒绝宽度为零或负数的评分区间，避免等到触发买入时才发现归一化分母无效。`GET /api/strategies/catalog` 在各策略的 `parameter_schema` 中公布相同的边界。`signal` 下的相关字段须满足以下条件。
+
+| 策略 | 取值要求 |
+|---|---|
+| 趋势 | `volume_multiplier > 0` |
+| 均值回归 | `zscore_entry > 0` |
+| 动量突破 | `minimum_return_20d > 0`、`volume_multiplier > 0`、`0 < breakout_buffer_pct < 1` |
+| 双底 | `0 < breakout_buffer_pct < 1`、`0 ≤ rebound_up_day_ratio_min < 1` |
+
+头肩底、圆弧底、V 形反转仍允许突破缓冲为零。九类策略的 `min_strength_score` 仍可设为零。已有报告及归档输入保持不变。
+
+| 大类/setup | 组成与归一化 |
 |---|---|
 | 趋势 | 均线分离度/ATR 60%、交叉冲量/ATR 20%，均用 `rise(0, 0.5)`；量比 20%，用 `rise(volume_multiplier, 2 × volume_multiplier)`。 |
 | 均值回归 | `abs(zscore)` 100%，用 `rise(zscore_entry, 2 × zscore_entry)`。 |
@@ -33,13 +45,24 @@ fall(value, gate, ideal) = 100 × clamp((gate - value) / (gate - ideal), 0, 1)
 | 岛形回踩 | 左缺口 15%、右缺口 20%、突破量比 20%、回踩缩量 25%（`fall(retest_volume_ratio_max, 0)`）、ATR 站稳距离 20%（`rise(0, 1)`）。 |
 | 双底 | 按阶段组合双底对称性、反弹质量、缩量、右侧站稳、突破量比和颈线延伸；最终突破阶段四项各占 25%。 |
 | 头肩底 / 圆弧底 / V 型反转 | 结构质量、价格确认、成交量质量和阶段确认各占 25%。 |
-| 支撑反弹 | ATR 确认幅度 70%（门槛到两倍门槛）与盈亏比 30%（`min_reward_risk` 到其两倍）。 |
-| 压力突破 | ATR 确认幅度 45%、量比 35%、盈亏比 20%，均从配置门槛到两倍门槛归一化。 |
-| 突破回踩 | ATR 站稳幅度 35%（0 到 `bounce_confirmation_atr`）、回踩缩量 35%（`retest_volume_ratio_max` 到 0）、盈亏比 30%（配置下限到其两倍）。 |
+| 支撑反弹 | 盈亏比 25%、成员数 15%、真实触碰 10%、拟合质量 15%、距支撑近度 20%、量比 15%。 |
 
-支撑/压力策略现有 Beta 后验继续保存在原始 `score` 和 `score_evidence` 中作为审计证据，不参与 v3 候选选择或强度排名；状态准入先于 signal strength 排名。
+[支撑压力策略](support-resistance-strategy.zh-CN.md) 仅交易 `support_bounce`。强度模型 `support_resistance:support_bounce:v2` 对以下六项分别归一化并限制在 0 至 100 分。
 
-所有公式输入在 T 日收盘前可得。必需输入缺失或不是有限数时，运行明确失败，不会静默退回股票代码顺序。
+| 分项 | 从 0 分到 100 分的归一化区间 |
+|---|---|
+| 盈亏比 | `rise(min_reward_risk, 2 × min_reward_risk)` |
+| 成员数 | `rise(min_line_pivots − 1, min_line_pivots + 3)` |
+| 真实触碰 | `rise(0, 3)` |
+| 拟合残差（ATR） | `fall(line_inlier_tolerance_atr, 0)` |
+| 收盘高于支撑上沿的距离（信号日 ATR） | `fall(bounce_confirmation_atr + 2, bounce_confirmation_atr)`。刚达到反弹确认门槛时近度满分。 |
+| 成交量相对 20 日均量的比值 | `rise(0.5, 1.5)`。缺失时该项计零分。 |
+
+信号日毛盈亏比必须达到 `min_reward_risk`。该参数同时决定上述评分区间和下一有效开盘扣费后的最低盈亏比。趋势状态、通道、冷却和大盘过滤先于排名。原始 `score` 和 `score_evidence` 中的 Beta 后验只用于审计。
+
+对于 `head_shoulders_bottom:head_candidate:v2`，令 `depth = (left_low - head_low) / left_low`，`gate = head_depth_min_pct`。结构分量为 `clamp((depth - gate) / gate, 0, 1)`，价格分量为 `clamp((confirmation_close - head_low) / (left_low - head_low), 0, 1)`，各最多贡献 25 分。确认收盘价取头部首次可确认当日的收盘价。
+
+所有输入必须在 T 日收盘时可得。岛形回踩缺 ATR 或双底缺少必要量能数据时，跳过该次入场。满足条件的退出仍独立执行。若进入排序环节的分数无效，校验会失败。
 
 ## 持久化与兼容
 

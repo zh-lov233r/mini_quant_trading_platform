@@ -14,6 +14,7 @@
 - [信号中心：美股／A 股每日全市场买入信号、不可变图表与运维](signal-center.zh-CN.md)
 - [系统架构](architecture.zh-CN.md)：子系统边界、数据流、执行时序和安全不变量。
 - [研究实验](research-experiments.zh-CN.md)：研究项目、项目 AI 与摘要、研究工作台、候选比较、证据来源、trial 生命周期、报告和恢复。
+- [组合回测](portfolio-backtests.zh-CN.md) — 共享资金、风控、费用归属与复盘。
 - [策略研发](research-development.zh-CN.md)：双入口、审批研发、隔离产物和人工采纳。
 - [策略版本](strategy-versions.zh-CN.md)：不可变规则、显式版本历史、当前版本选择与算法可用性。
 - [回测性能与 worker 运维](backtest-performance.zh-CN.md)：共享原生内核边界、typed COPY 持久化、durable job、benchmark 门槛和恢复。

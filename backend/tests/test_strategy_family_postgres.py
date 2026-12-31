@@ -210,6 +210,48 @@ class StrategyFamilyPostgresAcceptance(TestCase):
             kernel=saved_metrics['kernel'], t_plus_one_verified=True, next_open_price_verified=True,
             snapshot_count=120, report_href=f'/backtests/{run.id}', strategy_href=f'/strategies/{strategy.id}')
 
+    def test_catalog_versions_independently_verify_and_admit_without_publication(self):
+        from src.codex.security import require_browser
+        # Browser authorization is covered by API tests. Here the worker must actually
+        # process a separate queued native job and frozen replay for every descriptor.
+        self.client.app.dependency_overrides[require_browser] = lambda: None
+        for symbol in ('SPY', 'QQQ'):
+            self.seed_instrument(symbol, benchmark=True)
+        instrument = self.seed_instrument('VA' + self.key[:7].upper())
+        basket = StockBasket(name='Algorithm checks ' + self.key, symbols=[instrument.ticker_canonical], status='active')
+        self.db.add(basket)
+        self.db.commit()
+        for kind, descriptor in self.catalog.items():
+            with self.subTest(algorithm=kind):
+                strategy = create_independent_strategy(self.db, name='Verify ' + kind + self.key,
+                    strategy_type=kind, params=deepcopy(descriptor['defaults']), description='Isolated catalog validation',
+                    idempotency_key='check-' + self.key + kind)
+                endpoint = f'/api/strategies/{strategy.id}'
+                request = backtests.BacktestCreate(strategy_id=strategy.id, basket_id=basket.id,
+                    start_date=self.days[140], end_date=self.days[-1], initial_cash=100_000,
+                    benchmark_symbol='SPY', commission_bps=1, commission_min=1, slippage_bps=2, persist_level='full')
+                run, _ = submit_manual_backtest(self.db, request)
+                self.db.commit()
+                self.execute(run.id)
+                self.db.refresh(run)
+                response = self.client.post(endpoint + '/verify', json={'run_id': str(run.id)},
+                    headers={'Idempotency-Key': 'validate-' + self.key + kind})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertTrue(response.json()['matched'], response.text)
+                self.assertEqual(response.json()['algorithm_revision'], descriptor['algorithm_revision'])
+                admission = self.client.post(endpoint + '/admit',
+                    json={'expected_main_id': None, 'message': 'Synthetic acceptance only'},
+                    headers={'Idempotency-Key': 'admit-' + self.key + kind})
+                self.assertEqual(admission.status_code, 200, admission.text)
+                history = self.client.get(endpoint + '/history').json()
+                self.assertIsNone(history['current_id'])
+                self.assertEqual(history['refs'], [dict(kind='branch', name='main', strategy_id=str(strategy.id))])
+                self.assertEqual(history['verified_ids'], [str(strategy.id)])
+                self.assertEqual(self.db.scalar(select(func.count()).select_from(PortfolioSnapshot)
+                                               .where(PortfolioSnapshot.run_id == run.id)), 120)
+                print(f"Isolated native verification {kind} r{strategy.algorithm_revision}: "
+                      f"120 sessions, {run.summary_metrics['trade_count']} fills, matched", flush=True)
+
     def test_concurrent_derivation_switch_and_fixed_uuid_references(self):
         original = self.create_strategy('trend', '-concurrent')
         project_id = create_project(self.db)

@@ -52,6 +52,20 @@ class SignalPostgresTests(TestCase):
                 scan.status='failed';scan.error='isolated fixture cleanup';scan.lease_expires_at=None
             db.commit()
         self.env.stop();self.temp.cleanup();self.engine.dispose()
+    def test_listing_boundary_in_feature_source_and_scan_history(self):
+        from backend.utils.backfill_daily_features import _iter_bars
+        from src.services.signal_scan_service import load_history
+        with self.factory() as db:
+            first = self.session - timedelta(days=1)
+            db.get(Instrument, self.instrument).listed_at = first
+            db.flush()
+            bars = list(_iter_bars(db.connection().connection.driver_connection, None,
+                                   self.session.isoformat(), [self.instrument]))
+            self.assertEqual([r.before_listing for r in bars[-3:]], [True, False, False])
+            history = load_history(db, [self.instrument], self.session)[self.instrument]
+            self.assertEqual([r["dt_ny"] for r in history], [first, self.session])
+            self.assertEqual([r["prev_ema_15"] for r in history], [None, 9.0])
+
     def test_scan_snapshot_report_and_concurrent_claim(self):
         with self.factory() as db:
             scan=enqueue_scan(db,ScanCreate(basket_id=self.basket,strategy_ids=self.strategies,market='US',session_date=self.session,name='隔离测试报告'),str(uuid4()));db.commit();identity=scan.id
@@ -143,7 +157,12 @@ class SignalPostgresTests(TestCase):
                 SELECT :target,dt_ny,ema_15,sma_20,atr_14,adv_20 FROM daily_features WHERE instrument_id=:source'''),
                 {'target':stock.id,'source':self.instrument})
             strategy=db.get(Strategy,self.strategies[0])
-            plan=create_plan(db,PlanCreate(name='Market CN',market='CN',universe_mode='market',version_policy='current',strategy_keys=[strategy.strategy_key]))
+            request=PlanCreate(name='Market CN',market='CN',universe_mode='market',version_policy='current',strategy_keys=[strategy.strategy_key])
+            with self.assertRaisesRegex(ValueError, 'current_strategy_missing'):
+                create_plan(db,request)
+            strategy.is_current=True
+            db.flush()
+            plan=create_plan(db,request)
             plan.enabled=True
             db.merge(SignalDataReady(market='CN',session_date=self.session,version='cn-fixture',valid=True,coverage={'scope':'market'}))
             db.merge(SignalMarketSession(market='CN',session_date=self.session,is_open=True,source='fixture',

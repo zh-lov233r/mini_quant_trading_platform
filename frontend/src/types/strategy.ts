@@ -51,7 +51,6 @@ export interface TrendStrategyParams {
     fast_indicator: IndicatorSpec;
     slow_indicator: IndicatorSpec;
     volume_multiplier: number;
-    atr_multiplier: number;
     price_field: string;
     trigger: string;
   };
@@ -376,6 +375,68 @@ export interface StrategyRename {
 export interface StrategyVersionCreate {
   description?: string | null;
   params: Record<string, unknown>;
+  branch?: string;
+  message?: string;
+}
+
+export interface StrategyRef {
+  name: string;
+  kind: "branch" | "tag";
+  strategy_id: string;
+}
+
+export interface StrategyHistoryRun {
+  id: string;
+  strategy_id: string;
+  window_start: string;
+  window_end: string;
+  metrics: Record<string, number>;
+  replayable: boolean;
+  conditions: string;
+}
+
+export interface StrategyHistory {
+  versions: StrategyOut[];
+  refs: StrategyRef[];
+  current_id: string | null;
+  events: {
+    action: string;
+    strategy_id: string;
+    second_parent_id: string | null;
+    message: string;
+    created_at: string;
+    run_id: string | null;
+  }[];
+  verified_ids: string[];
+  released_ids: string[];
+  preview_token: string;
+  runs: StrategyHistoryRun[];
+}
+
+export type StrategyMergeSide = "ours" | "theirs";
+export interface StrategyMergePreview {
+  base_id: string;
+  source_id: string;
+  params: Record<string, unknown>;
+  conflicts: {
+    path: string;
+    base: unknown;
+    ours: unknown;
+    theirs: unknown;
+    suggestion: StrategyMergeSide | null;
+    reason: string | null;
+  }[];
+  fast_forward: boolean;
+  ai_error: string | null;
+}
+
+export interface StrategyReplay {
+  replay_id: string;
+  source_run_id: string;
+  matched: boolean;
+  first_difference: string | null;
+  algorithm_revision: number;
+  binary_sha256: string;
 }
 
 export interface StrategyOut {
@@ -495,6 +556,10 @@ export interface StrategyDeleteOut {
 }
 
 export interface StrategyCatalogItem {
+  research_presets?: {
+    key:string; grade:"A"|"B"|"C"|"D"; label_zh:string; label_en:string;
+    scale:Record<string,number>; values:Record<string,number|string|boolean>
+  }[];
   strategy_type: StrategyType;
   label: string;
   description: string;

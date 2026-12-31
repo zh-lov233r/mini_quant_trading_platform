@@ -106,6 +106,14 @@ class ResearchPreflightPostgresTests(TestCase):
         self.assertEqual(result['status'], 'ready', result['checks'])
         return result
 
+    def test_prelisting_bars_cannot_make_missing_ipo_features_eligible(self):
+        self.bars(self.ipo.id, self.coverage_start, date(2024, 1, 3))
+        self.features(self.ipo.id, self.coverage_start, date(2024, 1, 3))
+        self.db.execute(text("UPDATE daily_features SET dollar_volume_20=20000000 WHERE instrument_id=:id"),
+                        {"id": self.ipo.id})
+        self.ready()
+        self.assertEqual(self.checks["features"]["details"]["eligible_unavailable_feature_rows"], 0)
+
     def test_readiness_preserves_ipo_nulls_and_hashes_exact_seed_not_holdout(self):
         first = self.ready()
         elapsed_ms = self.elapsed_ms
@@ -152,8 +160,28 @@ class ResearchPreflightPostgresTests(TestCase):
         self.inspect()
         self.assertEqual(self.checks['corporate_actions']['status'], 'blocked')
 
-    def test_us_scope_is_explicit(self):
+    def test_arca_benchmark_does_not_expand_member_venues(self):
+        self.benchmark.exchange = "ARCX"
+        self.db.flush()
+        self.ready()
+        self.stock.exchange = "ARCX"
+        self.db.flush()
+        self.inspect()
+        self.assertEqual(self.checks["market_scope"]["status"], "blocked")
+
+    def test_market_scope_requires_matching_benchmark_and_calendar(self):
         self.stock.currency = 'CNY'; self.stock.exchange = 'XSHG'; self.db.flush()
+        self.inspect()
+        self.assertEqual(self.checks['market_scope']['status'], 'blocked')
+        self.ipo.currency = 'CNY'
+        self.ipo.exchange = 'XSHE'
+        self.draft.universe_policy.exchanges = ['XSHG','XSHE']
+        self.db.flush()
+        self.inspect()
+        self.assertEqual(self.checks['market_scope']['status'], 'ready')
+        self.assertEqual(self.checks['benchmark_market']['status'], 'blocked')
+        self.stock.currency = 'EUR'
+        self.db.flush()
         self.inspect()
         self.assertEqual(self.checks['market_scope']['status'], 'blocked')
 

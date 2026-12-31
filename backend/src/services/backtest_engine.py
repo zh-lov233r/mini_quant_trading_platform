@@ -9,6 +9,7 @@ import sys
 from time import perf_counter
 from typing import Any, Callable, Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
@@ -24,6 +25,7 @@ from src.services.backtest_universe_service import (
 from src.services.backtest_worker_config import (
     resolve_backtest_intra_run_threads,
     resolve_effective_backtest_intra_run_threads,
+    strategy_thread_count,
 )
 from src.services.columnar_market_data_loader import (
     MarketDatasetPipeline,
@@ -32,13 +34,15 @@ from src.services.columnar_market_data_loader import (
 )
 from src.services.support_resistance_risk_service import load_support_risk_context
 from src.services.backtest_benchmark_service import benchmark_metrics, equity_statistics, load_benchmark_input
+from src.services.execution_profile_service import bind_profile_calendar, load_profile_market, profile_regime, require_profile_us_instruments
 from src.services.market_data_maintenance_service import acquire_market_data_read_lock, ValidationScope
-from src.services.merger_settlement_service import CASH_REASON
+from src.services.merger_settlement_service import CASH_REASON, CORPORATE_EXIT_REASONS
 from src.services.native_result_repository import (
     NativePersistenceCancelledError,
     persist_native_result,
 )
 from src.services.native_support_state import NativeSupportHistory, NativeSupportState
+from src.services.native_replay import NativeArchive, bind_reused_inputs
 from src.services.prepared_dataset_service import (
     PREPARED_DATASET_SCHEMA_VERSION,
     PREPARED_INTEGER_INDEX,
@@ -331,7 +335,7 @@ def _load_split_adjustments_by_date(
     ids = sorted(set(instrument_ids))
     if not ids:
         return {}
-    actions = [item for item in load_effective_actions(db, ids, start_date, end_date)
+    actions = [item for item in load_effective_actions(db, ids, start_date, end_date, flat_start=True)
         if item['action_type'] in SPLIT_TYPES]
     if not actions:
         return {}
@@ -468,6 +472,12 @@ def _load_prepared_dataset(
     supplied: dict[str, Any] | None,
     performance: dict[str, Any],
 ) -> tuple[MarketDatasetPipeline, dict[str, Any], dict[str, Any], Any | None]:
+    if supplied and universe_policy and runtime["strategy_type"] == "support_resistance":
+        # A multi-window snapshot may contain more names, never fewer than this test window.
+        ids = supplied["manifest"]["instrument_ids"]
+        missing = set(resolved_universe.instrument_ids).difference(ids)
+        if missing or len(ids) != len(set(ids)):
+            raise ValueError(f"SR universe coverage mismatch: missing {sorted(missing)}, duplicates {len(ids)-len(set(ids))}")
     if supplied and supplied.get("artifact_dataset_path"):
         from src.research.artifact_dataset import FrozenPipeline
         pipeline = FrozenPipeline(supplied, start_date, end_date, performance)
@@ -540,41 +550,171 @@ def _load_prepared_dataset(
     return pipeline, manifest, hydration, materialization
 
 
+def _validate_sr_timing(signals, trades) -> None:
+    ny = ZoneInfo("America/New_York")
+    emitted = set()
+    for i, action in enumerate(signals["action"]):
+        stamp = int(signals["timestamp_us"][i])
+        session = int(signals["session_index"][i])
+        instrument = int(signals["instrument_id"][i])
+        emitted.add((session, instrument, stamp, int(action)))
+        if action == 1:
+            sr = json.loads(signals["metadata_json"][i])["support_resistance"]
+            zone = sr["zone"]
+            day = datetime.fromtimestamp(stamp / 1e6, ny).date()
+            if not (date.fromisoformat(zone["last_pivot_date"]) < date.fromisoformat(zone["valid_from"])
+                    <= date.fromisoformat(sr["signal_date"]) == day):
+                raise ValueError(f"SR zone timing mismatch: instrument {instrument}, session {session}")
+
+    for i, side in enumerate(trades["side"]):
+        origin = int(trades["signal_session_index"][i])
+        stamp = int(trades["signal_timestamp_us"][i])
+        execution = int(trades["execution_timestamp_us"][i])
+        instrument = int(trades["instrument_id"][i])
+        if trades["reason"][i] in CORPORATE_EXIT_REASONS:
+            if origin != -1 or side != -1 or stamp != execution:
+                raise ValueError("SR invalid merger settlement")
+            continue
+        if ((origin, instrument, stamp, int(side)) not in emitted
+                or origin + 1 != trades["session_index"][i]
+                or datetime.fromtimestamp(stamp / 1e6, ny).date() >= datetime.fromtimestamp(execution / 1e6, ny).date()):
+            raise ValueError(f"SR fill timing mismatch: instrument {instrument}, signal session {origin}")
+
+
 def _native_support_state(
     result: Any, dataset: Any, check_cancel: Callable[[], None] | None = None,
 ) -> NativeSupportState:
     return NativeSupportState(result, dataset, check_cancel)
 
 
+def _closed_batch_metrics(trades: dict[str, Any], reasons: dict[str, str]) -> dict[str, Any]:
+    """Attribute each full exit to its entry batches, including costs and splits."""
+    opened: dict[int, list[tuple[float, bool, float]]] = {}
+    count = wins = 0
+    profits = losses = 0.0
+    for identity, side, qty, before, after, flow in zip(
+        trades["instrument_id"], trades["side"], trades["quantity"],
+        trades["position_quantity_before"], trades["position_quantity_after"],
+        trades["net_cash_flow"], strict=True,
+    ):
+        key = int(identity)
+        if side == 1:
+            if before == 0:
+                opened[key] = []
+            opened[key].append((float(min(before, qty)) / float(after), before < qty, float(flow)))
+            continue
+        if side != -1 or after != 0 or key not in opened:
+            raise ValueError("Expected a full exit for an open native position")
+        # A later split changes quantities but preserves the fraction owned at
+        # each addition. Undo the additions in reverse order on net proceeds.
+        remaining = float(flow)
+        for fraction, earlier_smaller, entry in reversed(opened.pop(key)):
+            # Compute the smaller share directly to preserve tiny residual lots.
+            small = remaining * fraction
+            large = remaining - small
+            proceeds, remaining = (large, small) if earlier_smaller else (small, large)
+            pnl = entry + proceeds
+            count += 1
+            # Splitting a flat exit (e.g. 90 * 0.7) can create opposite
+            # rounding errors. Scale the tolerance to this batch alone.
+            if abs(pnl) <= 8 * sys.float_info.epsilon * max(abs(entry), abs(proceeds)):
+                continue
+            if pnl > 0:
+                wins += 1
+                profits += pnl
+            else:
+                losses -= pnl
+    if not count:
+        reasons["win_rate"] = reasons["profit_factor"] = "no_closed_trades"
+    elif not losses:
+        reasons["profit_factor"] = "no_losing_trades" if profits else "all_closed_trades_flat"
+    return {
+        "closed_batch_count": count,
+        "win_rate": wins / count if count else None,
+        "profit_factor": profits / losses if losses else None,
+    }
+
+
+def lifecycle_metrics(fills, equity_points):
+    """Net P&L per instrument from first entry through liquidation, including adds and splits."""
+    open_flows = {}
+    wins, losses = [], []
+    count = 0
+    for instrument, cash_flow, remaining in fills:
+        flows = open_flows.setdefault(instrument, [])
+        flows.append(float(cash_flow))
+        if remaining == 0:
+            pnl = math.fsum(open_flows.pop(instrument))
+            count += 1
+            if abs(pnl) <= 8 * sys.float_info.epsilon * max(map(abs, flows)):
+                continue
+            (wins if pnl > 0 else losses).append(abs(pnl))
+    utilization = []
+    for value, exposure in equity_points:
+        if value <= 0 or exposure is None:
+            utilization = []
+            break
+        utilization.append(float(exposure) / float(value))
+    return {
+        "closed_lifecycle_count": count,
+        "lifecycle_win_rate": len(wins) / count if count else None,
+        "payoff_ratio": (math.fsum(wins) / len(wins)) / (math.fsum(losses) / len(losses)) if wins and losses else None,
+        "capital_utilization": math.fsum(utilization) / len(utilization) if utilization else None,
+    }
+
+
 def _native_research_metrics(result: Any, initial_cash: float) -> dict[str, Any]:
+    from collections import Counter
+
     symbols = list(result.symbols)
     trades = result.trades
     equity = result.equity
-    notional_by_symbol: dict[str, float] = {}
-    net_cash_flow_by_symbol: dict[str, float] = {}
-    for symbol_id, notional, cash_flow, reason in zip(
+    latest: dict[int, str] = {}
+    notionals: dict[int, float] = {}
+    cash_flows: dict[int, float] = {}
+    for instrument_id, symbol_id, notional, cash_flow, reason in zip(
+        trades["instrument_id"],
         trades["symbol_id"],
         trades["gross_notional"],
         trades["net_cash_flow"],
         trades["reason"],
         strict=True,
     ):
-        symbol = symbols[int(symbol_id)]
+        identity = int(instrument_id)
+        latest[identity] = symbols[int(symbol_id)]
         if reason != CASH_REASON:
-            notional_by_symbol[symbol] = notional_by_symbol.get(symbol, 0.0) + abs(float(notional))
-        net_cash_flow_by_symbol[symbol] = net_cash_flow_by_symbol.get(symbol, 0.0) + float(
-            cash_flow
-        )
-    positions_json = list(equity["positions_json"])
-    ending_positions = json.loads(positions_json[-1]) if positions_json else {}
+            notionals[identity] = notionals.get(identity, 0.0) + abs(float(notional))
+        cash_flows[identity] = cash_flows.get(identity, 0.0) + float(cash_flow)
+
+    # A holding can change ticker without trading. Preserve repeated keys until
+    # distinct securities using the same ticker have been disambiguated.
+    holdings = {}
+    for symbol, fields in json.loads(equity["positions_json"][-1], object_pairs_hook=list):
+        position = dict(fields)
+        identity = int(position["instrument_id"])
+        latest[identity] = symbol
+        holdings[identity] = position
+    counts = Counter(latest.values())
+    labels = {key: symbol if counts[symbol] == 1 else f"{symbol}#{key}" for key, symbol in latest.items()}
     metrics = _research_metrics_from_simulation(
         equity_points=[float(value) for value in equity["equity"]],
         drawdown_points=[float(value) for value in equity["drawdown"]],
-        notional_by_symbol=notional_by_symbol,
-        net_cash_flow_by_symbol=net_cash_flow_by_symbol,
-        ending_positions=ending_positions,
+        notional_by_symbol={labels[k]: v for k, v in notionals.items()},
+        net_cash_flow_by_symbol={labels[k]: v for k, v in cash_flows.items()},
+        ending_positions={labels[k]: v for k, v in holdings.items()},
         initial_cash=initial_cash,
     )
+    metrics.update(_closed_batch_metrics(trades, metrics["metric_unavailable_reasons"]))
+    metrics.update(lifecycle_metrics(
+        zip(trades["instrument_id"], trades["net_cash_flow"], trades["position_quantity_after"], strict=True),
+        zip(equity["equity"], equity["gross_exposure"], strict=True),
+    ))
+    if not metrics["closed_lifecycle_count"]:
+        metrics["metric_unavailable_reasons"]["lifecycle_win_rate"] = "no_closed_positions"
+    if metrics["payoff_ratio"] is None:
+        metrics["metric_unavailable_reasons"]["payoff_ratio"] = "missing_winning_or_losing_position"
+    if metrics["capital_utilization"] is None:
+        metrics["metric_unavailable_reasons"]["capital_utilization"] = "missing_or_nonpositive_equity"
     metrics["delisting_last_close_sensitivity"] = None
     metrics["metric_unavailable_reasons"]["delisting_last_close_sensitivity"] = "counterfactual_not_simulated"
     return metrics
@@ -631,6 +771,15 @@ def _native_universe_membership(result: Any, policy: dict[str, Any] | None) -> d
     }
 
 
+def _completed_result(run):
+    m = run.summary_metrics
+    return BacktestResult(run_id=str(run.id), strategy_id=str(run.strategy_id), status=run.status,
+        initial_cash=float(run.initial_cash), final_equity=float(m["final_equity"]),
+        total_return=float(m["total_return"]), max_drawdown=float(m["max_drawdown"]),
+        signal_count=int(m["signal_count"]), trade_count=int(m["trade_count"]),
+        total_fees=float(m["total_fees"]), total_slippage=float(m["total_slippage"]))
+
+
 def run_backtest(
     db: Session,
     strategy_id: UUID | str,
@@ -655,12 +804,19 @@ def run_backtest(
     required_validation_scope: ValidationScope = "full",
     research_trial_id: UUID | None = None,
     event_risk_context: dict[str, Any] | None = None,
+    exact_backend: str | None = None,
+    exact_cuda: str | None = None,
+    verification_group=None,
+    account_index: int = 0,
 ) -> BacktestResult:
+    from src.services.research_read_service import reserved_windows, window_sealed
+    if window_sealed(reserved_windows(), start_date, end_date):
+        raise ValueError("sealed_holdout")
     started = perf_counter()
     performance: dict[str, Any] = {}
     geometry = None
     configured_intra_run_threads = resolve_backtest_intra_run_threads()
-    effective_intra_run_threads = resolve_effective_backtest_intra_run_threads(
+    thread_budget = resolve_effective_backtest_intra_run_threads(
         configured_intra_run_threads
     )
     level = _normalize_persist_level(persist_level)
@@ -684,8 +840,10 @@ def run_backtest(
             "selection_mode": "point_in_time_liquid",
             "policy": policy,
         }
+        # Research snapshots resolve members over the requested windows, then load warmup bars.
+        frozen_sr = prepared_dataset and runtime["strategy_type"] == "support_resistance"
         resolved = resolve_point_in_time_universe(
-            db, policy, start_date=start_date - timedelta(days=400), end_date=end_date
+            db, policy, start_date=start_date if frozen_sr else start_date - timedelta(days=400), end_date=end_date
         )
         symbols = [
             item.canonical_symbol or f"instrument-{item.instrument_id}"
@@ -724,7 +882,7 @@ def run_backtest(
         **dict(runtime["params"]),
         "run_options": {
             "persist_level": level,
-            "intra_run_threads": effective_intra_run_threads,
+            "intra_run_threads": thread_budget,
             "universe_membership_semantics": resolved.membership_semantics,
             "survivorship_bias_warning": resolved.membership_semantics == "current_active_snapshot",
         },
@@ -800,6 +958,15 @@ def run_backtest(
             supplied=prepared_dataset,
             performance=performance,
         )
+        # The frozen input may contain a different set of instruments than today's resolution.
+        effective_intra_run_threads = strategy_thread_count(
+            runtime["strategy_type"], len(manifest["instrument_ids"]), thread_budget
+        )
+        if effective_intra_run_threads != thread_budget:
+            run.config_snapshot = {
+                **run.config_snapshot,
+                "run_options": {**run.config_snapshot["run_options"], "intra_run_threads": effective_intra_run_threads},
+            }
         if event_risk_context is not None:
             from src.services.event_risk_execution import verify_event_risk_context, require_current_event_snapshot
             if getattr(quant_kernel, 'EVENT_RISK_POLICY_VERSION', None) != event_risk_context['policy']['version']:
@@ -815,6 +982,36 @@ def run_backtest(
                     or experiment.spec.get('eventRisk') != event_risk_context['policy']):
                 raise ValueError('event risk context differs from the approved trial')
             run.config_snapshot = {**run.config_snapshot, 'event_risk_context': event_risk_context}
+        exploration = None
+        kernel = {"version": quant_kernel.KERNEL_VERSION, "abi": quant_kernel.ABI_VERSION,
+                  "binary_sha256": quant_kernel.BINARY_SHA256,
+                  "build_id": quant_kernel.BUILD_ID, "dataset_schema": PREPARED_DATASET_SCHEMA_VERSION,
+                  "strategy_revision": descriptor["algorithm_revision"]}
+        if research_trial_id is not None and prepared_dataset and prepared_dataset.get("artifact_dataset_path"):
+            from src.research.artifact_dataset import authorize_geometry_trial
+            from src.services.parameter_archive import copy_run, execution_key, reserve
+            authorize_geometry_trial(db, trial.id, run.id, prepared_dataset, start_date, end_date, runtime_params_override)
+            key = execution_key(trial, experiment, kernel, level, run.strategy_version)
+            if key and (
+                    float(experiment.spec["initialCash"]), experiment.spec.get("benchmarkSymbol"),
+                    experiment.spec.get("universePolicy")) == (float(initial_cash), benchmark_symbol, universe_policy) and (
+                    cost.commission_bps, cost.commission_min, cost.slippage_bps) == tuple(
+                    float(trial.cost_config.get(k, 0)) for k in ("commissionBps", "commissionMin", "slippageBps")):
+                source, exploration = reserve(db, key, trial)
+                if source:
+                    pipeline.close()
+                    authorize_geometry_trial(db, trial.id, run.id, prepared_dataset, start_date, end_date, runtime_params_override)
+                    copy_run(db, source, run, exploration)
+                    if exact_backend:
+                        # Never inherit a prior GPU certification for a reused trial.
+                        run.summary_metrics["performance"]["exact_execution"] = dict(
+                            requested=exact_backend, actual="archive", accounts=1, reason="archive_hit")
+                    if source.summary_metrics.get("replay_manifest"):
+                        bind_reused_inputs(source, run, runtime)
+                    if cancel_check and cancel_check():
+                        raise BacktestCancelledError("backtest cancelled during result reuse")
+                    db.commit()
+                    return _completed_result(run)
         if geometry_access is not None:
             geometry = FrozenGeometry(storage_root() / "frozen-sr-geometry",
                 geometry_key(pipeline, runtime, descriptor["algorithm_revision"]), performance["sr_geometry_cache"])
@@ -837,7 +1034,18 @@ def run_backtest(
                 frozen_universe_resolution(manifest, frozen_input_fingerprint)}
         support_context: dict[str, Any] | None = None
         benchmark_input = None
+        profile_states = None
         try:
+            if profile_regime(runtime["params"]):
+                if prepared_dataset and prepared_dataset.get("artifact_dataset_path"):
+                    profile_states = pipeline.profile_market()
+                else:
+                    if window_sealed(reserved_windows(), start_date - timedelta(days=140), end_date):
+                        raise ValueError("sealed_holdout")
+                    require_profile_us_instruments(db, manifest["instrument_ids"])
+                    profile_states = load_profile_market(db, start_date, end_date)
+                runtime = bind_profile_calendar(runtime, profile_states)
+                run.config_snapshot = {**run.config_snapshot, "profile_signal_dates": runtime["profile_signal_dates"]}
             if benchmark_symbol:
                 benchmark_input = (pipeline.benchmark_input(benchmark_symbol)
                     if prepared_dataset and prepared_dataset.get("artifact_dataset_path")
@@ -916,21 +1124,30 @@ def run_backtest(
         try:
             if progress_callback:
                 progress_callback({"phase": "preparing", "preparing_stage": "input_loading", "percent": 0.0})
-            native_session = quant_kernel.create_backtest_session(
-                runtime,
-                {
-                    "initial_cash": initial_cash,
-                    "commission_bps": cost.commission_bps,
-                    "commission_min": cost.commission_min,
-                    "slippage_bps": cost.slippage_bps,
-                    "thread_count": effective_intra_run_threads,
-                    "start_date": start_date,
-                    "end_date": end_date,
-                    **({'event_risk': event_risk_context} if event_risk_context is not None else {}),
-                },
-                control,
-                finalize_native,
-            )
+            options = {
+                "initial_cash": initial_cash,
+                "commission_bps": cost.commission_bps,
+                "commission_min": cost.commission_min,
+                "slippage_bps": cost.slippage_bps,
+                "thread_count": effective_intra_run_threads,
+                "start_date": start_date,
+                "end_date": end_date,
+                **({'event_risk': event_risk_context} if event_risk_context is not None else {}),
+            }
+            archive = NativeArchive()
+            archive_consume_ms = 0.0
+            native_consume_ms = 0.0
+            native_session = quant_kernel.create_backtest_session(runtime, options, control, finalize_native)
+            candidate = None
+            if exact_backend:
+                from src.services.exact_batch import VerificationBatch, route
+                selected, reason = route(exact_backend)
+                if selected == "verify":
+                    verification_group = verification_group or VerificationBatch(1)
+                    candidate = quant_kernel.create_backtest_session(runtime, options)
+                else:
+                    performance["exact_execution"] = dict(requested=exact_backend, actual="cpu",
+                                                          accounts=1, reason=reason)
             for chunk in pipeline:
                 dataset = chunk.dataset
                 if not session_dates and dataset.sidecar.get("merger_settlements"):
@@ -947,21 +1164,32 @@ def run_backtest(
                         **dict(dataset.sidecar),
                         "support_risk_context": support_context,
                     }
-                session_dates.extend(sorted({
+                chunk_days = sorted({
                     date.fromordinal(int(value))
                     for value in dataset.integers[:, PREPARED_INTEGER_INDEX["dt_ordinal"]]
                     if start_date.toordinal() <= int(value) <= end_date.toordinal()
-                }))
-                compute_started = perf_counter()
+                })
+                session_dates.extend(chunk_days)
                 try:
+                    if profile_states is not None and any(day.isoformat() not in profile_states for day in chunk_days):
+                        raise ValueError("Execution profile is missing a required SPY session")
                     if progress_callback and int(dataset.integers[:, PREPARED_INTEGER_INDEX["dt_ordinal"]].min()) < start_date.toordinal():
                         progress_callback({"phase": "preparing", "preparing_stage": "warmup", "percent": 0.0})
-                    native_session.consume(dataset)
+                    archive_started = perf_counter()
+                    archive.consume(dataset)
+                    compute_started = perf_counter()
+                    if candidate is None:
+                        native_session.consume(dataset)
+                    else:
+                        verification_group.sync(account_index, candidate, archive.chunks[-1], dataset, exact_cuda,
+                                                cpu_session=native_session)
+                    compute_finished = perf_counter()
+                    archive_consume_ms += (compute_started - archive_started) * 1000.0
+                    native_consume_ms += (compute_finished - compute_started) * 1000.0
+                    pipeline.record_compute(compute_started, compute_finished)
                     if support_history is not None:
                         support_history.consume(dataset)
                 finally:
-                    compute_finished = perf_counter()
-                    pipeline.record_compute(compute_started, compute_finished)
                     close_market_dataset(dataset)
                 chunk_compute_ms.append({
                     "date_range": chunk.manifest["date_range"],
@@ -970,12 +1198,14 @@ def run_backtest(
                 })
             finish_started = perf_counter()
             native_result = native_session.finish()
+            if candidate is not None:
+                verification_group.sync(account_index, candidate, None, native_result)
+                del candidate  # Release the second ledger before persistence builds its own buffers.
+                performance["exact_execution"] = verification_group.evidence()
             finish_ms = (perf_counter() - finish_started) * 1000.0
+            performance["replay_archive_consume_ms"] = round(archive_consume_ms, 3)
             performance["native_finish_ms"] = round(finish_ms, 3)
-            performance["native_kernel_ms"] = round(
-                sum(float(item["compute_ms"]) for item in chunk_compute_ms) + finish_ms,
-                3,
-            )
+            performance["native_kernel_ms"] = round(native_consume_ms + finish_ms, 3)
         except quant_kernel.BacktestCancelledError as exc:
             raise BacktestCancelledError(str(exc)) from exc
         finally:
@@ -988,6 +1218,8 @@ def run_backtest(
         )
         if cancel_check is not None and cancel_check():
             raise BacktestCancelledError("backtest cancellation requested before persistence")
+        if runtime["strategy_type"] == "support_resistance":
+            _validate_sr_timing(native_result.signals, native_result.trades)
         if progress_callback is not None:
             progress_callback(
                 {
@@ -1043,8 +1275,14 @@ def run_backtest(
         run.status = "completed"
         run.finished_at = datetime.now(UTC)
         run.final_equity = final_equity
+        archive_started = perf_counter()
+        replay_manifest = archive.finish(run.id, runtime, options, descriptor["algorithm_revision"],
+                                         manifest, benchmark_input, native_result)
+        performance["replay_archive_finish_ms"] = round((perf_counter() - archive_started) * 1000.0, 3)
         run.summary_metrics = {
             **summary,
+            "replay_manifest": replay_manifest,
+            "replay_input_sha256": archive.input_digest,
             "total_transaction_cost": float(summary["total_fees"]) + float(summary["total_slippage"]),
             "pending_signal_count": 0,
             "execution_lag": "next_session_open",
@@ -1067,13 +1305,8 @@ def run_backtest(
             "support_resistance_cache_key": materialization.cache_key if materialization else None,
             "universe_membership": _native_universe_membership(native_result, policy),
             "delisting_zero_write_off": float(summary["delisting_zero_write_off"]),
-            "kernel": {
-                "version": quant_kernel.KERNEL_VERSION,
-                "abi": quant_kernel.ABI_VERSION,
-                "build_id": quant_kernel.BUILD_ID,
-                "dataset_schema": PREPARED_DATASET_SCHEMA_VERSION,
-                "strategy_revision": descriptor["algorithm_revision"],
-            },
+            "kernel": kernel,
+            **({"exploration": exploration} if exploration else {}),
             "performance": {
                 **performance,
                 "configured_intra_run_threads": configured_intra_run_threads,
@@ -1119,19 +1352,7 @@ def run_backtest(
         if geometry is not None:
             geometry.publish_after_commit(db, run)
         db.refresh(run)
-        return BacktestResult(
-            run_id=str(run.id),
-            strategy_id=str(strategy.id),
-            status=run.status,
-            initial_cash=float(initial_cash),
-            final_equity=final_equity,
-            total_return=float(summary["total_return"]),
-            max_drawdown=float(summary["max_drawdown"]),
-            signal_count=int(summary["signal_count"]),
-            trade_count=int(summary["trade_count"]),
-            total_fees=float(summary["total_fees"]),
-            total_slippage=float(summary["total_slippage"]),
-        )
+        return _completed_result(run)
     except Exception as exc:
         db.rollback()
         persistence_cancelled = isinstance(

@@ -1,3 +1,4 @@
+import {readPreference,writePreference} from './preferences';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppProps } from 'next/app';
 import { useRouter, type NextRouter } from 'next/router';
@@ -42,7 +43,7 @@ export default function WorkspaceTabs({ Component, pageProps }: Pick<AppProps, '
     let current = live.current;
     if (!ready.current) {
       ready.current = true;
-      const restored = restoreTabs(sessionStorage.getItem(TAB_STORAGE_KEY));
+      const restored = restoreTabs(readPreference(TAB_STORAGE_KEY));
       if (restored) current = { tabs: restored.tabs.map(tab => ({ id: tab.id, route: tabRoute(tab.href)!, title: tab.title, aliases: tab.aliases, scroll: 0, dirty: false })), activeId: restored.activeId };
     }
     const intent = pending.current?.href === route.href ? pending.current : null;
@@ -55,7 +56,7 @@ export default function WorkspaceTabs({ Component, pageProps }: Pick<AppProps, '
   }, [router.asPath, router.isReady, Component, pageProps, commit]);
 
   useEffect(() => {
-    if (ready.current) sessionStorage.setItem(TAB_STORAGE_KEY, JSON.stringify({ tabs: state.tabs.map(tab => ({ id: tab.id, href: tab.route.href, title: tab.title, aliases: tab.aliases })), activeId: state.activeId }));
+    if (ready.current) writePreference(TAB_STORAGE_KEY, JSON.stringify({ tabs: state.tabs.map(tab => ({ id: tab.id, href: tab.route.href, title: tab.title, aliases: tab.aliases })), activeId: state.activeId }));
   }, [state]);
   const activeHref = state.tabs.find(tab => tab.id === state.activeId)?.route.href;
   useEffect(() => {
@@ -90,7 +91,17 @@ export default function WorkspaceTabs({ Component, pageProps }: Pick<AppProps, '
     if (!source) return false;
     const targetKey = target.key;
     const existing = live.current.tabs.find(tab => tab.route.key === targetKey || tab.aliases?.some(href => tabRoute(href)?.key === targetKey));
-    if (existing && existing.route.key !== target.key) target = existing.route;
+    // A bare topic link reactivates its open workspace. Explicit view links and
+    // actions in the current tab (including closing the split) own their query.
+    if (existing && existing.id !== sourceId && target.href === target.key &&
+        (target.pathname === '/research/[topicId]' || target.query.draft_id)) {
+      target = existing.route;
+    } else if (existing && existing.route.key !== target.key) {
+      const params = new URLSearchParams(target.href.split('?')[1]);
+      const url = new URL(existing.route.href, 'http://workspace.local');
+      for (const key of ['tab','experiment','run']) if (params.has(key)) url.searchParams.set(key,params.get(key)!);
+      target = tabRoute(url.pathname + url.search + url.hash)!;
+    }
     const replace = replacePage || source.route.key === target.key;
     const id = replace ? (replacePage && existing ? existing.id : sourceId) : existing?.id || crypto.randomUUID();
     if (sourceId !== live.current.activeId) {
@@ -134,7 +145,7 @@ export default function WorkspaceTabs({ Component, pageProps }: Pick<AppProps, '
     if (id !== current.activeId) { owners.current.delete(id); commit({ ...current, tabs: current.tabs.filter(value => value.id !== id) }); return; }
     const neighbor = nextAfterClose(current.tabs, id);
     const target = current.tabs.find(value => value.id === neighbor);
-    const href = target?.route.href || '/research';
+    const href = target?.route.href || '/';
     const intent = { id: neighbor || crypto.randomUUID(), href, close: id };
     pending.current = intent;
     focusTab.current = true;
@@ -207,6 +218,18 @@ function TabPage({ tab, active, router, navigate, title, alias, dirty, researchS
   return <WorkspaceTabContext.Provider value={context}><div hidden={!active} id={`panel-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`} data-workspace-tab={tab.id} data-workspace-href={tab.route.href} onChangeCapture={event => {
     if (event.target instanceof HTMLElement && event.target.closest('form') && !event.target.closest('[data-workspace-filter], [data-workspace-dirty-managed]')) setDirty('form', true);
   }}>{PageComponent && <PageComponent {...tab.props} />}</div></WorkspaceTabContext.Provider>;
+}
+
+export function useResearchDestination() {
+  const controls = useContext(ControlsContext);
+  const tabs = controls?.state.tabs;
+  const selected = tabs?.find(tab=>tab.id===controls?.state.activeId);
+  const isResearch = (tab:Tab) => tab.route.pathname==='/research/[topicId]' || !!tab.route.query.draft_id;
+  useEffect(()=>{
+    if (selected && isResearch(selected)) writePreference('quant.lastResearch',selected.id);
+  },[selected]);
+  const last = readPreference('quant.lastResearch');
+  return (tabs?.find(tab=>tab.id===last && isResearch(tab)) || tabs?.find(isResearch))?.route.href || '/research';
 }
 
 export function WorkspaceTabBar() {

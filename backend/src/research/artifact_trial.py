@@ -99,6 +99,33 @@ def execute_trial(db, trial, experiment, *, verification_id=None):
             "commission_min": float(cost.get("commissionMin", 0)), "slippage_bps": float(cost.get("slippageBps", 0)),
             "thread_count": 2, "start_date": trial.window_start.isoformat(), "end_date": trial.window_end.isoformat()}
         container_name = "quant-artifact-verification-" + verification_id if verification_id else "quant-artifact-trial-" + str(trial.id)
+        exploration = None
+        if not verification_id:
+            from src.services.parameter_archive import execution_key, reserve
+            kernel = {"version": artifact.manifest["kernel_version"], "abi": artifact.manifest["abi_version"],
+                      "build_id": artifact.manifest["build_id"], "strategy_revision": artifact.algorithm_revision}
+            key = execution_key(trial, experiment, kernel, "summary", None, artifact.id)
+            if key:
+                source, exploration = reserve(db, key, trial)
+                if source:
+                    import shutil
+                    prior = storage_root() / "evidence" / ("trial-" + str(source.id)) / "result.npz"
+                    saved = source.metrics["artifact_evidence"]
+                    if prior.is_file() and digest(prior) == saved["sha256"]:
+                        if cancelled(trial.id):
+                            raise ResearchError("engineering_cancelled", "Research was cancelled during reuse")
+                        evidence.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(prior, evidence)
+                        if digest(evidence) != saved["sha256"]:
+                            raise ResearchError("artifact_verification_mismatch", "Evidence changed during reuse")
+                        return {**source.metrics, "exploration": exploration,
+                                "artifact_evidence": {**saved, "trial_id": str(trial.id),
+                                    "uri": f"quant://experiment/{experiment.id}/summary"}}, None
+                    if exploration.get("decision") == "reject":
+                        raise ResearchError("archive_rejected", "Missing prior evidence; authorize a retest first")
+                    from src.models.tables import ParameterExploration
+                    db.get(ParameterExploration, key).trial_id = trial.id
+                    exploration = {"key": key}
         result = run_backtest(artifact, {"directory": temporary, "chunks": chunks, "evidence_path": str(evidence)},
             strategy, config, cancel_check=lambda: cancelled(trial.id), name=container_name)
     if cancelled(trial.id):
@@ -119,6 +146,8 @@ def execute_trial(db, trial, experiment, *, verification_id=None):
         "artifact_evidence": {"runtime_artifact_id": artifact.id, "sha256": digest(evidence),
             "uri": f"quant://experiment/{experiment.id}/summary", "trial_id": str(trial.id),
             "dataset_sha256": supplied["content_sha256"]}}
+    if exploration:
+        metrics["exploration"] = exploration
     json.dumps(metrics, allow_nan=False)
     return metrics, {"path": str(evidence), "sha256": digest(evidence), "dataset_key": prepared_dataset_key(dataset), "dataset_sha256": supplied["content_sha256"]}
 

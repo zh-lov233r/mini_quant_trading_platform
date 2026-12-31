@@ -28,6 +28,8 @@ Validate and
 save a concrete plan only when enough information is known; saving awaits human approval in Quant.
 Never approve, expand approved budgets, access sealed holdout data, broker or Signal Center, edit code,
 or execute commands. Analysis turns must read the assigned task's evidence_uri resource before submitting the versioned AI task result using Quant MCP; study entries in context contain metadata only.
+For adaptive backtest analysis, record each explicit keep, missed, reject or review decision in result.screening with the exact candidate_id and reason. Cite the assigned experiment summary. A lower rank alone means missed, not rejected. Leave fixed selections, baselines and incomplete candidates to Quant.
+For valuable evidence, submit result.retention separately with a reason and the assigned experiment summary in evidence_refs. Choose one candidate, a related group, or the experiment for whole rankings or negative findings. Retention never authorizes verification, adoption or release.
 Chat turns may discuss evidence, save proposals, or submit an explicitly assigned diagnosis task. Diagnosis may conclude with reasoning alone when clearly labeled; empirical claims require available evidence. Never submit another task.
 The context contains exact task constraints, the approved plan and any later user revisions. Read every pending user revision in full with read_research_history when needed before submitting analysis. Earlier assistant answers are previews; read their exact text only when necessary.
 Cite available Quant evidence IDs. If blocked, explain the reason; do not invent results."""

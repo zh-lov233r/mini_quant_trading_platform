@@ -1,4 +1,4 @@
-from backend.tests.research_fixtures import create_project
+from backend.tests.research_fixtures import create_project, synthetic_research_stock
 """Concurrency tests opt in only to the named, isolated local research database."""
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +31,8 @@ class ResearchPostgresTests(unittest.TestCase):
     def setUp(self):
         self.db=Session(self.engine,autoflush=False,expire_on_commit=False)
         self.suffix=uuid4().hex
-        self.basket=StockBasket(name=self.suffix,symbols=['AAPL'],status='active')
+        stock=synthetic_research_stock(self.db,self.suffix)
+        self.basket=StockBasket(name=self.suffix,symbols=[stock.ticker_canonical],status='active')
         params=next(x['defaults'] for x in build_strategy_catalog() if x['strategy_type']=='mean_reversion')
         self.strategy=Strategy(strategy_key=self.suffix,name='Postgres contract',strategy_type='mean_reversion',params=deepcopy(params),status='draft',version=1)
         self.strategy.algorithm_revision=next(x['algorithm_revision'] for x in build_strategy_catalog() if x['strategy_type']=='mean_reversion')

@@ -29,8 +29,7 @@ def preview(url, manifest):
             raise actions.CorporateActionResolutionError(report["issues"])
         events = {}
         for a in report["actions"]:
-            events.setdefault(a["instrument_id"], []).append(adj.ActionRow(a["ex_date"],a["action_type"],
-                adj._to_float_or_none(a["split_from"]),adj._to_float_or_none(a["split_to"]),adj._to_float_or_none(a["cash_amount"])))
+            events.setdefault(a["instrument_id"], []).append(a)
         names = dict(db.execute("SELECT id,ticker_canonical FROM instruments"))
         stale = {i:(start,n) for i,start,n in db.execute("""SELECT b.instrument_id,min(b.dt_ny),
             count(*) filter (where f.instrument_id is null) FROM eod_bars b JOIN instruments i ON i.id=b.instrument_id
@@ -40,7 +39,8 @@ def preview(url, manifest):
         for index,i in enumerate(adj._load_action_instruments(db),1):
             bars = adj._fetch_bars(db,i)
             stored = {r[0]: r[1:] for r in db.execute(adj.STORED_ADJUSTMENTS_SQL, {"instrument_id":i})}
-            delta = adj.changed_adjustment_rows(adj._compute_adjusted_rows(i,bars,events.get(i,[])), stored)
+            reviewed = adj._reviewed_adjustments(db, i, events.get(i, []))
+            delta = adj.changed_adjustment_rows(adj._compute_adjusted_rows(i,bars,reviewed), stored)
             if index % 500 == 0:
                 print("Checked",index,flush=True)
             if not delta and i not in stale:

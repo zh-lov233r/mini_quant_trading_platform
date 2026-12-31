@@ -8,7 +8,7 @@ for(const locale of ['zh-CN','en-US'])test(`daily full-market configuration and 
   await context.addInitScript(value=>localStorage.setItem('quant-trading-system.locale',value),locale);
   const current={...F.strategy,is_current:true,algorithm_revision:1,execution_unavailable_reason:null};
   const older={...current,id:F.id(410),name:'Previous version',version:2,is_current:false};
-  const second={...current,id:F.id(411),strategy_key:'second',name:'Second strategy',strategy_type:'trend',params:{...current.params,signal:{min_strength_score:0,fast_indicator:{kind:'ema',window:10},slow_indicator:{kind:'ema',window:20},volume_multiplier:1,atr_multiplier:1}}};
+  const second={...current,id:F.id(411),strategy_key:'second',name:'Second strategy',strategy_type:'trend',algorithm_revision:2,params:{...current.params,signal:{min_strength_score:0,fast_indicator:{kind:'ema',window:15},slow_indicator:{kind:'ema',window:20},volume_multiplier:1}}};
   const legacy={id:F.id(412),name:'Legacy basket',market:'US',universe_mode:'basket',basket_id:F.basket.id,version_policy:'fixed',strategy_keys:[],strategies:[{strategy_id:older.id,strategy_key:older.strategy_key,name:older.name,strategy_type:older.strategy_type,version:older.version}],language:locale,recipients:['fixture@example.invalid'],retention_sessions:3,enabled:false,runtime_status:'disabled',runtime_reason:null,last_session_date:null,last_scan_id:null};
   let plans=[legacy],reportFailure=0;
   const observations=[F.observation,{...F.observation,id:F.id(413),event_type:'condition',strategy_name:second.name,strategy_run_id:F.id(414)},{...F.observation,id:F.id(415),event_type:'confirmation',strategy_name:second.name,strategy_run_id:F.id(414)}];
@@ -23,7 +23,7 @@ for(const locale of ['zh-CN','en-US'])test(`daily full-market configuration and 
    if(req.method()==='GET')gets.push(url.pathname+url.search);else if(p!=='/api/research/browser-session')writes.push({p,method:req.method(),body:req.postDataJSON()});
    let body;
    if(p==='/api/strategies')body=[current,older,second];
-   else if(p==='/api/strategies/catalog')body=[...F.response(url),{...F.response(url)[0],strategy_type:'trend',label:'Trend Following',defaults:second.params}];
+   else if(p==='/api/strategies/catalog')body=[...F.response(url),{...F.response(url)[0],strategy_type:'trend',algorithm_revision:2,label:'Trend Following',defaults:second.params}];
    else if(p==='/api/signal-scans'&&req.method()==='POST')body={id:F.id(417),status:'queued'};
    else if(p==='/api/signal-scan-plans'&&req.method()==='POST'){
     const input=req.postDataJSON();const created={...input,id:F.id(416),strategies:matches.map((match,index)=>({...match,strategy_key:index?second.strategy_key:current.strategy_key})),runtime_status:'disabled',runtime_reason:null,last_scan_id:null,last_session_date:null};plans=[legacy,created];body=created;

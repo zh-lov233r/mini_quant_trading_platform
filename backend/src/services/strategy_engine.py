@@ -46,10 +46,12 @@ LEFT JOIN LATERAL (
     FROM daily_features prev_df
     WHERE prev_df.instrument_id = curr.instrument_id
       AND prev_df.dt_ny < curr.dt_ny
+      AND (i.listed_at IS NULL OR prev_df.dt_ny >= i.listed_at)
     ORDER BY prev_df.dt_ny DESC
     LIMIT 1
 ) prev ON TRUE
 WHERE curr.dt_ny = :trade_date
+  AND (i.listed_at IS NULL OR curr.dt_ny >= i.listed_at)
 """
 
 RECENT_BAR_HISTORY_SQL = """
@@ -75,6 +77,7 @@ LEFT JOIN daily_features feat
   ON feat.instrument_id = bars.instrument_id
  AND feat.dt_ny = bars.dt_ny
 WHERE bars.dt_ny BETWEEN :history_start AND :trade_date
+  AND (i.listed_at IS NULL OR bars.dt_ny >= i.listed_at)
 """
 
 
@@ -245,6 +248,8 @@ def _prepared_day_input(
                 "entry_trade_date",
                 "position_holding_days",
                 "entry_signal_features",
+                "pattern_raw_splits",
+                "pattern_setup_factor",
                 "support_risk_context",
                 "support_stopped_zones",
             )

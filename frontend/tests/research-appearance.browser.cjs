@@ -16,7 +16,7 @@ test('Markdown, IME, shortcuts, saved settings and independent controls work acr
   await page.goto(`${base}/research/${F.topicId}?tab=discussion`);const textarea=page.locator('[data-workspace-tab]:not([hidden]) [id$=research-chat] textarea');await page.getByRole('heading',{name:'Research findings / 研究结论'}).waitFor();await textarea.evaluate(node=>window.__composer=node);
   assert.equal(await page.locator('[data-workspace-tab]:not([hidden]) [id$=research-chat] img').count(),0);assert.equal(await page.locator('[data-workspace-tab]:not([hidden]) [id$=research-chat] a[href^="javascript"]').count(),0);assert.equal(await page.getByText('<b>User input stays plain</b>',{exact:true}).count(),1);
   await page.getByRole('button',{name:zh?'复制代码':'Copy code',exact:true}).click();assert((await page.evaluate(()=>navigator.clipboard.readText())).startsWith('return return'));
-  assert.equal(await page.locator('[data-workspace-tab]:not([hidden]) [id^=workspace-sidebar-]').evaluate(e=>Math.round(e.getBoundingClientRect().width)),240);
+  assert.equal(await page.locator('[data-workspace-tab]:not([hidden]) [id^=directory-workspace-sidebar-]').evaluate(e=>Math.round(e.getBoundingClientRect().width)),260);
   for(const width of [1440,1024,390]){
    await page.setViewportSize({width,height:1000});assert(await textarea.evaluate(node=>window.__composer===node));await textarea.fill('Unsent text');await textarea.press('Enter');assert.equal(await textarea.inputValue(),'Unsent text\n');
    await textarea.dispatchEvent('keydown',{key:'Enter',code:'Enter',ctrlKey:true,isComposing:true});assert.equal(requests.filter(r=>r.method==='POST'&&r.p.endsWith('/chat/messages')).length,0);

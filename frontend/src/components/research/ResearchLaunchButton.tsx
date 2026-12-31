@@ -3,6 +3,7 @@ import Link from '@/components/workspace/WorkspaceLink';
 import {useWorkspaceRouter as useRouter} from '@/components/workspace/WorkspaceTabContext';
 import {Button,buttonClassName} from '@/components/workspace/Button';
 import {WorkspaceDialog} from '@/components/workspace/WorkspaceDialog';
+import {SelectControl} from '@/components/workspace/SelectControl';
 import {useI18n} from '@/i18n/provider';
 import {researchContextMessages} from '@/i18n/messages/research-context';
 import {listConversations} from '@/api/research-projects';
@@ -59,10 +60,8 @@ export default function ResearchLaunchButton({sourceType,sourceId,sourceName,sou
         </Link>
         <h3>{m.existingResearch}</h3>
         <label className={styles.label}>{m.chooseResearch}
-          <select className={styles.input} value={choice} disabled={busy||entries.loading} onChange={e=>setChoice(e.target.value)}>
-            <option value="">{m.chooseResearch}</option>
-            {entries.data?.items.map(item=><option key={item.entry_id} value={item.entry_id}>{item.title}</option>)}
-          </select>
+          <SelectControl aria-label={m.chooseResearch} value={choice} disabled={busy||entries.loading} onValueChange={setChoice}
+            options={[{value:'',label:m.chooseResearch},...(entries.data?.items??[]).map(item=>({value:item.entry_id,label:item.title}))]}/>
         </label>
         <div className={styles.toolbar}>
           <Button disabled={busy||!offset} onClick={()=>changePage(Math.max(0,offset-20))}>{m.previous}</Button>

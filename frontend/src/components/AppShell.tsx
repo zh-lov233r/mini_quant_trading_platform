@@ -1,7 +1,9 @@
-import { WorkspaceTabBar } from "./workspace/WorkspaceTabs";
+import {readPreference,writePreference} from "./workspace/preferences";
+import { WorkspaceDialog } from "./workspace/WorkspaceDialog";
+import { useResearchDestination, WorkspaceTabBar } from "./workspace/WorkspaceTabs";
 import { useWorkspaceTab } from "./workspace/WorkspaceTabContext";
 import {ResearchAppearanceContext,researchAppearance} from './research/ResearchAppearance';
-import surface from "./AppShell.layout.module.css";
+
 import { Button, buttonClassName } from "@/components/workspace/Button";
 import * as Dialog from "radix-ui/dialog";
 import Link from "@/components/workspace/WorkspaceLink";
@@ -47,6 +49,14 @@ function cx(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(" ");
 }
 
+export function FrontendBuild({ label }: { label: string }) {
+  const id = typeof window === "undefined" ? undefined : window.__NEXT_DATA__?.buildId;
+  if (!id) return null;
+  return <small className={styles.frontendBuild} title={id}>
+    {label} <code>{id === "development" ? id : id.slice(0, 8)}</code>
+  </small>;
+}
+
 export function PageActionLink({
   href,
   children,
@@ -60,6 +70,17 @@ export function PageActionLink({
       {children}
     </Link>
   );
+}
+
+const allKeys = WORKSPACE_NAV_ITEMS.map(item=>item.key);
+const defaultNavigation = {order:allKeys,hidden:[] as WorkspaceNavKey[],pins:[] as WorkspaceNavKey[]};
+type NavigationPrefs = typeof defaultNavigation;
+function readNavigation(): NavigationPrefs {
+  try {
+    const value = JSON.parse(readPreference('quant.nav') || 'null');
+    if (!value || ![value.order,value.hidden,value.pins].every(list=>Array.isArray(list) && list.every(key=>allKeys.includes(key)))) return defaultNavigation;
+    return {...value,order:Array.from(new Set<WorkspaceNavKey>([...value.order,...allKeys]))};
+  } catch {return defaultNavigation}
 }
 
 export default function AppShell({
@@ -78,17 +99,28 @@ export default function AppShell({
   const sidebarId = workspaceTab ? `workspace-sidebar-${workspaceTab.id}` : "workspace-sidebar";
   const { locale, setLocale, messages } = useI18n();
   const isZh = locale === "zh-CN";
+  const resume = useResearchDestination();
+  const [customize,setCustomize]=useState(false);
+  const [prefs,setPrefs]=useState<NavigationPrefs>(defaultNavigation);
+  const [dockClosed,setDockClosed]=useState(false);
+  const dockKey='quant.directory.'+(router.pathname.startsWith('/backtests')?'backtests':'research');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
   const [sidebarResize, setSidebarResize] = useState<{ x: number; width: number } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
-    const stored = parseStoredSidebarCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY));
-    if (stored != null) setSidebarCollapsed(stored);
-    const savedWidth=window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
-    setSidebarWidth(savedWidth!==null?parseStoredSidebarWidth(savedWidth):contentMode==='conversation'?240:SIDEBAR_DEFAULT_WIDTH);
-  }, [contentMode, workspaceTab?.active]);
+    setPrefs(readNavigation());
+    const phone=window.matchMedia('(max-width:767px)');
+    const syncDock=()=>setDockClosed(phone.matches?readPreference(dockKey+'.phone')!=='open':readPreference(dockKey)==='closed');
+    syncDock();
+    phone.addEventListener('change',syncDock);
+    const stored = parseStoredSidebarCollapsed(readPreference(SIDEBAR_STORAGE_KEY));
+    setSidebarCollapsed(stored ?? window.innerWidth < 1280);
+    const savedWidth=readPreference(dockKey+SIDEBAR_WIDTH_STORAGE_KEY);
+    setSidebarWidth(savedWidth!==null?parseStoredSidebarWidth(savedWidth):260);
+    return ()=>phone.removeEventListener('change',syncDock);
+  }, [dockKey, workspaceTab?.active]);
 
   useEffect(() => {
     setMobileNavOpen(false);
@@ -101,18 +133,19 @@ export default function AppShell({
   const saveSidebarWidth = (value: number) => {
     const width = clampSidebarWidth(value);
     setSidebarWidth(width);
-    window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+    writePreference(dockKey+SIDEBAR_WIDTH_STORAGE_KEY, String(width));
   };
 
   const toggleSidebar = () => {
     setSidebarCollapsed((current) => {
       const next = !current;
-      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, serializeSidebarCollapsed(next));
+      writePreference(SIDEBAR_STORAGE_KEY, serializeSidebarCollapsed(next));
       return next;
     });
   };
 
   const navLabels: Record<WorkspaceNavKey, string> = {
+    home: isZh ? "工作首页" : "Home",
     dashboard: messages.nav.dashboard,
     signals: messages.nav.signals,
     strategies: messages.nav.strategies,
@@ -122,41 +155,53 @@ export default function AppShell({
     research: messages.nav.research,
     knowledge: messages.nav.knowledge,
     eventRisk: messages.nav.eventRisk,
-    paperTrading: messages.nav.paperTrading,
+    paperTrading: isZh ? "模拟交易" : messages.nav.paperTrading,
   };
 
+  const options = isZh?'自定义导航':'Customize navigation';
+  const order = [...prefs.order].sort((a,b)=>Number(prefs.pins.includes(b))-Number(prefs.pins.includes(a)));
+  function save(next:NavigationPrefs){setPrefs(next);writePreference('quant.nav',JSON.stringify(next))}
+  function change(key:WorkspaceNavKey, field:'hidden'|'pins'){
+    const values=prefs[field];
+    save({...prefs,[field]:values.includes(key)?values.filter(k=>k!==key):[...values,key]});
+  }
+  function move(from:number,to:number){
+    if (!order[from] || !order[to] || from===to || prefs.pins.includes(order[from])!==prefs.pins.includes(order[to]))return;
+    const next=[...order];next.splice(to,0,...next.splice(from,1));save({...prefs,order:next});
+  }
+  const visible=order.filter(key=>!prefs.hidden.includes(key)).map(key=>WORKSPACE_NAV_ITEMS.find(item=>item.key===key)!);
   const navContent = (mobile = false) => (
     <nav className={mobile ? styles.mobileNav : styles.primaryNav} aria-label={isZh ? "主导航" : "Primary navigation"}>
-      {WORKSPACE_NAV_ITEMS.map((item, index) => {
+      {visible.map((item, index) => {
         const active = isWorkspaceRouteActive(router.pathname, item.href);
         const label = navLabels[item.key];
         return (
           <Fragment key={item.href}>
-          {(index === 0 || WORKSPACE_NAV_ITEMS[index - 1].group !== item.group) && <span className={styles.navGroup}>{({ research: isZh ? "研究" : "Research", observe: isZh ? "观察与执行" : "Observe & Execute", tools: isZh ? "工具" : "Tools" })[item.group]}</span>}
-          <Link href={item.href} aria-label={label} aria-current={active ? "page" : undefined} className={cx(styles.navLink, active && styles.navLinkActive)} onClick={() => mobile && setMobileNavOpen(false)}>
+          {index===3&&<span className={styles.navRule}/>}
+          <Link href={item.key==="research"?resume:item.href} title={label} data-name={label} aria-label={label} aria-current={active ? "page" : undefined} className={cx(styles.navLink, active && styles.navLinkActive)} onClick={() => mobile && setMobileNavOpen(false)}>
             <NavIcon navKey={item.key} className={styles.navIcon} />
             <span className={styles.navLabel}>{label}</span>
           </Link>
           </Fragment>
         );
       })}
-      <Link href="/research/new" aria-label={isZh ? "新建研究" : "New Research"} className={styles.quickCreate} onClick={() => mobile && setMobileNavOpen(false)}>
-        <span aria-hidden="true" className={surface.surface1}>+</span>
-        <span className={cx(styles.quickCreateLabel, styles.navLabel)}>{isZh ? "新建研究" : "New Research"}</span>
-      </Link>
+      <button type="button" className={styles.navLink} aria-label={options} title={options} data-name={options} onClick={()=>{setMobileNavOpen(false);setCustomize(true)}}>
+        <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M2 7h4m5 0h11M2 17h11m5 0h4"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+        <span className={styles.navLabel}>{options}</span>
+      </button>
     </nav>
   );
 
   return (
-      <ResearchAppearanceContext.Provider value={contentMode === "conversation" || appearance === "research"}><div className={cx(styles.shell, (contentMode === "conversation" || appearance === "research") && researchAppearance, contentMode === "conversation" && styles.conversationShell, sidebarCollapsed && styles.shellCollapsed, sidebarResize && styles.shellResizing)} data-workspace-sidebar-collapsed={sidebarCollapsed} style={{ "--workspace-sidebar-expanded-width": `${sidebarWidth}px` } as CSSProperties}>
+      <ResearchAppearanceContext.Provider value={contentMode === "conversation" || appearance === "research"}><div className={cx(styles.shell, (contentMode === "conversation" || appearance === "research") && researchAppearance, contentMode === "conversation" && styles.conversationShell, sidebarCollapsed && styles.shellCollapsed, sidebarResize && styles.shellResizing, !!navigation && styles.withDock, !!navigation && dockClosed && styles.closedDock)} data-workspace-sidebar-collapsed={sidebarCollapsed} style={{ "--workspace-sidebar-expanded-width": `${sidebarWidth}px` } as CSSProperties}>
         <aside id={sidebarId} className={styles.sidebar}>
           <div className={styles.brandRow}>
-            <Link href="/" className={styles.brand}>{messages.common.appName}</Link>
+            <Link href="/" className={styles.brand}>Quant</Link>
             <Button variant="secondary" type="button" className={cx(styles.iconButton, styles.collapseDesktop)} onClick={toggleSidebar} aria-expanded={!sidebarCollapsed} aria-label={sidebarCollapsed ? (isZh ? "展开导航" : "Expand navigation") : (isZh ? "收起导航" : "Collapse navigation")}>
               <ChevronIcon direction={sidebarCollapsed ? "right" : "left"} />
             </Button>
           </div>
-          <div className={styles.sidebarContent}>{navigation ?? navContent()}</div>
+          <div className={styles.sidebarContent}>{navContent()}</div>
           <div className={styles.sidebarSpacer} />
           <div className={styles.sidebarFooter}>
             <div className={styles.localeSwitch} aria-label={messages.common.language}>
@@ -173,12 +218,39 @@ export default function AppShell({
               </Button>
             </div>
           </div>
+        </aside>
+        <WorkspaceDialog open={customize} onOpenChange={setCustomize} title={options} footer={<>
+          {customize && <FrontendBuild label={messages.common.frontendBuild} />}
+          <Button onClick={()=>save(defaultNavigation)}>{isZh?'恢复默认布局':'Restore defaults'}</Button>
+        </>}>
+          {order.map((key,index)=><div key={key} className={styles.navChoice} draggable
+            onDragStart={e=>e.dataTransfer.setData('text/plain',String(index))}
+            onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();move(Number(e.dataTransfer.getData('text/plain')),index)}}>
+            <label><input type="checkbox" checked={!prefs.hidden.includes(key)} onChange={()=>change(key,'hidden')}/> {navLabels[key]}</label>
+            <Button variant="ghost" aria-pressed={prefs.pins.includes(key)} onClick={()=>change(key,'pins')}>{prefs.pins.includes(key)?(isZh?'取消固定':'Unpin'):(isZh?'固定':'Pin')}</Button>
+            <Button variant="ghost" aria-label={isZh?'上移':'Move up'} onClick={()=>move(index,index-1)}>↑</Button>
+            <Button variant="ghost" aria-label={isZh?'下移':'Move down'} onClick={()=>move(index,index+1)}>↓</Button>
+          </div>)}
+        </WorkspaceDialog>
+        {navigation && <>
+          <button className={styles.dockToggle} type="button" aria-expanded={!dockClosed} aria-controls={'directory-'+sidebarId}
+            aria-label={dockClosed?(isZh?'展开二级导航':'Expand directory'):(isZh?'收起二级导航':'Collapse directory')}
+            onClick={()=>{writePreference(dockKey+(window.innerWidth<768?'.phone':''),dockClosed?'open':'closed');setDockClosed(!dockClosed)}}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden>
+              <rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d={dockClosed?'m13 9 3 3-3 3':'m16 9-3 3 3 3'}/>
+            </svg>
+          </button>
+          <aside id={'directory-'+sidebarId} className={styles.dock} aria-hidden={dockClosed}>
+            <div className={styles.dockClip}>
+              <strong>{router.pathname.startsWith('/backtests')?(isZh?'回测目录':'Backtests'):(isZh?'项目与课题':'Research')}</strong>
+              <div>{navigation}</div>
+            </div>
           <div
             role="separator"
             tabIndex={0}
             aria-label={isZh ? "调整导航宽度" : "Resize navigation"}
             aria-orientation="vertical"
-            aria-controls={sidebarId}
+            aria-controls={"directory-"+sidebarId}
             aria-valuemin={SIDEBAR_DEFAULT_WIDTH}
             aria-valuemax={SIDEBAR_MAX_WIDTH}
             aria-valuenow={sidebarWidth}
@@ -199,19 +271,19 @@ export default function AppShell({
               setSidebarResize(null);
               saveSidebarWidth(sidebarWidth);
             }}
-            onDoubleClick={() => saveSidebarWidth(contentMode === "conversation"?240:SIDEBAR_DEFAULT_WIDTH)}
+            onDoubleClick={() => saveSidebarWidth(260)}
             onKeyDown={(event) => {
               let width;
               if (event.key === "ArrowLeft") width = sidebarWidth - 8;
               else if (event.key === "ArrowRight") width = sidebarWidth + 8;
-              else if (event.key === "Home") width = contentMode === "conversation"?240:SIDEBAR_DEFAULT_WIDTH;
+              else if (event.key === "Home") width = 260;
               else if (event.key === "End") width = SIDEBAR_MAX_WIDTH;
               else return;
               event.preventDefault();
               saveSidebarWidth(width);
             }}
           />
-        </aside>
+        </aside></>}
 
         <main className={styles.main}>
           <div className={styles.mobileTopbar}>
@@ -224,7 +296,7 @@ export default function AppShell({
                     <Dialog.Title className={styles.dialogTitle}>{messages.common.appName}</Dialog.Title>
                     <Dialog.Close asChild><Button variant="secondary" type="button" className={styles.iconButton} aria-label={isZh ? "关闭导航" : "Close navigation"}>×</Button></Dialog.Close>
                   </div>
-                  {navigation ?? navContent(true)}
+                  {navContent(true)}
                 </Dialog.Content>
               </Dialog.Portal>
             </Dialog.Root>
@@ -235,7 +307,7 @@ export default function AppShell({
             </div>
           </div>
 
-          <WorkspaceTabBar />
+          <div className={styles.tabRow}><WorkspaceTabBar /></div>
           <CompactPageHeader
             title={title}
             subtitle={subtitle}
@@ -252,6 +324,7 @@ export default function AppShell({
 
 function NavIcon({ navKey, className }: { navKey: WorkspaceNavKey; className?: string }) {
   const common = { className, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
+  if (navKey === "home") return <svg {...common}><path d="M3 10 12 3l9 7v11h-7v-7h-4v7H3z"/></svg>;
   if (navKey === "dashboard") return <svg {...common}><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></svg>;
   if (navKey === "strategies") return <svg {...common}><path d="m12 3 9 5-9 5-9-5 9-5Z" /><path d="m3 12 9 5 9-5" /><path d="m3 16 9 5 9-5" /></svg>;
   if (navKey === "stockBaskets") return <svg {...common}><path d="M4 8h16l-1.5 12h-13L4 8Z" /><path d="m8 8 4-5 4 5" /><path d="M9 12v4M15 12v4" /></svg>;

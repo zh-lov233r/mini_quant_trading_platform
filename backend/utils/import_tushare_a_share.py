@@ -17,10 +17,10 @@ from dotenv import load_dotenv
 from psycopg.types.json import Jsonb
 
 try:
-    from .backfill_daily_features import backfill_daily_features
+    from .backfill_daily_features import backfill_daily_features, stale_starts
     from .run_daily_market_backfill import MaintenanceWindow, MarketDataQualityError, _run_quality_check
 except ImportError:
-    from backfill_daily_features import backfill_daily_features
+    from backfill_daily_features import backfill_daily_features, stale_starts
     from run_daily_market_backfill import MaintenanceWindow, MarketDataQualityError, _run_quality_check
 
 
@@ -599,11 +599,7 @@ def _repair_features(url, instrument_ids):
     # A new adjustment factor changes earlier prices. Recompute recurring indicators
     # through the last stored session, even on a historical correction.
     with psycopg.connect(_psycopg_dsn(url)) as conn:
-        starts = dict(conn.execute("""SELECT b.instrument_id,min(b.dt_ny) FROM eod_bars b
-            LEFT JOIN daily_features f USING(instrument_id,dt_ny)
-            WHERE b.instrument_id=ANY(%s) AND b.vendor='tushare'
-              AND (f.instrument_id IS NULL OR f.asof < b.asof) GROUP BY b.instrument_id""",
-            (instrument_ids,)).fetchall())
+        starts = stale_starts(conn, "CNY", instrument_ids, "tushare")
     if not starts:
         return 0, 0
     return backfill_daily_features(url, instrument_ids=sorted(starts), repair_from=starts)

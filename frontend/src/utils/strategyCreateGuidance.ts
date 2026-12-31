@@ -44,7 +44,6 @@ export const STRATEGY_GUIDANCE: Record<StrategyType, StrategyGuidanceDefinition>
       { key: "slowKind", path: "signal.slow_indicator.kind", kind: "select", options: [{ label: "EMA", value: "ema" }, { label: "SMA", value: "sma" }] },
       { key: "slowWindow", path: "signal.slow_indicator.window", kind: "select", dynamicOptions: "slow_window" },
       { key: "volumeMultiplier", path: "signal.volume_multiplier", kind: "number", min: 0.01, step: 0.1 },
-      { key: "atrMultiplier", path: "signal.atr_multiplier", kind: "number", min: 0.01, step: 0.1, advanced: true },
     ],
     risk: [
       ...commonRisk,
@@ -70,7 +69,7 @@ export const STRATEGY_GUIDANCE: Record<StrategyType, StrategyGuidanceDefinition>
   momentum_breakout: {
     signal: [
       ...commonSignal,
-      { key: "minimumReturn20d", path: "signal.minimum_return_20d", kind: "percent", min: 0, max: 1, step: 0.5 },
+      { key: "minimumReturn20d", path: "signal.minimum_return_20d", kind: "percent", min: 0, step: 0.5 },
       { key: "breakoutBufferPct", path: "signal.breakout_buffer_pct", kind: "percent", min: 0, max: 1, step: 0.1 },
       { key: "volumeMultiplier", path: "signal.volume_multiplier", kind: "number", min: 0.01, step: 0.1 },
       { key: "exitReturn20d", path: "signal.exit_return_20d", kind: "percent", min: -1, max: 1, step: 0.5, advanced: true },
@@ -123,7 +122,7 @@ export const STRATEGY_GUIDANCE: Record<StrategyType, StrategyGuidanceDefinition>
       { key: "leftBottomAfterBars", path: "signal.left_bottom_after_bars", kind: "number", integer: true, min: 1, step: 1, advanced: true },
       { key: "bottomTolerancePct", path: "signal.bottom_tolerance_pct", kind: "percent", min: 0.0001, max: 1, step: 0.1 },
       { key: "necklineMinReboundPct", path: "signal.neckline_min_rebound_pct", kind: "percent", min: 0.0001, max: 1, step: 0.1 },
-      { key: "reboundUpDayRatioMin", path: "signal.rebound_up_day_ratio_min", kind: "percent", min: 0.0001, max: 1, step: 1, advanced: true },
+      { key: "reboundUpDayRatioMin", path: "signal.rebound_up_day_ratio_min", kind: "percent", min: 0, max: 1, step: 1, advanced: true },
       { key: "secondBottomVolumeRatioMax", path: "signal.second_bottom_volume_ratio_max", kind: "number", min: 0.01, step: 0.1, advanced: true },
       { key: "breakoutVolumeRatioMin", path: "signal.breakout_volume_ratio_min", kind: "number", min: 0.01, step: 0.1 },
       { key: "maxBreakoutBars", path: "signal.max_breakout_bars_after_right_bottom", kind: "number", integer: true, min: 1, step: 1, advanced: true },
@@ -221,7 +220,7 @@ export const STRATEGY_GUIDANCE: Record<StrategyType, StrategyGuidanceDefinition>
       { key: "lineInlierToleranceAtr", path: "signal.line_inlier_tolerance_atr", kind: "number", min: 0.01, step: 0.05, advanced: true },
       { key: "maxAbsSlopeAtrPerSession", path: "signal.max_abs_slope_atr_per_session", kind: "number", min: 0.01, step: 0.05, advanced: true },
       { key: "zoneHalfWidthAtr", path: "signal.zone_half_width_atr", kind: "number", min: 0.01, step: 0.05, advanced: true },
-      { key: "decayHalfLife", path: "signal.decay_half_life", kind: "number", min: 0.01, step: 1, advanced: true },
+      { key: "decayHalfLife", path: "signal.decay_half_life", kind: "number", integer: true, min: 1, step: 1, advanced: true },
       { key: "bounceConfirmationAtr", path: "signal.bounce_confirmation_atr", kind: "number", min: 0.01, step: 0.05 },
     ],
     risk: [
@@ -234,9 +233,9 @@ export const STRATEGY_GUIDANCE: Record<StrategyType, StrategyGuidanceDefinition>
       { key: "marketFilterSymbol", path: "risk.market_filter_symbol", kind: "text" },
       { key: "stopLossAtr", path: "risk.stop_loss_atr", kind: "number", min: 0.01, step: 0.1 },
       { key: "stopReferencePct", path: "risk.max_loss_pct", kind: "percent", min: 0.0001, max: 1, step: 0.5 },
-      { key: "takeProfitAtr", path: "risk.take_profit_atr", kind: "number", min: 0.01, step: 0.1 },
+      { key: "srTakeProfitAtr", path: "risk.take_profit_atr", kind: "number", min: 0.01, step: 0.1 },
       { key: "minRewardRisk", path: "risk.min_reward_risk", kind: "number", min: 0.01, step: 0.1, advanced: true },
-      { key: "maxHoldingDays", path: "risk.max_holding_days", kind: "number", integer: true, min: 1, step: 1, advanced: true },
+      { key: "srMaxHoldingDays", path: "risk.max_holding_days", kind: "number", integer: true, min: 1, step: 1, advanced: true },
     ],
   },
 };
@@ -250,6 +249,27 @@ export function getPathValue(source: Record<string, unknown>, path: string): unk
     if (!current || typeof current !== "object" || Array.isArray(current)) return undefined;
     return (current as Record<string, unknown>)[segment];
   }, source);
+}
+
+// HTML number inputs only support inclusive limits. Use the selected algorithm's
+// schema for open bounds, including signals with the same name but different rules.
+export function openSignalRange(field: GuidedFieldDefinition, schema?: Record<string, unknown>) {
+  if (!schema || !field.path.startsWith("signal.")) return;
+  const path = "properties." + field.path.replaceAll(".", ".properties.");
+  const lower = getPathValue(schema, path + ".exclusiveMinimum");
+  const upper = getPathValue(schema, path + ".exclusiveMaximum");
+  const openStart = typeof lower === "number", openEnd = typeof upper === "number";
+  if (!openStart && !openEnd) return;
+  const min = openStart ? lower : field.min;
+  const max = openEnd ? upper : field.max;
+  const format = (n: number) => field.kind === "percent" ? String(n * 100) + "%" : String(n);
+  return {
+    min, max,
+    label: (openStart || min == null ? "(" : "[") + (min == null ? "−∞" : format(min)) +
+      ", " + (max == null ? "+∞" : format(max)) + (openEnd || max == null ? ")" : "]"),
+    contains: (n: number) => (min == null || (openStart ? n > min : n >= min)) &&
+      (max == null || (openEnd ? n < max : n <= max)),
+  };
 }
 
 export function setPathValue(

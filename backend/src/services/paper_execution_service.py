@@ -494,6 +494,10 @@ def _dispatch_intent(db, account, signal, client, report, now_ny):
         score=float(signal.score) if signal.score is not None else None,
         metadata={**{k: v for k, v in signal.features.items() if k != 'paper_execution'},
                   'paper_client_order_id': signal.paper_client_order_id})
+    if basis := event.metadata.get('opening_budget_basis'):
+        from src.services.execution_profile_service import paper_opening_scale
+        event.metadata['entry_budget_scale'] = paper_opening_scale(
+            db, signal.instrument_id, date.fromisoformat(e['signal_trade_date']), eligible, basis, price)
     if e.get('entry_channel') and signal.signal == 'BUY':
         channel = t.project_entry_channel(e['entry_channel'], sessions=1)
         inside, reason = t.entry_price_is_inside_channel(channel, price)

@@ -1,6 +1,6 @@
 """Natural-language intake and one-way, scope-preserving AI topic handoff."""
 from uuid import UUID
-from sqlalchemy import func, select, or_, not_, and_
+from sqlalchemy import func, select, or_
 from src.models.tables import ResearchTaskDraft, ResearchProject, CodexConversation, CodexConfiguration, CodexTurn, Strategy, StrategyRun, ResearchTopic, ResearchConclusion
 from src.research import service as r, projects
 from src.research.task_draft_schemas import DraftUpdate, TaskProposal
@@ -287,12 +287,14 @@ def discover(db, payload):
         items = [{'kind': 'strategy', 'id': str(item.id), 'name': item.name, 'version': item.version, 'strategy_type': item.strategy_type,
             'algorithm_revision': item.algorithm_revision, 'is_current': item.is_current} for item in rows]
     else:
-        from src.services.research_read_service import sealed_windows
-        query = select(StrategyRun).join(Strategy, Strategy.id == StrategyRun.strategy_id).where(StrategyRun.mode == 'backtest')
+        from src.services.research_read_service import sealed_backtests, sealed_windows
+        query = select(StrategyRun, Strategy.name).join(Strategy, Strategy.id == StrategyRun.strategy_id).where(StrategyRun.mode == 'backtest')
         if payload.query: query = query.where(Strategy.name.icontains(payload.query, autoescape=True))
-        for start, end in sealed_windows(db): query = query.where(not_(and_(StrategyRun.window_start <= end, StrategyRun.window_end >= start)))
-        rows = db.scalars(query.order_by(StrategyRun.created_at.desc(), StrategyRun.id).limit(payload.limit).offset(payload.offset))
-        items = [r.source_reference(db, 'backtest', item.id) | {'kind': 'backtest', 'status': item.status} for item in rows]
+        hidden_runs, _ = sealed_backtests(db, sealed_windows(db))
+        if hidden_runs:
+            query = query.where(StrategyRun.id.not_in(hidden_runs))
+        rows = db.execute(query.order_by(StrategyRun.created_at.desc(), StrategyRun.id).limit(payload.limit).offset(payload.offset))
+        items = [r.backtest_reference(item, name) | {'kind': 'backtest', 'status': item.status} for item, name in rows]
     return {'items': items, 'total': db.scalar(select(func.count()).select_from(query.subquery())), 'limit': payload.limit, 'offset': payload.offset}
 
 

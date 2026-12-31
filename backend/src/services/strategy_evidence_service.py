@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from src.models.tables import (BacktestJob, ExperimentCandidate, ExperimentTrial, ResearchExperiment,
     ResearchTopic, Strategy, StrategyRun)
 from src.schemas.dashboard import DashboardStrategyEvidence
-from src.services.research_read_service import sealed_windows, window_sealed, sealed_experiment_ids
+from src.services.research_read_service import sealed_windows, sealed_backtests
 from src.services.strategy_registry import build_strategy_catalog
 log = logging.getLogger(__name__)
 
@@ -34,11 +34,11 @@ def _verification(value: Any) -> tuple[str | None, list[str]]:
     return verification["status"], []
 
 
-def strategy_evidence(db: Session, strategies: list[Any], configuration_errors: dict) -> list[DashboardStrategyEvidence]:
+def strategy_evidence(db: Session, strategies: list[Any], configuration_errors: dict, *, visibility=None) -> list[DashboardStrategyEvidence]:
     selected = strategies
     if not selected:
         return []
-    windows = sealed_windows(db)
+    hidden_runs, hidden_experiments = visibility if visibility is not None else sealed_backtests(db, sealed_windows(db))
     revisions = {x["strategy_type"]: x["algorithm_revision"] for x in build_strategy_catalog()}
     ids = [s.id for s in selected]
     ranked = (
@@ -79,7 +79,6 @@ def strategy_evidence(db: Session, strategies: list[Any], configuration_errors: 
             except (ValueError, TypeError, AttributeError):
                 pass  # Invalid persisted reference is reported as unavailable below.
     verification_runs = {str(r.id): r for r in db.scalars(select(StrategyRun).where(StrategyRun.id.in_(verification_ids)))}
-    hidden_experiments = sealed_experiment_ids(db, [e for _, e, _ in candidates.values()], windows)
     result = []
     for strategy in selected:
         item = DashboardStrategyEvidence(
@@ -119,7 +118,7 @@ def strategy_evidence(db: Session, strategies: list[Any], configuration_errors: 
         if strategy.id in configuration_errors:
             item.evidence_status = "invalid"
             item.issues.append("invalid_configuration")
-        if run is not None and window_sealed(windows, run.window_start, run.window_end):
+        if run is not None and run.id in hidden_runs:
             item.backtest_id = None
             item.evidence_status = 'invalid'
             item.total_return = item.sharpe = item.max_drawdown = item.trade_count = None
@@ -152,7 +151,7 @@ def strategy_evidence(db: Session, strategies: list[Any], configuration_errors: 
                         item.source_match = 'matched'
                 verification = _object(candidate.aggregate_metrics).get('verification')
                 verification_run = verification_runs.get(str(verification.get('runId'))) if isinstance(verification, dict) else None
-                if verification_run is not None and not window_sealed(windows, verification_run.window_start, verification_run.window_end):
+                if verification_run is not None and verification_run.id not in hidden_runs:
                     item.verification_run_id = str(verification_run.id)
                 elif isinstance(verification, dict) and verification.get('runId'):
                     item.issues.append('verification_unavailable')

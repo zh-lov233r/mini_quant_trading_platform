@@ -37,6 +37,41 @@ def _require_frozen_protocol(plan):
         raise ResearchError('selection_protocol_changed', 'The approved selection rules changed; review a new plan')
 
 
+def rank_candidates(candidates, trials, baseline_drawdown, excluded):
+    """Evaluate both cost scenarios and tie-break qualified trials deterministically."""
+    decisions = []
+    for candidate in candidates:
+        if candidate.is_baseline:
+            continue
+        checks = []
+        for scenario in ('base', 'stress'):
+            trial = trials.get((candidate.id, scenario))
+            value = _metric(trial, 'excess_return')
+            checks.append(dict(metric='excess_return', cost_scenario=scenario, operator='gt', reference=0.0,
+                value=value, passed=value is not None and value > 0,
+                reason='metric_unavailable' if value is None else None,
+                trial_id=str(trial.id) if trial else None,
+                run_id=str(trial.backtest_run_id) if trial and trial.backtest_run_id else None))
+        trial = trials.get((candidate.id, 'base'))
+        value = _metric(trial, 'max_drawdown')
+        checks.append(dict(metric='max_drawdown', cost_scenario='base', operator='lte', reference=baseline_drawdown,
+            value=value, passed=value is not None and baseline_drawdown is not None and value <= baseline_drawdown,
+            reason='baseline_metric_unavailable' if baseline_drawdown is None else 'metric_unavailable' if value is None else None,
+            trial_id=str(trial.id) if trial else None,
+            run_id=str(trial.backtest_run_id) if trial and trial.backtest_run_id else None))
+        status = ('insufficient_evidence' if any(check['reason'] for check in checks)
+                  else 'qualified' if all(check['passed'] for check in checks) else 'not_qualified')
+        rejected = excluded.get(candidate.id)
+        if rejected:
+            status = "not_qualified"
+        decisions.append(dict(candidate_id=str(candidate.id), params_hash=candidate.params_hash,
+            archive_reason=rejected,
+            status=status, checks=checks, stress_excess_return=checks[1]['value']))
+    qualified = sorted((row for row in decisions if row['status'] == 'qualified'),
+        key=lambda row: (-row['stress_excess_return'], row['params_hash']))
+    return decisions, qualified
+
+
 def select_candidate(db, plan, step):
     from src.research.service import ResearchError
     _require_frozen_protocol(plan)
@@ -64,32 +99,9 @@ def select_candidate(db, plan, step):
         trials[key] = row
     baseline_trial = trials.get((baselines[0].id, 'base'))
     baseline_drawdown = _metric(baseline_trial, 'max_drawdown')
-    decisions = []
-    for candidate in candidates:
-        if candidate.is_baseline:
-            continue
-        checks = []
-        for scenario in ('base', 'stress'):
-            trial = trials.get((candidate.id, scenario))
-            value = _metric(trial, 'excess_return')
-            checks.append(dict(metric='excess_return', cost_scenario=scenario, operator='gt', reference=0.0,
-                value=value, passed=value is not None and value > 0,
-                reason='metric_unavailable' if value is None else None,
-                trial_id=str(trial.id) if trial else None,
-                run_id=str(trial.backtest_run_id) if trial and trial.backtest_run_id else None))
-        trial = trials.get((candidate.id, 'base'))
-        value = _metric(trial, 'max_drawdown')
-        checks.append(dict(metric='max_drawdown', cost_scenario='base', operator='lte', reference=baseline_drawdown,
-            value=value, passed=value is not None and baseline_drawdown is not None and value <= baseline_drawdown,
-            reason='baseline_metric_unavailable' if baseline_drawdown is None else 'metric_unavailable' if value is None else None,
-            trial_id=str(trial.id) if trial else None,
-            run_id=str(trial.backtest_run_id) if trial and trial.backtest_run_id else None))
-        status = ('insufficient_evidence' if any(check['reason'] for check in checks)
-                  else 'qualified' if all(check['passed'] for check in checks) else 'not_qualified')
-        decisions.append(dict(candidate_id=str(candidate.id), params_hash=candidate.params_hash,
-            status=status, checks=checks, stress_excess_return=checks[1]['value']))
-    qualified = sorted((row for row in decisions if row['status'] == 'qualified'),
-        key=lambda row: (-row['stress_excess_return'], row['params_hash']))
+    from src.services.exploration_screening import rejections
+    excluded = rejections(db, db.get(ResearchExperiment, step.experiment_id), candidates)
+    decisions, qualified = rank_candidates(candidates, trials, baseline_drawdown, excluded)
     winner = qualified[0] if qualified else None
     status = ('qualified' if winner else 'insufficient_evidence' if not decisions or any(
         row['status'] == 'insufficient_evidence' for row in decisions) else 'not_qualified')
@@ -119,6 +131,9 @@ def frozen_candidate(db, plan, discovery):
             or canonical_hash(candidate.params) != candidate.params_hash):
         raise ResearchError('selection_changed', 'The frozen candidate identity or parameters changed')
     experiment = db.get(ResearchExperiment, discovery.experiment_id)
+    from src.services.exploration_screening import rejections
+    if rejections(db, experiment, [candidate]):
+        raise ResearchError("archive_rejected", "The selected candidate has since been rejected")
     if experiment.run_manifest.get('baseline', {}).get('params_hash') != plan.snapshot['baseline']['params_hash']:
         raise ResearchError('selection_baseline_mismatch', 'The experiment baseline differs from the approved source')
     draft = PlanDraft.model_validate(plan.spec)

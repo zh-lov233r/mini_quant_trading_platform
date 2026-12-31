@@ -1,3 +1,5 @@
+import BacktestWorkbench from "@/components/backtests/BacktestWorkbench";
+import {BacktestDirectory} from "@/components/backtests/BacktestDirectory";
 import { useWorkspaceTab } from "@/components/workspace/WorkspaceTabContext";
 import { useWorkspaceActive } from "@/components/workspace/WorkspaceTabContext";
 import surface from "./backtests.module.css";
@@ -171,6 +173,11 @@ function fieldBlock(
 }
 
 export default function BacktestsPage() {
+  const {query}=useRouter();
+  return query.manage||query.create||query.strategyId?<ManualBacktests/>:<BacktestWorkbench/>;
+}
+
+function ManualBacktests() {
   const router = useRouter();
   const workspaceTab = useWorkspaceTab();
   const workspaceActive = useWorkspaceActive();
@@ -222,8 +229,8 @@ export default function BacktestsPage() {
   }, [deleteNotice]);
 
   useEffect(() => {
-    if (router.isReady && preselectedStrategyId && !loading) setBacktestDialogOpen(true);
-  }, [loading, preselectedStrategyId, router.isReady]);
+    if (router.isReady && (preselectedStrategyId || router.query.create) && !loading) setBacktestDialogOpen(true);
+  }, [loading, preselectedStrategyId, router.isReady, router.query.create]);
 
   useEffect(() => {
     const draft = readBacktestFormDraft();
@@ -549,7 +556,7 @@ export default function BacktestsPage() {
   };
 
   return (
-    <AppShell
+    <AppShell navigation={<BacktestDirectory/>}
       title={isZh ? "回测工作台" : "Backtest Workspace"}
       subtitle={
         isZh
@@ -561,7 +568,7 @@ export default function BacktestsPage() {
           <PageActionLink href="/stock-baskets">{isZh ? "管理股票库" : "Manage Baskets"}</PageActionLink>
           <PageActionLink href="/strategies">{isZh ? "查看策略库" : "View Strategies"}</PageActionLink>
           <PageActionLink href="/strategies/new">{isZh ? "创建策略" : "Create Strategy"}</PageActionLink>
-          <PageActionLink href="/backtests">{isZh ? "刷新回测页" : "Refresh Backtests"}</PageActionLink>
+          <PageActionLink href="/backtests">{isZh ? "回测目录" : "Backtest directory"}</PageActionLink>
           {actionButton(isZh ? "发起回测" : "Start Backtest", () => setBacktestDialogOpen(true), true)}
         </>
       }

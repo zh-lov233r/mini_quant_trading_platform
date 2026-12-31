@@ -41,6 +41,9 @@ export function buildStrategyCloneDraft(source: StrategyOut): StrategyCloneDraft
 
   const params = cloneRecord({ ...source.params });
   const signal = params.signal;
+  if (source.strategy_type === "trend" && signal && typeof signal === "object" && "atr_multiplier" in signal) {
+    delete signal.atr_multiplier;
+  }
   if (source.strategy_type === "support_resistance" && signal && typeof signal === "object"
       && "min_line_span_sessions" in signal) {
     delete signal.min_line_span_sessions;

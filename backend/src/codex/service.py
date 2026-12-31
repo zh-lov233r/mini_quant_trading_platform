@@ -233,7 +233,7 @@ def enqueue_message(db, topic_id, payload, key, owner_hash=None):
     return research.mutation(db, f"codex_message:{topic_id}", key, payload.model_dump(), action)
 
 
-def approve(db, topic_id, plan_id, config_id, key):
+def approve(db, topic_id, plan_id, config_id, key, auto_verify=False):
     research.get(db, ResearchTopic, topic_id)
     def action():
         conversation = lock_conversation(db, topic_id)
@@ -241,15 +241,14 @@ def approve(db, topic_id, plan_id, config_id, key):
             raise research.ResearchError("configuration_changed", "Review the current platform configuration")
         config = research.get(db, CodexConfiguration, config_id)
         validate_model(db, config.model, config.effort)
-        result = research.approve_plan(db, topic_id, plan_id, f"codex:{key}")
-        plan = research.get(db, ResearchPlan, plan_id)
-        plan.snapshot = {**plan.snapshot, 'analysis_budget': {
-            field: getattr(config, field) for field in ('max_auto_turns', 'max_auto_tokens', 'timeout_seconds')}}
+        budget = {field: getattr(config, field) for field in ('max_auto_turns', 'max_auto_tokens', 'timeout_seconds')}
+        result = research.approve_plan(db, topic_id, plan_id, f"codex:{key}", auto_verify, analysis_budget=budget)
         conversation.approved_config_id = config_id; conversation.approved_plan_id = plan_id
         conversation.paused = False; conversation.block_reason = None
         event(db, topic_id, "approved", {"plan_id": plan_id, "config_id": config_id})
         return result
-    return research.mutation(db, f"codex_approve:{topic_id}", key, {"plan_id": plan_id, "config_id": config_id}, action)
+    return research.mutation(db, f"codex_approve:{topic_id}", key,
+        {"plan_id": plan_id, "config_id": config_id, "auto_verify": auto_verify}, action)
 
 
 def control(db, topic_id, payload, key):

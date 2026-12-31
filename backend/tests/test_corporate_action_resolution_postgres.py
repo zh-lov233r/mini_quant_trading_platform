@@ -56,6 +56,12 @@ class CorporateActionResolutionPostgresTests(unittest.TestCase):
         self.assertEqual(report['issues'], [])
         self.assertEqual(len(report['unsupported_legacy']), 1)
         self.assertEqual(load_effective_actions(self.conn, [2725], date(2020, 8, 18), date(2020, 8, 19)), [])
+        self.assertEqual(load_effective_actions(
+            self.conn, [2725], date(2018, 1, 1), date(2020, 8, 19), flat_start=True), [])
+        self.assertEqual(inspect_forward_adjusted_actions(self.conn, [2725], position_instrument_ids=[2725],
+            position_start=date(2018, 1, 1), position_end=date(2020, 8, 19), flat_start=True)['issues'], [])
+        with self.assertRaises(CorporateActionResolutionError):
+            load_effective_actions(self.conn, [2725], date(2018, 1, 1), date(2020, 8, 19))
         for start, end in ((None, None), (date(2020, 8, 1), date(2020, 8, 10))):
             with self.assertRaises(CorporateActionResolutionError):
                 load_effective_actions(self.conn, [2725], start, end)

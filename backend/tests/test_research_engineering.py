@@ -382,8 +382,11 @@ class EngineeringBoundaryTests(TestCase):
         metadata = {"chunks": ["0"], "hashes": hashes, "content_sha256": canonical_hash(hashes), "manifest": manifest, "key": "frozen"}
         (directory / "metadata.json").write_text(json.dumps(metadata))
         supplied = {"artifact_dataset_path": str(directory), "manifest": manifest, "key": "frozen", "content_sha256": metadata["content_sha256"]}
-        pipeline = FrozenPipeline(supplied, date(2025, 1, 1), date(2025, 1, 2), {})
-        pieces = list(pipeline)
+        with patch("src.research.artifact_dataset.perf_counter", side_effect=[0., .015, .020, .032]):
+            pipeline = FrozenPipeline(supplied, date(2025, 1, 1), date(2025, 1, 2), {})
+            pieces = list(pipeline)
+        self.assertEqual(pipeline.performance["frozen_input_verify_ms"], 15.0)
+        self.assertEqual(pipeline.performance["chunk_load_ms"], [{"cache_hit": True, "load_ms": 12.0}])
         self.assertEqual(len(pieces), 1)
         self.assertEqual(pipeline.loaded_symbols, {'AAA', 'BBB'})
         self.assertLessEqual(int(pieces[0].dataset.integers[:, 3].max()), date(2025, 1, 2).toordinal())

@@ -58,3 +58,35 @@ ALTER TABLE daily_features
 
 CREATE INDEX IF NOT EXISTS idx_daily_features_dt
   ON daily_features (dt_ny);
+
+CREATE TABLE IF NOT EXISTS daily_feature_states (
+  instrument_id bigint PRIMARY KEY REFERENCES instruments(id) ON DELETE CASCADE,
+  through_date date NOT NULL,
+  version integer NOT NULL,
+  payload text NOT NULL,
+  dirty boolean NOT NULL DEFAULT false
+);
+
+-- Invalidate inside the mutating transaction, including rekeys and late inserts.
+CREATE OR REPLACE FUNCTION invalidate_feature_history() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'instruments' THEN
+    UPDATE daily_feature_states SET dirty=true WHERE instrument_id=NEW.id AND NOT dirty;
+  ELSE
+    IF TG_OP <> 'INSERT' THEN
+      UPDATE daily_feature_states SET dirty=true
+      WHERE instrument_id=OLD.instrument_id AND OLD.dt_ny<=through_date AND NOT dirty;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+      UPDATE daily_feature_states SET dirty=true
+      WHERE instrument_id=NEW.instrument_id AND NEW.dt_ny<=through_date AND NOT dirty;
+    END IF;
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE OR REPLACE TRIGGER features_bar_revision AFTER INSERT OR UPDATE OR DELETE ON eod_bars
+  FOR EACH ROW EXECUTE FUNCTION invalidate_feature_history();
+CREATE OR REPLACE TRIGGER features_listing_revision AFTER UPDATE OF listed_at ON instruments
+  FOR EACH ROW WHEN (OLD.listed_at IS DISTINCT FROM NEW.listed_at)
+  EXECUTE FUNCTION invalidate_feature_history();

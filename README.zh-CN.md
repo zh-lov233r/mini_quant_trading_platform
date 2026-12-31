@@ -2,6 +2,8 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
+[策略版本](docs/strategy-versions.zh-CN.md)使用同族递增编号，支持分支、三方合并、标签和回退。草稿通过正式验证后可人工合入 `main`，另行确认发布才会切换跟随计划。升级前先按[结构运维指南](docs/research-operations.zh-CN.md)核对新增表、当前标志默认值和复现档案。
+
 - [信号中心：美股／A 股每日全市场买入信号、快照图表、邮件与保留](docs/signal-center.zh-CN.md)
 
 信号中心默认手动扫描，勾选“创建定时任务”后配置每日运行。扫描策略可按类型筛选，通知邮箱可选择已记录地址或输入新地址。
@@ -43,7 +45,7 @@
   - 在 PostgreSQL 中排队手动与研究回测，并由独立 worker 执行
   - 支持 `summary`、`trades`、`full` 三种持久化级别；手动回测默认 `full`
   - 使用 `make benchmark-backtests BENCHMARK_ARGS="plan"` 只读规划 correctness/screening 漏斗；写入基准必须显式增加 `--apply` 并满足性能指南的安全门禁
-  - 手动、研究和验证回测统一解析稳定 instrument identity，并通过队列深度为 1 的生产者—消费者流水线处理“日历年 × 完整股票池”的 v5 PreparedDataset 块；热命中直接打开，损坏缓存会原子重建
+  - 手动、研究和验证回测统一解析稳定 instrument identity，并通过队列深度为 1 的生产者—消费者流水线处理“日历年 × 完整股票池”的 v6 PreparedDataset 块；热命中直接打开，损坏缓存会原子重建
   - 通过增量接口加载摘要、下采样权益、signals 和 transactions
   - 所有策略运行统一经过有状态的进程内 C++20 `BacktestSession`；typed 普通明细、共享支撑/压力生命周期事件、运行决策事件、链接和最终摘要在同一数据库事务中发布
   - 按 T 日冻结的信号强度对同策略 BUY 排名，再于下一有效交易日（T+1）开盘尝试成交；详见[信号强度](docs/signal-strength.zh-CN.md)
@@ -53,7 +55,7 @@
   - 支持一个 account 下挂多个 strategy portfolio
   - 支持 strategy allocation、capital base、是否允许碎股、是否参与 auto-run
   - 支持单策略和多策略 paper trading
-  - 将 Paper 历史转换为内存 PreparedDataset v5，并调用原生 `evaluate_day(dataset_day, strategy, portfolio_state)`，与回测共享规则和 canonical metadata；券商查询、幂等订单、策略资金隔离和下一有效交易日开盘实时报价校验继续留在 Python
+  - 将 Paper 历史转换为内存 PreparedDataset v6，并调用原生 `evaluate_day(dataset_day, strategy, portfolio_state)`，与回测共享规则和 canonical metadata；券商查询、幂等订单、策略资金隔离和下一有效交易日开盘实时报价校验继续留在 Python
   - 支持向 Alpaca 提交真实 paper order
 
 - 每日 scheduler
@@ -68,6 +70,10 @@
   - [检测器修订版 16](docs/support-resistance-strategy.zh-CN.md) 使用成员拐点 ATR14 的时间加权中位数确定新区域的基础半宽。反弹确认与交易风控仍使用信号日 ATR14。
 
 研究现使用 Quant 持有的 Topic、批准后不可变的 Plan、独立 research worker 和 STDIO MCP 平台／外部 Codex 分析。信号中心保持独立。参见[研究](docs/research-experiments.zh-CN.md)、[MCP](docs/quant-mcp.zh-CN.md)和[上线步骤](docs/research-operations.zh-CN.md)。
+
+全量精确搜索可选择自动、仅 CPU 或 CPU 与 GPU 逐笔核对。自动模式当前使用 CPU。核对模式按负载调整账户批量。GPU 在显存中保留当前分块的行情和指标，批量生成美股和 A 股九类策略信号。历史形态和支撑阻力区间由 CPU 维护。GPU 跨日保留资金和持仓，按块回放订单。系统逐行核对信号、逐笔核对成交、逐日核对净值与回撤，再比较完整账本。正式结果由 CPU 发布。需要重建本机原生模块。详见[精确回测与设备核验](docs/backtest-performance.zh-CN.md)。
+
+批量研究支持全量精确搜索与 GPU 预筛。复排倍数默认 8，预筛同时考虑训练收益、滚动表现、回撤和信号组覆盖。满足条件时，均值回归小网格结合事件频次、20 日超额收益和滚动表现探索反转，其他八类策略按训练收益、质量分及分窗口差异补选。均值回归小网格为高频、低频信号组增加复排机会。九类策略可用训练期内互不重叠的前后窗口修正排序。美股训练期从 2024 年或之后开始时，按策略和训练期末市场状态分别估计前列与唯一冠军概率。跨年震荡时，均值回归优先分散参数取值。基准测试单列样本外唯一第一名的入池与保留情况。历史权重和相邻参数稳定性仅供诊断，基准测试另列模拟名单的表现。正式排名只使用批准后的回测。详见[预筛规则与 CPU、内存、GPU 压测](docs/research-experiments.zh-CN.md)。
 
 ## 技术栈
 
@@ -128,10 +134,11 @@
 
 独立的[设计样板页](http://localhost:3000/design-preview)展示密集研究终端、可交互控件及加载／空数据／错误状态，支持中英文。页面使用固定示例数据：搜索、排序、选择和新增示例课题仅保存在页面内存，刷新恢复。样板不调用业务 API、不启动研究或订单，也不挂载全局行情浮窗；样板与业务页面复用公共变量和控件，详见[前端设计规范](docs/frontend-design.zh-CN.md)。
 
-平台默认打开研究首页 `/research`。首条消息保存任务草案并调用 AI，问题明确后自动建题并拟定方案。查看页面不调用模型，实验和研发仍须审批，首发不会提交订单。策略库分开呈现生命周期和可追溯证据，运行总览保留在 `/dashboard`。详情参见[研究工作台](docs/research-experiments.zh-CN.md)。
+平台默认打开工作首页 `/`。在 `/research` 开始讨论。首条消息保存任务草案并调用 AI，问题明确后自动建题并拟定方案。查看页面不调用模型，实验和研发仍须审批，首发不会提交订单。策略库分开呈现生命周期和可追溯证据，运行总览保留在 `/dashboard`。详情参见[研究工作台](docs/research-experiments.zh-CN.md)。
 
 当前前端页面主要包括：
 
+- `/` 工作首页集中显示最近研究、按实验汇总的近期回测、待处理事项和运行中任务。研究及验证回测打开课题分屏，手动回测打开回测工作台。 首页每个课题显示最近活动时间、状态图标和文字。活动任务列表有任务时每 5 秒刷新，空闲时每 30 秒刷新，返回首页时立即刷新。在任务中心 `/backtest-tasks` 横向滚动时操作列固定可见。可删除的任务从「更多操作」进入并确认删除。
 - `/dashboard`
 - `/strategies` 展示[策略家族与版本](docs/strategy-versions.zh-CN.md)，支持按历史名称、大类和研究来源筛选。每行显示当前版本和版本数；打开版本详情可核对回测证据、固定引用，以及切换当前版会影响的信号计划。
 - `/strategies/new`
@@ -147,7 +154,7 @@
 - `/research/[topicId]`
 - `/research/experiments/[experimentId]`
 
-全站业务页采用[密集专业终端设计规范](docs/frontend-design.zh-CN.md)。导航使用默认 188px 的可折叠侧栏，展开后可拖动右边缘在 188–360px 间调宽并记住设置，中屏为 72px 图标栏，手机使用抽屉。内容区变窄时，策略和模拟交易面板改为单列。窗口较矮时，向下滚动即可查看研究消息并使用输入区。不再保留固定右侧上下文栏。页面相关的配置、创建、身份和风险详情通过带明确标签、支持键盘操作的弹窗按需打开；低于 768px 时弹窗切换为全屏。重要进度、校验结果、券商警告仍直接显示在主区。全平台的短枚举与分页选择统一使用深色、青色强调的 Radix 自定义选项面板，不再调用操作系统菜单，并共享键盘、hover、focus、错误、禁用和移动端状态；回测与 Paper Trading 中的策略、股票组合和 Portfolio 实体选择器继续支持搜索和完整键盘导航，同时保留原有请求值。总览不再显示重复的“风险与待办”和“今日待办”卡片；回测工作台可从页面右上角发起新回测，策略库和策略详情中的“用它回测”入口则会直接打开同一回测窗口并预选当前已注册策略。结果列表支持按策略名或股票组合搜索，并按策略大类和运行状态筛选，默认每页显示 10 条、支持切换页容量，上一页/下一页固定居中，结果表格行使用大类标签及小色点。终态手动回测可在二次确认后逐条删除；确认后弹窗立即关闭，删除在后台继续，仅在成功或失败后于视口中间偏上显示固定通知，随后自动淡出。排队中和运行中的回测保持保护，研究与验证回测只能在所属实验中管理。创建策略保留大类标签，选中使用青色。回测详情独立加载与市场匹配的对比曲线：A 股回测使用上证指数与深证成指，其他回测使用 SPY 与 QQQ；该接口不扩大紧凑 summary/equity payload。详情页同时取消原始摘要指标列表，最新持仓只保留数量、成本价、收盘价和市值。密集表格支持排序、筛选、列显示、列宽调整以及明确的客户端/服务端分页；较小结果集保留语义化表格，达到 200 行后才启用可视区域虚拟化。窄屏下详情页双栏会切换为单栏，紧凑指标卡也会在卡片宽度不足时上下排列，以完整保留标签、金额和技术字段。开发服务与 production build 使用不同的 Next.js 输出目录，验证构建不会破坏正在运行的开发服务。
+全站业务页采用[密集专业终端设计规范](docs/frontend-design.zh-CN.md)。一级导航可排序、固定、隐藏和恢复入口，收起后保留所有可见图标。研究和回测各有独立的二级目录，可收起或拖动调宽。手动回测列表与删除操作在「管理手动回测」中。内容区变窄时，策略和模拟交易面板改为单列。窗口较矮时，向下滚动即可查看研究消息并使用输入区。不再保留固定右侧上下文栏。页面相关的配置、创建、身份和风险详情通过带明确标签、支持键盘操作的弹窗按需打开；低于 768px 时弹窗切换为全屏。重要进度、校验结果、券商警告仍直接显示在主区。全平台的短枚举与分页选择统一使用深色、青色强调的 Radix 自定义选项面板，不再调用操作系统菜单，并共享键盘、hover、focus、错误、禁用和移动端状态；回测与 Paper Trading 中的策略、股票组合和 Portfolio 实体选择器继续支持搜索和完整键盘导航，同时保留原有请求值。总览不再显示重复的“风险与待办”和“今日待办”卡片；回测工作台可从页面右上角发起新回测，策略库和策略详情中的“用它回测”入口则会直接打开同一回测窗口并预选当前已注册策略。结果列表支持按策略名或股票组合搜索，并按策略大类和运行状态筛选，默认每页显示 10 条、支持切换页容量，上一页/下一页固定居中，结果表格行使用大类标签及小色点。终态手动回测可在二次确认后逐条删除；确认后弹窗立即关闭，删除在后台继续，仅在成功或失败后于视口中间偏上显示固定通知，随后自动淡出。排队中和运行中的回测保持保护，研究与验证回测只能在所属实验中管理。创建策略保留大类标签，选中使用青色。回测详情独立加载与市场匹配的对比曲线：A 股回测使用上证指数与深证成指，其他回测使用 SPY 与 QQQ；该接口不扩大紧凑 summary/equity payload。详情页同时取消原始摘要指标列表，最新持仓只保留数量、成本价、收盘价和市值。密集表格支持排序、筛选、列显示、列宽调整以及明确的客户端/服务端分页；较小结果集保留语义化表格，达到 200 行后才启用可视区域虚拟化。窄屏下详情页双栏会切换为单栏，紧凑指标卡也会在卡片宽度不足时上下排列，以完整保留标签、金额和技术字段。开发服务与 production build 使用不同的 Next.js 输出目录，验证构建不会破坏正在运行的开发服务。
 
 持仓生命周期按纽约交易日显示事件；未平仓行明确区分期末估值与真实卖出成交。SR 审计数据按可见 K 线窗口加载，不依赖首批信号分页；相同已完成请求复用，加载期间 K 线仍可交互。生命周期图不再绘制行情阶段背景或入场通道。
 
@@ -187,7 +194,7 @@ SR 生命周期默认只显示本笔交易明确关联的区域：入场冻结�
 系统池在行情验收后同步。自建池仅自动替换已核实的同股类更名，保留记录和冻结快照。未决合并会阻止相关回测。部署前先增量建表，编辑须提交 `expected_updated_at`。详见[股票池发布、停牌和恢复](docs/stock-basket-screening.zh-CN.md)。 Windows 上的预备数据集缓存使用只读数组，避免文件映射阻止替换。仓库环境按 `backend/requirements.txt` 安装 portalocker 及 Windows 版 psutil。
 
 
-Web 进程不执行 CPU 回测。完整平台命令会监管轻量 manager；manager 意外退出后 2 秒自动重启，并且只在存在 durable queued 任务时启动基于 `spawn` 的多进程 worker。`BACKTEST_WORKER_CONCURRENCY` 可设为 `1` 至 `4`，默认 `2`。设为 `3` 或 `4` 时，worker 在领取新任务前检查可用内存。设为 `1` 或 `2` 时，容量保持固定。`BACKTEST_INTRA_RUN_THREADS` 可设为 `1` 至 `16`，默认 `4`，并受可用 CPU 限制。设为 `2` 可试用每场两线程。交易日之间保持串行。同日标的行数达到阈值时，由可复用的原生线程池并行评估。两个配置修改后都需重启 backend 与 manager。`GET /api/backtests/worker-status` 返回自动执行健康状态、进程容量、当前可用槽位 `available_slots` 以及每场配置和有效线程数。任务中心显示“进程数 × 每个 run 线程数”；列表页和任务中心显示结构化阶段、百分比和收尾条目进度；回测详情不再显示顶部执行进度面板，回测概览中的“最新快照”默认收起，可点击标题或用键盘展开。`/backtest-tasks` 工作台在不替换两层队列的前提下统一展示手动回测、研究 trial 和 verification job；并列的研究/回测健康卡可区分“尚未进入 durable queue”与“入队后暂停”。失败的普通回测和验证回测可在这里创建新的排队重试，同时保留原失败记录。普通回测的终态任务也可逐条删除；研究和验证证据仍归实验所有，只能从实验页删除。已批准的 SR 研究回测可在 Windows 和 Linux 上复用冻结的区域与行情阶段时间线。原生二进制变更后，旧缓存键自动失效。详见[回测性能与 worker 运维](docs/backtest-performance.zh-CN.md)。
+Web 进程不执行 CPU 回测。完整平台命令会监管轻量 manager；manager 意外退出后 2 秒自动重启，并且只在存在 durable queued 任务时启动基于 `spawn` 的多进程 worker。`BACKTEST_WORKER_CONCURRENCY` 可设为 `1` 至 `4`，默认 `2`。设为 `3` 或 `4` 时，worker 在领取新任务前检查可用内存。设为 `1` 或 `2` 时，容量保持固定。`BACKTEST_INTRA_RUN_THREADS` 可设为 `1` 至 `16`，默认 `4`，并受可用 CPU 限制。该设置是每场线程上限。实际输入清单不超过 512 个标的时，趋势、均值回归、动量突破和 V 形反转单场使用一个线程。交易日之间保持串行。同日标的行数达到阈值时，由可复用的原生线程池并行评估。两个配置修改后都需重启 backend 与 manager。`GET /api/backtests/worker-status` 返回自动执行健康状态、进程容量、当前可用槽位 `available_slots` 以及每场配置和有效线程数。任务中心显示“进程数 × 每个 run 线程数”；列表页和任务中心显示结构化阶段、百分比和收尾条目进度；回测详情不再显示顶部执行进度面板，回测概览中的“最新快照”默认收起，可点击标题或用键盘展开。`/backtest-tasks` 工作台在不替换两层队列的前提下统一展示手动回测、研究 trial 和 verification job；并列的研究/回测健康卡可区分“尚未进入 durable queue”与“入队后暂停”。失败的普通回测和验证回测可在这里创建新的排队重试，同时保留原失败记录。普通回测的终态任务也可逐条删除；研究和验证证据仍归实验所有，只能从实验页删除。已批准的 SR 研究回测可在 Windows 和 Linux 上复用冻结的区域与行情阶段时间线。原生二进制变更后，旧缓存键自动失效。详见[回测性能与 worker 运维](docs/backtest-performance.zh-CN.md)。
 
 应用健康检查：
 
@@ -514,6 +521,8 @@ Paper 信号与回测继续共享原生策略规则：T 日收盘生成信号，
 
 ### 独立对账与页面状态
 
+模拟交易工作台加载账户列表后恢复上次选择的账户。切换账户或组合会关闭两种提交选项，清空上次运行反馈和对账预览。旧选择的迟到响应不会覆盖当前视图。提交订单前需再次确认模拟账户、组合、策略模式和交易日期。切换选择不会下单或撤单。
+
 - `POST /api/paper-accounts/{account_id}/reconcile`，请求 `{"apply": false}` 只预览；`{"apply": true}` 将券商事实写入本地。两种模式都只读取券商，不下单、撤单或清仓。
 - 工作台 GET 保持只读。页面的“券商数据已读取”和“账本已同步”是不同状态；`ledger_sync` 展示最近成功时间、未终态数量、差异和失败原因。
 - 对账包含停用/归档组合的存量订单，按双方标的并集检查，券商缺失的持仓按零比较。外部订单产生的差异必须人工核对归属，不自动导入、补单或清仓。
@@ -606,6 +615,21 @@ npm --prefix frontend run lint
 NEXT_DIST_DIR=.next-codex-validation npm --prefix frontend run build
 ```
 
+### 隔离集成测试
+
+在仓库根目录激活已安装原生 `quant_kernel` 的后端 Python 环境。将 PostgreSQL 服务端工具 `initdb` 和 `pg_ctl` 所在目录加入 `PATH`，使用普通用户运行。已用 PostgreSQL 17 验证。浏览器验收还需安装前端依赖，确保 Node 能加载 Playwright（必要时设置 `NODE_PATH`），并使用 Chrome 或设置 `QUANT_UI_BROWSER=msedge` 使用 Edge。
+
+```bash
+npm --prefix frontend run build
+python backend/utils/run_isolated_tests.py --browser
+```
+
+去掉 `--browser` 即可单独运行 PostgreSQL 和 STDIO 测试，无需构建前端。如需覆盖默认构建目录 `.next`，两条命令应使用相同的 `NEXT_DIST_DIR`。脚本仅在本机回环地址启动临时 PostgreSQL 实例，初始化测试库并使用合成行情，忽略日常数据库地址并关闭交易任务。浏览器验收会启动临时 API 和前端服务，用本次原生回测生成的清单设置 `STRATEGY_FAMILY_TEST_EVIDENCE`，再核对中英文报告。退出时停止临时服务并清理临时数据。此命令用于补充常规测试，常规测试在缺少前置条件时仍会跳过相关用例。
+
+另有四项[工程容器测试](docs/research-operations.zh-CN.md)需要真实的 Linux Docker 引擎，设置 `QUANT_RUN_ENGINEERING_DOCKER=1` 并将 `QUANT_ENGINEERING_IMAGE` 设为已审核的镜像摘要。验证冻结版支撑压力策略的一致性还需将 `QUANT_ENGINEERING_TEST_WHEEL` 指向同目录有 `manifest.json` 的冻结 Linux wheel。设置好这些变量和 `PYTHONPATH=backend` 后，在仓库根目录运行 `python -m unittest discover -s backend/tests -p 'test_engineering_container.py' -v`。
+
+### 浏览器测试
+
 前端已经运行时，`npm --prefix frontend run test:browser` 串行运行全部浏览器测试，任一失败会使命令失败。默认地址为 `http://localhost:3000`，可用 `QUANT_UI_TEST_URL` 覆盖。需要已有 Playwright 运行时及 Chrome：运行时位于项目外时，将 `NODE_PATH` 指向其 `node_modules`。报告夹具使用仓库 `.venv`。请单独启动前端。默认浏览器测试使用拦截的 API。要从隔离库读取原生回测报告，可按[策略版本指南](docs/strategy-versions.zh-CN.md)设置 `STRATEGY_FAMILY_TEST_EVIDENCE`。中英文页面测试覆盖 1440、1024、390、320 和 667px 宽度。截图及结果默认写入 `/tmp/quant-*-ui-qa`。
 
 保留审批、证据可见性、交易时序和原生计算确定性测试。避免重复 SQL 断言、原生字符串转换测试和导航常量照抄测试。浏览器检查等待可见结果或响应，不使用固定延迟。模拟浏览器验收不能替代 PostgreSQL 升级／并发及已登录 AI 验收。
@@ -616,6 +640,7 @@ NEXT_DIST_DIR=.next-codex-validation npm --prefix frontend run build
 
 - [系统架构](docs/architecture.zh-CN.md)
 - [研究实验](docs/research-experiments.zh-CN.md)
+- [组合回测](docs/portfolio-backtests.zh-CN.md) — 在 `/research/portfolios` 配置独立分仓或共享账户，对照资金与风控规则并复查流水。
 - [支撑/压力区策略有效性研究](docs/support-resistance-effectiveness.zh-CN.md)
 - [支撑线与压力线策略](docs/support-resistance-strategy.zh-CN.md)
 

@@ -15,6 +15,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <thread>
 
 #include "backtest_kernel.hpp"
 #include "market_conditions.hpp"
@@ -368,7 +369,6 @@ py::list evaluate_trend(const py::dict& runtime, const py::dict& market, bool ob
     const std::string fast_key = py::cast<std::string>(fast["kind"]) + "_" + std::to_string(py::cast<int>(fast["window"]));
     const std::string slow_key = py::cast<std::string>(slow["kind"]) + "_" + std::to_string(py::cast<int>(slow["window"]));
     const double volume_multiplier = py::cast<double>(signal_cfg["volume_multiplier"]);
-    const double atr_multiplier = py::cast<double>(signal_cfg["atr_multiplier"]);
     const double stop_loss_pct = py::cast<double>(risk_cfg["stop_loss_pct"]);
     const double stop_loss_atr = py::cast<double>(risk_cfg["stop_loss_atr"]);
     const double take_profit_atr = py::cast<double>(risk_cfg["take_profit_atr"]);
@@ -403,7 +403,6 @@ py::list evaluate_trend(const py::dict& runtime, const py::dict& market, bool ob
 
         py::dict config;
         config["volume_multiplier"] = volume_multiplier;
-        config["atr_multiplier"] = atr_multiplier;
         config["stop_loss_pct"] = stop_loss_pct;
         config["stop_loss_atr"] = stop_loss_atr;
         config["take_profit_atr"] = take_profit_atr;
@@ -558,24 +557,22 @@ py::list evaluate_momentum(const py::dict& runtime, const py::dict& market, bool
         const auto return_20d = number(snapshot, "ret_20d");
         const auto volume = number(snapshot, "volume");
         const auto average_volume = number(snapshot, "volume_sma_20");
-        if (!close || !sma || *sma <= 0.0 || !return_20d || !volume || !average_volume || *average_volume <= 0.0) continue;
+        if (!close) continue;
         const double position = number_or(snapshot, "position");
         const auto average_entry = number(snapshot, "avg_entry_price");
-        const double threshold = *sma * (1.0 + buffer);
-        const double volume_ratio = *volume / *average_volume;
+        const quant_kernel::market::Momentum momentum(*close, sma, return_20d, volume, average_volume, buffer);
         std::optional<std::string> action;
         std::optional<std::string> reason;
         if (!observation_only && position > 0.0 && average_entry && *average_entry > 0.0 && *close <= *average_entry * (1.0 - stop_loss_pct)) {
             action = "SELL"; reason = percent_reason("price fell below the ", stop_loss_pct, " stop-loss threshold");
         } else if (!observation_only && position > 0.0 && average_entry && *average_entry > 0.0 && *close >= *average_entry * (1.0 + take_profit_pct)) {
             action = "SELL"; reason = percent_reason("price reached the ", take_profit_pct, " take-profit threshold");
-        } else if (!observation_only && position > 0.0 && (*close < *sma || *return_20d <= exit_return)) {
+        } else if (!observation_only && position > 0.0 && momentum.failed(exit_return)) {
             action = "SELL"; reason = "20-day momentum or SMA20 support failed";
-        } else if ((observation_only || position <= 0.0) && quant_kernel::market::momentum(*close, threshold, *return_20d, minimum_return, volume_ratio, volume_multiplier)) {
+        } else if ((observation_only || position <= 0.0) && momentum.breakout(minimum_return, volume_multiplier)) {
             action = "BUY"; reason = "adjusted close confirmed a volume-backed 20-day momentum breakout";
         }
         if (!action) continue;
-        const double extension = *close / *sma - 1.0;
         py::dict config;
         config["minimum_return_20d"] = minimum_return;
         config["breakout_buffer_pct"] = buffer;
@@ -584,17 +581,17 @@ py::list evaluate_momentum(const py::dict& runtime, const py::dict& market, bool
         config["stop_loss_pct"] = stop_loss_pct;
         config["take_profit_pct"] = take_profit_pct;
         py::dict strength;
-        strength["return_20d"] = *return_20d;
-        strength["price_extension"] = extension;
-        strength["volume_ratio"] = volume_ratio;
+        strength["return_20d"] = optional_number(return_20d);
+        strength["price_extension"] = optional_number(momentum.extension);
+        strength["volume_ratio"] = optional_number(momentum.volume_ratio);
         py::dict metadata;
         metadata["close"] = *close;
-        metadata["sma_20"] = *sma;
-        metadata["ret_20d"] = *return_20d;
-        metadata["volume"] = *volume;
-        metadata["volume_sma_20"] = *average_volume;
-        metadata["volume_ratio"] = volume_ratio;
-        metadata["breakout_threshold"] = threshold;
+        metadata["sma_20"] = optional_number(sma);
+        metadata["ret_20d"] = optional_number(return_20d);
+        metadata["volume"] = optional_number(volume);
+        metadata["volume_sma_20"] = optional_number(average_volume);
+        metadata["volume_ratio"] = optional_number(momentum.volume_ratio);
+        metadata["breakout_threshold"] = optional_number(momentum.threshold);
         metadata["position"] = position;
         metadata["avg_entry_price"] = optional_number(average_entry);
         metadata["price_semantics"] = "forward_adjusted_fallback_unadjusted";
@@ -606,7 +603,7 @@ py::list evaluate_momentum(const py::dict& runtime, const py::dict& market, bool
             symbol_name,
             *action,
             *reason,
-            *return_20d + extension + volume_ratio,
+            momentum.score(),
             metadata,
             normalized_event_timestamp(snapshot)
         ));
@@ -743,7 +740,8 @@ py::dict prepared_day_market(
         }
         for (const char* key : {
             "position", "avg_entry_price", "entry_trade_date",
-            "position_holding_days", "entry_signal_features", "support_risk_context", "support_stopped_zones"
+            "position_holding_days", "entry_signal_features", "support_risk_context", "support_stopped_zones",
+            "pattern_raw_splits", "pattern_setup_factor"
         }) {
             snapshot[py::str(key)] = position.contains(key)
                 ? py::reinterpret_borrow<py::object>(position[key])
@@ -783,7 +781,7 @@ DayResult evaluate_day(
     } else {
         throw std::invalid_argument("native strategy is not implemented: " + type);
     }
-    quant_kernel::annotate_signal_strength(type, runtime, results);
+    quant_kernel::annotate_signal_strength(type, runtime, results, market);
     return typed_day_result(results, std::move(support_resistance));
 }
 
@@ -802,7 +800,7 @@ py::dict observe_market(const py::object& dataset, const py::dict& runtime) {
     else if (type == "momentum_breakout") results = evaluate_momentum(runtime, market, true);
     else if (type == "support_resistance") results = quant_kernel::evaluate_support_resistance_day(runtime, market, audit, true);
     else results = quant_kernel::evaluate_pattern_day(runtime, market, true);
-    quant_kernel::annotate_signal_strength(type, runtime, results);
+    quant_kernel::annotate_signal_strength(type, runtime, results, market);
     for (const py::handle raw : results) {
         py::dict event = py::cast<py::dict>(raw);
         py::dict metadata = py::cast<py::dict>(event["metadata"]);
@@ -858,6 +856,41 @@ py::dict normalize_strategy(const std::string& type, const py::dict& params) {
 }  // namespace
 
 PYBIND11_MODULE(_native, module) {
+    module.def("daily_returns", [](py::array_t<double, py::array::c_style> prices,
+                                   py::array_t<int64_t, py::array::c_style> offsets, int threads) {
+        auto p = prices.unchecked<1>();
+        auto bounds = offsets.unchecked<1>();
+        if (threads < 1 || threads > 128 || bounds.shape(0) < 2 ||
+            bounds(0) != 0 || bounds(bounds.shape(0)-1) != p.shape(0))
+            throw py::value_error("invalid return batch");
+        for (py::ssize_t j = 1; j < bounds.shape(0); ++j)
+            if (bounds(j) <= bounds(j-1)) throw py::value_error("invalid segment offsets");
+        py::array_t<double> output({p.shape(0), py::ssize_t{6}});
+        auto result = output.mutable_unchecked<2>();
+        {
+            py::gil_scoped_release release;
+            auto run = [&](int worker) {
+                constexpr int windows[] = {1, 5, 20, 60, 120, 252};
+                for (py::ssize_t j = worker; j + 1 < bounds.shape(0); j += threads)
+                    for (auto i = bounds(j); i < bounds(j+1); ++i)
+                        for (int k = 0; k < 6; ++k) {
+                            auto prev = i - windows[k];
+                            result(i,k) = prev >= bounds(j) && p(prev) != 0
+                                ? p(i)/p(prev)-1 : std::numeric_limits<double>::quiet_NaN();
+                        }
+            };
+            std::vector<std::thread> pool;
+            try {
+                for (int i = 1; i < threads; ++i) pool.emplace_back(run, i);
+            } catch (...) {
+                for (auto& t : pool) t.join();
+                throw;
+            }
+            run(0);
+            for (auto& t : pool) t.join();
+        }
+        return output;
+    });
     module.attr("KERNEL_VERSION") = kKernelVersion;
     module.attr("ABI_VERSION") = kAbiVersion;
     module.attr("BUILD_ID") = kBuildId;

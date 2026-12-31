@@ -27,6 +27,11 @@ def publish_ready(url, market, start, end, *, validation_scope='full', connectio
         raise ValueError('Signal readiness requires full market-data validation; forward-only research scope cannot publish it')
     currency = {"CN": "CNY", "US": "USD"}[market]
     with (nullcontext(connection) if connection is not None else psycopg.connect(dsn(url))) as conn:
+        dirty = conn.execute("""SELECT s.instrument_id FROM daily_feature_states s
+            JOIN instruments i ON s.instrument_id=i.id WHERE i.currency=%s AND s.dirty LIMIT 1""",
+            (currency,)).fetchone()
+        if dirty:
+            raise ValueError(f"Feature history requires repair for instrument {dirty[0]}")
         days = conn.execute("""SELECT session_date FROM signal_data_ready WHERE market=%s
             UNION SELECT DISTINCT b.dt_ny FROM eod_bars b JOIN instruments i ON i.id=b.instrument_id
               WHERE i.currency=%s AND b.dt_ny BETWEEN %s AND %s

@@ -15,7 +15,7 @@ export function formatBacktestWorkerExecutionModel(
   isZh: boolean,
 ): string {
   if (isZh) {
-    return `${status.configured_concurrency} 进程 × 每个 run ${status.effective_intra_run_threads} 线程`;
+    return `${status.configured_concurrency} 进程 × 每次回测 ${status.effective_intra_run_threads} 线程`;
   }
   return `${status.configured_concurrency} processes × ${status.effective_intra_run_threads} threads/run`;
 }

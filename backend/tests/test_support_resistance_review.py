@@ -107,6 +107,31 @@ class SupportResistanceReviewTests(unittest.TestCase):
             "entry_signal_features": {"support_resistance": frozen}}, self.signal, self.risk)
         self.assertEqual(gap_exit["support_resistance"]["exit_stop_price"], 100.5)
 
+    def test_support_bounce_cannot_skip_resistance_at_the_signal_close(self):
+        for role, farther, expect_buy in (
+            ("resistance", False, False),
+            ("resistance", True, False),
+            ("support", True, True),
+        ):
+            with self.subTest(role=role, farther=farther):
+                zones = {"floor": _zone("floor", "support", 99),
+                         "edge": _zone("edge", role, 104)}
+                if farther:
+                    zones["far"] = _zone("far", "resistance", 113)
+                state = SupportResistanceSymbolState(
+                    zones=zones, history=[_bar(1, high=102, low=101, close=101.5)],
+                    cached_regime_timeline=_cached_regime("range"),
+                )
+                bar = _bar(2, high=103, low=100, close=103, volume=150)
+                bar["atr_14"] = 2.0
+                decision = advance_symbol(state, bar, self.signal, self.risk)
+                event = next(e for e in state.events if e["event_type"] == "candidate")
+                self.assertTrue(event["channel_eligible"])
+                self.assertEqual(event["target_price"], 112 if expect_buy else 103)
+                self.assertEqual(event["reward_risk"], 3.0 if expect_buy else 0.0)
+                self.assertEqual(event["risk_eligible"], expect_buy)
+                self.assertEqual(decision is not None, expect_buy)
+
     def test_market_filter_missing_and_bearish_data_block_buys(self):
         for values, reason in [({}, "missing_market_filter_data"),
             ({"market_close": 99, "market_sma_200": 100}, "market_below_sma_200")]:

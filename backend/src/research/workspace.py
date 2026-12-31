@@ -1,5 +1,5 @@
 """Read-only workspace projections; execution and MCP permissions stay in domain services."""
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import defer
@@ -136,7 +136,14 @@ def plan_history(db, topic_id, limit=10, offset=0, plan_id=None):
         stmt = stmt.where(ResearchPlan.id == plan_id)
     current = s.get(db, ResearchPlan, topic.current_plan_id) if not plan_id and topic.current_plan_id else None
     previous = db.scalar(stmt.where(ResearchPlan.approved_at.is_not(None),ResearchPlan.revision < current.revision).order_by(ResearchPlan.revision.desc()).limit(1)) if current else None
-    return s.bounded({'items':[plan_preview(p) for p in db.scalars(stmt.order_by(ResearchPlan.revision.desc()).limit(limit).offset(offset))],
+    items = [plan_preview(p) for p in db.scalars(stmt.order_by(ResearchPlan.revision.desc()).limit(limit).offset(offset))]
+    approved = {item['id']: item for item in items if item['snapshot'].get('auto_verify')}
+    if approved:
+        outcome = ResearchStep.output_manifest['auto_verification'].as_string()
+        for identity, value in db.execute(select(ResearchStep.plan_id, outcome).where(
+                ResearchStep.plan_id.in_(approved), outcome.is_not(None))):
+            approved[identity]['auto_verification_status'] = value
+    return s.bounded({'items':items,
         'total':db.scalar(select(func.count()).select_from(stmt.subquery())), 'limit':limit,'offset':offset,
         'previous_approved':plan_preview(previous) if previous else None})
 
@@ -186,6 +193,11 @@ def step_preview(db, step):
     result = {key: getattr(step, key) for key in ('id', 'plan_id', 'sequence', 'step_type', 'executor_type',
         'status', 'experiment_id', 'error_code', 'error_detail', 'started_at', 'completed_at')}
     result.update(selection=None, selection_unavailable_reason=None)
+    output = step.output_manifest or {}
+    if "processed" in output:
+        result["screen_processed"] = output["processed"]
+    if "screen" in output:
+        result.update(screen_device=output["screen"]["device"], screen_selected=len(output["screen"]["selected"]))
     selected = (step.output_manifest or {}).get('selection')
     if selected:
         try:
@@ -215,6 +227,10 @@ def visible_conclusion(db, topic_id):
 
 
 def evidence_cards(db, refs):
+    from src.services.research_read_service import sealed_backtests, sealed_windows
+    if not refs:
+        return []
+    hidden_runs, hidden_experiments = sealed_backtests(db, sealed_windows(db))
     evidence = []
     for uri in refs:
         kind, identity = uri.split('/')[2:4]
@@ -239,21 +255,13 @@ def evidence_cards(db, refs):
                 card['name'] = item.spec['name']
                 window = item.spec.get('outOfSample',{})
                 card.update(start_date=window.get('startDate'),end_date=window.get('endDate'))
-                try:
-                    for key in ('inSample','outOfSample'):
-                        if item.spec.get(key):
-                            s.guard_window(db, date.fromisoformat(item.spec[key]['startDate']),date.fromisoformat(item.spec[key]['endDate']))
-                except s.ResearchError as exc:
-                    if exc.code != 'sealed_holdout': raise
+                if item.id in hidden_experiments:
                     card['status']='sealed'
                 else:
                     card['sample_size'] = db.scalar(select(func.count()).select_from(ExperimentTrial).where(ExperimentTrial.experiment_id==item.id,ExperimentTrial.status=='completed'))
             elif kind == 'backtest':
                 card.update(name=f'{identity[:8]} · {item.window_start} — {item.window_end}',start_date=item.window_start,end_date=item.window_end)
-                try:
-                    s.guard_window(db,item.window_start,item.window_end)
-                except s.ResearchError as exc:
-                    if exc.code != 'sealed_holdout': raise
+                if item.id in hidden_runs:
                     card['status']='sealed'
                 else:
                     card['metrics']={k:(item.summary_metrics or {}).get(k) for k in ('total_return','max_drawdown','sharpe')}

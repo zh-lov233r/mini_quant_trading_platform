@@ -112,7 +112,7 @@ def create_strategy_version(
         raise StrategyNameConflictError("Strategy name already exists; create a version from its strategy ID")
     revision = next(item['algorithm_revision'] for item in build_strategy_catalog() if item['strategy_type'] == strategy_type)
     return _save(db, Strategy(strategy_key=clean_name, name=clean_name, strategy_type=strategy_type,
-        params=normalized, status=status, version=1, algorithm_revision=revision, is_current=True,
+        params=normalized, status=status, version=1, algorithm_revision=revision, is_current=False,
         idempotency_key=idempotency_key), commit=commit)
 
 
@@ -142,7 +142,7 @@ def derive_strategy_version(
     if verified_algorithm_revision is None:
         require_strategy_algorithm(source)
     else:
-        # Only validated artifact integration supplies this; public parameter edits cannot.
+        # Only artifact integration and an explicit draft upgrade can select the installed revision.
         installed = next(item['algorithm_revision'] for item in build_strategy_catalog()
                          if item['strategy_type'] == source.strategy_type)
         if verified_algorithm_revision != installed:

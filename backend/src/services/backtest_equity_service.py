@@ -108,6 +108,7 @@ def build_downsampled_chart_query():
         + """
 SELECT
     ps.ts,
+    ordered.row_num AS trading_day,
     ps.equity,
     ps.drawdown,
     ps.metrics ->> 'benchmark_symbol' AS benchmark_symbol,
@@ -117,6 +118,7 @@ SELECT
     ps.metrics ->> 'benchmark_excess_return' AS benchmark_excess_return
 FROM selected_ids selected
 JOIN portfolio_snapshots ps ON ps.id = selected.id
+JOIN ordered ON ordered.id = selected.id
 ORDER BY ps.ts ASC
 """
     )
@@ -138,6 +140,7 @@ def load_downsampled_chart_points(
 def _serialize_chart_point(row: Any) -> dict[str, Any]:
     return {
         "ts": row["ts"].isoformat() if row["ts"] is not None else None,
+        "trading_day": row["trading_day"],
         "equity": float(row["equity"]),
         "drawdown": float(row["drawdown"]) if row["drawdown"] is not None else None,
         "benchmark_symbol": row["benchmark_symbol"],

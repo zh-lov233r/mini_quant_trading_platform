@@ -71,7 +71,7 @@ def start_member(db, topic, plan, step):
         key = f'research:{plan.id}:{member["key"]}'
         strategy = db.scalar(select(Strategy).where(Strategy.strategy_key == key))
         if strategy is None:
-            strategy = Strategy(strategy_key=key, name=member['name'], strategy_type=member['strategy_type'],
+            strategy = Strategy(strategy_key=key, name=member['name'], strategy_type=member['strategy_type'], is_current=False,
                 params=member['params'], status='draft', version=1, algorithm_revision=member['algorithm_revision'])
             db.add(strategy); db.flush()
         strategy_id = str(strategy.id)

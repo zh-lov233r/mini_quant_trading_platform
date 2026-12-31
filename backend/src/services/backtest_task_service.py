@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, load_only
 
 from src.models.tables import (
     BacktestJob,
@@ -16,6 +16,7 @@ from src.models.tables import (
     StrategyRun,
 )
 from src.services.backtest_job_service import TERMINAL_BACKTEST_STATUSES, normalize_backtest_progress
+from src.services.research_read_service import sealed_backtests, sealed_windows
 
 
 TaskSource = Literal["manual", "research", "verification"]
@@ -58,6 +59,9 @@ def _stage(
     run: StrategyRun | None,
     trial: ExperimentTrial | None = None,
 ) -> TaskStage:
+    # A completed cancellation retains its request timestamp for auditing.
+    if job is not None and job.status in {"completed", "cancelled", "failed"}:
+        return job.status
     if (job is not None and job.cancel_requested_at is not None) or (
         trial is not None and trial.cancel_requested_at is not None and trial.status not in {"completed", "failed", "cancelled"}
     ):
@@ -113,25 +117,42 @@ def list_backtest_tasks(
     offset: int = 0,
 ) -> dict[str, Any]:
     tasks: list[dict[str, Any]] = []
-    trial_rows = db.execute(
-        select(
-            ExperimentTrial,
-            ResearchExperiment,
-            ExperimentCandidate,
-            StrategyRun,
-            BacktestJob,
-            Strategy,
-        )
+    hidden_runs, hidden_experiments = sealed_backtests(db, sealed_windows(db))
+    counts: dict[str, int] = {}
+
+    def visible_tasks(statement, fallback_status):
+        # For the home page retain all stage counts without hydrating historical jobs.
+        if stage == "active":
+            status = func.coalesce(BacktestJob.status, fallback_status)
+            historical = statement.with_only_columns(status, func.count(), maintain_column_froms=True).where(
+                status.in_(TERMINAL_BACKTEST_STATUSES)
+            ).group_by(status)
+            for name, count in db.execute(historical):
+                counts[name] = counts.get(name, 0) + count
+            statement = statement.where(status.not_in(TERMINAL_BACKTEST_STATUSES))
+        return db.execute(statement.options(
+            load_only(Strategy.id, Strategy.name),
+            load_only(StrategyRun.id, StrategyRun.strategy_id, StrategyRun.status, StrategyRun.window_start,
+                      StrategyRun.window_end, StrategyRun.requested_at, StrategyRun.started_at,
+                      StrategyRun.finished_at, StrategyRun.updated_at, StrategyRun.error_message),
+        )).all()
+
+    trials = (
+        select(ExperimentTrial, ResearchExperiment, StrategyRun, BacktestJob, Strategy)
         .join(ResearchExperiment, ResearchExperiment.id == ExperimentTrial.experiment_id)
-        .outerjoin(ExperimentCandidate, ExperimentCandidate.id == ExperimentTrial.candidate_id)
         .outerjoin(StrategyRun, StrategyRun.id == ExperimentTrial.backtest_run_id)
         .outerjoin(BacktestJob, BacktestJob.run_id == StrategyRun.id)
         .outerjoin(Strategy, Strategy.id == StrategyRun.strategy_id)
-    ).all()
-    trial_run_ids = {run.id for _trial, _experiment, _candidate, run, _job, _strategy in trial_rows if run is not None}
+        .options(load_only(ResearchExperiment.id, ResearchExperiment.spec))
+    )
+    if hidden_experiments:
+        trials = trials.where(ExperimentTrial.experiment_id.not_in(hidden_experiments))
+    if hidden_runs:
+        trials = trials.where(ExperimentTrial.backtest_run_id.is_(None) | ExperimentTrial.backtest_run_id.not_in(hidden_runs))
+    trial_rows = visible_tasks(trials, ExperimentTrial.status) if source in (None, "research") else []
     experiment_strategy_ids = {
         strategy_id
-        for _trial, experiment, _candidate, run, _job, _strategy in trial_rows
+        for _trial, experiment, run, _job, _strategy in trial_rows
         if run is None
         if (strategy_id := _uuid_or_none((experiment.spec or {}).get("strategyId"))) is not None
     }
@@ -140,13 +161,14 @@ def list_backtest_tasks(
         for strategy in db.scalars(select(Strategy).where(Strategy.id.in_(experiment_strategy_ids)))
     } if experiment_strategy_ids else {}
 
-    for trial, experiment, candidate, run, job, strategy in trial_rows:
+    for trial, experiment, run, job, strategy in trial_rows:
         task_stage = _stage(job=job, run=run, trial=trial)
         strategy_id = run.strategy_id if run is not None else _uuid_or_none((experiment.spec or {}).get("strategyId"))
         displayed_strategy = strategy or experiment_strategies.get(strategy_id)
         tasks.append(
             {
                 "task_key": f"trial:{trial.id}",
+                "exact_execution": (job.payload or {}).get("exact_execution") if job else None,
                 "source": "research",
                 "stage": task_stage,
                 "job_id": job.id if job is not None else None,
@@ -181,18 +203,19 @@ def list_backtest_tasks(
             }
         )
 
-    run_rows = db.execute(
+    task_origin = func.coalesce(BacktestJob.source, "manual")
+    runs = (
         select(StrategyRun, BacktestJob, Strategy)
         .join(Strategy, Strategy.id == StrategyRun.strategy_id)
         .outerjoin(BacktestJob, BacktestJob.run_id == StrategyRun.id)
-        .where(StrategyRun.mode == "backtest")
-    ).all()
-    for run, job, strategy in run_rows:
-        if run.id in trial_run_ids:
-            continue
+        .where(StrategyRun.mode == "backtest",
+               ~select(ExperimentTrial.id).where(ExperimentTrial.backtest_run_id == StrategyRun.id).exists(),
+               task_origin == source if source else task_origin.in_(("manual", "research", "verification")))
+    )
+    if hidden_runs:
+        runs = runs.where(StrategyRun.id.not_in(hidden_runs))
+    for run, job, strategy in visible_tasks(runs, StrategyRun.status):
         task_source = str(job.source) if job is not None else "manual"
-        if task_source not in {"manual", "research", "verification"}:
-            continue
         candidate = None
         experiment = None
         if task_source == "verification" and job is not None and (job.payload or {}).get("candidate_id"):
@@ -245,9 +268,6 @@ def list_backtest_tasks(
             }
         )
 
-    if source is not None:
-        tasks = [item for item in tasks if item["source"] == source]
-    counts: dict[str, int] = {}
     for item in tasks:
         counts[item["stage"]] = counts.get(item["stage"], 0) + 1
     if stage == "active":
@@ -255,7 +275,7 @@ def list_backtest_tasks(
     elif stage is not None:
         tasks = [item for item in tasks if item["stage"] == stage]
 
-    # ponytail: paginate the small local research history in memory; replace with a SQL UNION when task volume warrants it.
+    # Keep a deterministic order across trial and standalone tasks.
     tasks.sort(key=lambda item: (0 if item["stage"] in ACTIVE_TASK_STAGES else 1, -_sort_time(item).timestamp(), item["task_key"]))
     total = len(tasks)
     return {"items": tasks[offset : offset + limit], "total": total, "counts": counts}

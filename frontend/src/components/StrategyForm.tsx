@@ -24,6 +24,7 @@ import type {
   StrategyType,
 } from "@/types/strategy";
 import { getStrategyCategoryPresentation } from "@/utils/strategy";
+import { getPathValue, openSignalRange, STRATEGY_GUIDANCE } from "@/utils/strategyCreateGuidance";
 
 const MEAN_REVERSION_LOOKBACK_OPTIONS = [5, 10, 20];
 const STATUS_OPTIONS = ["draft", "active", "archived"].map((value) => ({ value, label: value }));
@@ -100,9 +101,11 @@ export default function StrategyForm({
   const router = useRouter();
   const workspaceTab = useWorkspaceTab();
  const domId=useWorkspaceDomId();
-  const { locale } = useI18n();
+  const { locale, messages } = useI18n();
   const isZh = locale === "zh-CN";
   const isEditMode = mode === "edit";
+  const branch = typeof router.query.branch === "string" ? router.query.branch : undefined;
+  const [commitMessage, setCommitMessage] = useState("");
   const versionRequest = useRef<{ signature: string; key: string } | null>(null);
   const initialParams = toRecord(initialStrategy?.params);
   const initialSignal = toRecord(initialParams.signal);
@@ -147,8 +150,8 @@ export default function StrategyForm({
   const [volMul, setVolMul] = useState(
     toFiniteNumber(initialSignal.volume_multiplier, 1.5)
   );
-  const [atrMul, setAtrMul] = useState(
-    toFiniteNumber(initialSignal.atr_multiplier, 2.0)
+  const [trendStopLossAtr, setTrendStopLossAtr] = useState(
+    toFiniteNumber(initialRisk.stop_loss_atr, 2.0)
   );
   const [minStrengthScore, setMinStrengthScore] = useState(
     toFiniteNumber(initialSignal.min_strength_score, 50)
@@ -368,7 +371,7 @@ export default function StrategyForm({
       setSlowKind(slowIndicator.kind === "ema" ? "ema" : "sma");
       setSlowWindow(toFiniteNumber(slowIndicator.window, 200));
       setVolMul(toFiniteNumber(signal.volume_multiplier, 1.5));
-      setAtrMul(toFiniteNumber(signal.atr_multiplier, 2.0));
+      setTrendStopLossAtr(toFiniteNumber(risk.stop_loss_atr, 2.0));
       setTrendStopLossPct(toFiniteNumber(risk.stop_loss_pct, 0.1));
       setTrendTakeProfitAtr(toFiniteNumber(risk.take_profit_atr, 4.0));
       return;
@@ -675,7 +678,6 @@ export default function StrategyForm({
           window: Number(slowWindow),
         },
         volume_multiplier: Number(volMul),
-        atr_multiplier: Number(atrMul),
         price_field: "close",
         trigger: "cross_over",
       },
@@ -687,7 +689,7 @@ export default function StrategyForm({
         max_positions: Number(maxPositions),
         position_size_pct: Number(positionSizePct),
         stop_loss_pct: Number(trendStopLossPct),
-        stop_loss_atr: Number(atrMul),
+        stop_loss_atr: Number(trendStopLossAtr),
         take_profit_atr: Number(trendTakeProfitAtr),
       },
       execution: {
@@ -702,7 +704,6 @@ export default function StrategyForm({
       };
     },
     [
-      atrMul,
       description,
       fastKind,
       fastWindow,
@@ -714,6 +715,7 @@ export default function StrategyForm({
       slowKind,
       slowWindow,
       symbols,
+      trendStopLossAtr,
       trendStopLossPct,
       trendTakeProfitAtr,
       volMul,
@@ -1093,7 +1095,7 @@ export default function StrategyForm({
           );
         }
         if (!(Number(volMul) > 0)) throw new Error(isZh ? "成交量过滤倍数必须 > 0" : "Volume multiplier must be > 0");
-        if (!(Number(atrMul) > 0)) throw new Error(isZh ? "ATR 乘数必须 > 0" : "ATR multiplier must be > 0");
+        if (!(Number(trendStopLossAtr) > 0)) throw new Error(isZh ? "ATR 止损倍数必须 > 0" : "ATR stop loss must be > 0");
         if (!(Number(trendStopLossPct) > 0 && Number(trendStopLossPct) <= 1)) {
           throw new Error(isZh ? "固定止损比例必须在 (0%, 100%] 之间" : "Fixed stop loss pct must be within (0%, 100%]");
         }
@@ -1238,11 +1240,11 @@ export default function StrategyForm({
         if (!(Number(necklineMinReboundPct) > 0 && Number(necklineMinReboundPct) <= 1)) {
           throw new Error(isZh ? "颈线最小反弹幅度必须在 (0%, 100%] 之间" : "Neckline min rebound pct must be within (0%, 100%]");
         }
-        if (!(Number(reboundUpDayRatioMin) > 0 && Number(reboundUpDayRatioMin) <= 1)) {
+        if (!(Number(reboundUpDayRatioMin) >= 0 && Number(reboundUpDayRatioMin) < 1)) {
           throw new Error(
             isZh
-              ? "左底到颈线高点上涨天数占比必须在 (0%, 100%] 之间"
-              : "Left-to-neckline up-day ratio must be within (0%, 100%]"
+              ? "左底到颈线高点上涨天数占比必须在 [0%, 100%) 之间"
+              : "Left-to-neckline up-day ratio must be within [0%, 100%)"
           );
         }
         if (!(Number(secondBottomVolumeRatioMax) > 0)) {
@@ -1256,8 +1258,8 @@ export default function StrategyForm({
             isZh ? "右底后最大等待突破 K 线数必须 > 0" : "Max breakout wait after the right bottom must be > 0"
           );
         }
-        if (!(Number(breakoutBufferPct) > 0 && Number(breakoutBufferPct) <= 1)) {
-          throw new Error(isZh ? "突破缓冲必须在 (0%, 100%] 之间" : "Breakout buffer pct must be within (0%, 100%]");
+        if (!(Number(breakoutBufferPct) > 0 && Number(breakoutBufferPct) < 1)) {
+          throw new Error(isZh ? "突破缓冲必须在 (0%, 100%) 之间" : "Breakout buffer pct must be within (0%, 100%)");
         }
         if (!(Number(doubleBottomRetestWindow) > 0)) {
           throw new Error(isZh ? "回踩观察窗口必须 > 0" : "Retest window must be > 0");
@@ -1300,7 +1302,7 @@ export default function StrategyForm({
           srZoneHalfWidthAtr, srDecayHalfLife,
           srBounceConfirmationAtr,
           srStopLossAtr, srTakeProfitAtr, srMinRewardRisk,
-          srMaxHoldingDays, maxPositions, positionSizePct,
+          srMaxHoldingDays, srBreakEvenAtR, srRiskPerTradePct, maxPositions, positionSizePct,
         ];
         if (positiveValues.some((value) => !(Number(value) > 0))) {
           throw new Error(isZh ? "支撑压力参数必须全部大于 0" : "Support/resistance numeric parameters must be positive");
@@ -1328,12 +1330,23 @@ export default function StrategyForm({
             ? withMinStrengthScore(JSON.parse(rawJson), Number(minStrengthScore))
             : JSON.parse(rawJson),
         };
+        if (strategyType === "momentum_breakout") {
+          for (const field of STRATEGY_GUIDANCE.momentum_breakout.signal) {
+            const range = openSignalRange(field, selectedTemplate?.parameter_schema);
+            const value = getPathValue(payload.params, field.path);
+            if (range && value !== undefined && (typeof value !== "number" || !range.contains(value))) {
+              throw new Error(field.path + (isZh ? " 允许范围 " : " must be within ") + range.label);
+            }
+          }
+        }
       }
 
-      const signature = JSON.stringify([initialStrategy?.id, payload.description, payload.params]);
+      const signature = JSON.stringify([initialStrategy?.id, branch, commitMessage, payload.description, payload.params]);
       if (versionRequest.current?.signature !== signature) versionRequest.current = { signature, key: crypto.randomUUID() };
       const data = isEditMode && initialStrategy
         ? await createStrategyVersion(initialStrategy.id, {
+            branch,
+            message: commitMessage.trim() || undefined,
             description: payload.description?.trim() ?? "",
             params: payload.params,
           }, versionRequest.current.key)
@@ -1351,31 +1364,31 @@ export default function StrategyForm({
     }
   };
 
-  const srDetectionFields: Array<{ labelZh: string; labelEn: string; min?: number; step?: number | "any"; value: number; setValue: (value: number) => void }> = [
-    { labelZh: "Pivot 左侧 K 线", labelEn: "Pivot Left Bars", value: srPivotLeftBars, setValue: setSrPivotLeftBars },
-    { labelZh: "Pivot 右侧确认 K 线", labelEn: "Pivot Right Bars", value: srPivotRightBars, setValue: setSrPivotRightBars },
-    { labelZh: "检测窗口", labelEn: "Detection Window", value: srDetectionWindow, setValue: setSrDetectionWindow },
-    { labelZh: "每类最多区域数", labelEn: "Maximum Zones Per Kind", value: srMaxZonesPerKind, setValue: setSrMaxZonesPerKind },
-    { labelZh: "Pivot 并列容差（ATR）", labelEn: "Pivot Tie Tolerance (ATR)", value: srPivotToleranceAtr, setValue: setSrPivotToleranceAtr },
+  const srDetectionFields: Array<{ labelZh: string; labelEn: string; min?: number; max?: number; step?: number | "any"; value: number; setValue: (value: number) => void }> = [
+    { labelZh: "Pivot 左侧 K 线", labelEn: "Pivot Left Bars", min: 1, step: 1, value: srPivotLeftBars, setValue: setSrPivotLeftBars },
+    { labelZh: "Pivot 右侧确认 K 线", labelEn: "Pivot Right Bars", min: 1, step: 1, value: srPivotRightBars, setValue: setSrPivotRightBars },
+    { labelZh: "检测窗口", labelEn: "Detection Window", min: 3, step: 1, value: srDetectionWindow, setValue: setSrDetectionWindow },
+    { labelZh: "每类最多区域数", labelEn: "Maximum Zones Per Kind", min: 1, max: 5, step: 1, value: srMaxZonesPerKind, setValue: setSrMaxZonesPerKind },
+    { labelZh: "Pivot 并列容差（ATR）", labelEn: "Pivot Tie Tolerance (ATR)", max: 0.1, value: srPivotToleranceAtr, setValue: setSrPivotToleranceAtr },
     { labelZh: "最少拟合 Pivot", labelEn: "Minimum Line Pivots", min: 2, step: 1, value: srMinLinePivots, setValue: setSrMinLinePivots },
     { labelZh: "内点容差（ATR）", labelEn: "Inlier Tolerance (ATR)", value: srLineInlierToleranceAtr, setValue: setSrLineInlierToleranceAtr },
     { labelZh: "最大斜率（ATR/日）", labelEn: "Maximum Slope (ATR/Session)", value: srMaxAbsSlopeAtrPerSession, setValue: setSrMaxAbsSlopeAtrPerSession },
     { labelZh: "区域半宽（ATR）", labelEn: "Zone Half Width (ATR)", value: srZoneHalfWidthAtr, setValue: setSrZoneHalfWidthAtr },
-    { labelZh: "衰减半衰期", labelEn: "Decay Half-Life", value: srDecayHalfLife, setValue: setSrDecayHalfLife },
+    { labelZh: "衰减半衰期", labelEn: "Decay Half-Life", min: 1, step: 1, value: srDecayHalfLife, setValue: setSrDecayHalfLife },
   ];
   const srSignalFields: Array<{ labelZh: string; labelEn: string; value: number; setValue: (value: number) => void }> = [
     { labelZh: "支撑反弹确认（ATR）", labelEn: "Bounce Confirmation (ATR)", value: srBounceConfirmationAtr, setValue: setSrBounceConfirmationAtr },
   ];
-  const srRiskFields: Array<{ labelZh: string; labelEn: string; percent?: boolean; value: number; setValue: (value: number) => void }> = [
-    { labelZh: "最大持仓数", labelEn: "Max Positions", value: maxPositions, setValue: setMaxPositions },
+  const srRiskFields: Array<{ labelZh: string; labelEn: string; min?: number; step?: number; percent?: boolean; value: number; setValue: (value: number) => void }> = [
+    { labelZh: "最大持仓数", labelEn: "Max Positions", min: 1, step: 1, value: maxPositions, setValue: setMaxPositions },
     { labelZh: "单票名义仓位上限", labelEn: "Position Notional Cap", value: positionSizePct, setValue: setPositionSizePct, percent: true },
     { labelZh: "ATR 止损", labelEn: "ATR Stop", value: srStopLossAtr, setValue: setSrStopLossAtr },
     { labelZh: "收盘止损参考比例（不含跳空）", labelEn: "Close Stop Reference (Gaps Excluded)", value: srMaxLossPct, setValue: setSrMaxLossPct, percent: true },
-    { labelZh: "无压力区目标（ATR）", labelEn: "Fallback Target (ATR)", value: srTakeProfitAtr, setValue: setSrTakeProfitAtr },
+    { labelZh: "候选备用目标（ATR）", labelEn: "Fallback Candidate Target (ATR)", value: srTakeProfitAtr, setValue: setSrTakeProfitAtr },
     { labelZh: "最低盈亏比", labelEn: "Minimum Reward / Risk", value: srMinRewardRisk, setValue: setSrMinRewardRisk },
-    { labelZh: "最长持有交易日", labelEn: "Maximum Holding Days", value: srMaxHoldingDays, setValue: setSrMaxHoldingDays },
+    { labelZh: "最长持有交易日", labelEn: "Maximum Holding Days", min: 1, step: 1, value: srMaxHoldingDays, setValue: setSrMaxHoldingDays },
     { labelZh: "单笔计划风险", labelEn: "Risk Per Trade", value: srRiskPerTradePct, setValue: setSrRiskPerTradePct, percent: true },
-    { labelZh: "止损冷却交易日（0 关闭）", labelEn: "Stop Cooldown Sessions (0 Off)", value: srStopCooldownSessions, setValue: setSrStopCooldownSessions },
+    { labelZh: "止损冷却交易日（0 关闭）", labelEn: "Stop Cooldown Sessions (0 Off)", min: 0, step: 1, value: srStopCooldownSessions, setValue: setSrStopCooldownSessions },
     { labelZh: "保本触发盈利（R）", labelEn: "Break-Even Trigger (R)", value: srBreakEvenAtR, setValue: setSrBreakEvenAtR },
   ];
 
@@ -1441,8 +1454,8 @@ export default function StrategyForm({
           className={surface.surface5}
         >
           {isZh
-            ? "保存会在原策略历史中新增草稿版本，保留原版规则。设为当前版本需要在详情页单独操作。"
-            : "Save creates a draft version in this strategy family and preserves the original rules. Select it as current separately on its detail page."}
+            ? "提交会在同一家族中创建草稿，保留原版规则。通过正式验证并合入主分支后，可以单独发布。"
+            : "Commit a new draft in this family. The original rules stay intact. Publish separately after verification and admission to main."}
         </div>
       ) : null}
 
@@ -1453,6 +1466,12 @@ export default function StrategyForm({
       >
         <div className={surface.surface6}>
           <section className={surface.cardStatic}>
+            {isEditMode && <label className={surface.boxStatic}>
+              {isZh ? "提交说明" : "Commit message"} · {branch ?? (isZh ? "独立草稿" : "Detached draft")} · v{initialStrategy?.version}
+              <input className={surface.inputStatic} value={commitMessage} maxLength={500}
+                placeholder={isZh ? "记录本次变更及原因" : "Describe what changed and why"}
+                onChange={(event) => setCommitMessage(event.target.value)} />
+            </label>}
             <div className={surface.boxStatic}>
               <label>{isZh ? "策略名" : "Strategy Name"}</label>
               <input
@@ -1583,8 +1602,8 @@ export default function StrategyForm({
                   <label>{isZh ? "成交量过滤倍数" : "Volume Multiplier"}</label>
                   <input
                     type="number"
-                    min={0.1}
-                    step="0.1"
+                    min={0}
+                    step="any"
                     className={surface.inputStatic}
                     value={volMul}
                     onChange={(e) => setVolMul(Number(e.target.value))}
@@ -1597,8 +1616,8 @@ export default function StrategyForm({
                     min={0.1}
                     step="any"
                     className={surface.inputStatic}
-                    value={atrMul}
-                    onChange={(e) => setAtrMul(Number(e.target.value))}
+                    value={trendStopLossAtr}
+                    onChange={(e) => setTrendStopLossAtr(Number(e.target.value))}
                   />
                 </div>
                 <div className={surface.boxStatic}>
@@ -1709,8 +1728,8 @@ export default function StrategyForm({
                   <label>{isZh ? "Z-score 入场阈值" : "Z-score Entry"}</label>
                   <input
                     type="number"
-                    min={0.1}
-                    step="0.1"
+                    min={0}
+                    step="any"
                     className={surface.inputStatic}
                     value={meanReversionZscoreEntry}
                     onChange={(e) => setMeanReversionZscoreEntry(Number(e.target.value))}
@@ -2208,7 +2227,7 @@ export default function StrategyForm({
                       <label>{isZh ? "左底到颈线高点上涨天数占比下限" : "Left-to-Neckline Up-Day Ratio Min"} (%)</label>
                       <input
                         type="number"
-                        min={1}
+                        min={0}
                         max={100}
                         step="any"
                         className={surface.inputStatic}
@@ -2264,7 +2283,7 @@ export default function StrategyForm({
                       <label>{isZh ? "突破缓冲" : "Breakout Buffer Pct"} (%)</label>
                       <input
                         type="number"
-                        min={0.1}
+                        min={0}
                         max={100}
                         step="any"
                         className={surface.inputStatic}
@@ -2311,12 +2330,6 @@ export default function StrategyForm({
 
                 <div className={surface.groupedPanelStatic}>
                   <div className={surface.groupedPanelTitleStatic}>{isZh ? "风险与执行" : "Risk And Execution"}</div>
-                  <label className={surface.groupedBoxStatic}>
-                    <span><input type="checkbox" checked={srMarketFilterEnabled} onChange={(event) => setSrMarketFilterEnabled(event.target.checked)} /> {isZh ? "启用大盘 200 日均线过滤" : "Enable Market SMA200 Filter"}</span>
-                    {isZh ? "过滤基准代码" : "Filter Benchmark Symbol"}
-                    <input aria-label={isZh ? "过滤基准代码" : "Filter Benchmark Symbol"} className={surface.inputStatic} value={srMarketFilterSymbol} onChange={(event) => setSrMarketFilterSymbol(event.target.value)} />
-                  </label>
-                  <p className={surface.groupedPanelHintStatic}>{isZh ? "市场过滤默认关闭。开启后缺少当日基准数据会拒绝新增仓位。风险预算是按止损参考价估算，不能限制跳空损失。" : "Market filtering defaults off. Missing benchmark data blocks new entries when enabled. Planned stop risk does not cap gap losses."}</p>
                   <p className={surface.groupedPanelHintStatic}>
                     {isZh
                       ? "统一管理仓位规模、止损止盈，以及运行频率。"
@@ -2426,8 +2439,8 @@ export default function StrategyForm({
               <h3 className={surface.surface9}>{isZh ? "支撑 / 压力区域参数" : "Support / Resistance Zone Parameters"}</h3>
               <p className={surface.surface15}>
                 {isZh
-                  ? "区域由已确认 Pivot 与 ATR 聚类生成；T 日仅使用 T-1 收盘后冻结的区域。日线信号在收盘产生，并在下一有效交易日开盘成交。"
-                  : "Zones use confirmed Pivots and ATR clustering. Session T only sees zones frozen after T-1; close signals fill at the next valid session open."}
+                  ? "区域由已确认的同类枢轴拟合而成。T 日仅使用 T-1 收盘后已冻结的区域。收盘产生信号，下一有效开盘复核后成交。"
+                  : "Zones are fitted to confirmed pivots of the same kind. Session T uses zones frozen by the previous close. Close signals must pass execution checks at the next valid open."}
               </p>
               <div className={surface.surface14}>
                 <div className={surface.groupedPanelStatic}>
@@ -2440,7 +2453,7 @@ export default function StrategyForm({
                 </div>
                 <div className={surface.groupedPanelStatic}>
                   <div className={surface.groupedPanelTitleStatic}>{isZh ? "入场模式" : "Entry Modes"}</div>
-                  <p className={surface.groupedPanelHintStatic}>{isZh ? "至少开启反弹或回踩；直接突破开关只控制审计记录。" : "Enable bounce or retest. The direct-breakout switch only controls audit candidates."}</p>
+                  <p className={surface.groupedPanelHintStatic}>{messages.strategyCreate.errors.supportMode}</p>
                   <div className={surface.groupedCompactGridStatic}>
                     {[
                       { label: isZh ? "支撑反弹" : "Support Bounce", value: supportBounceEnabled, setValue: setSupportBounceEnabled },
@@ -2457,10 +2470,10 @@ export default function StrategyForm({
                   <div className={surface.groupedPanelTitleStatic}>{isZh ? "区域检测" : "Zone Detection"}</div>
                   <div className={surface.groupedGridStatic}>
                     {srDetectionFields.map((field) => (
-                      <div key={field.labelEn} className={surface.groupedBoxStatic}>
-                        <label>{isZh ? field.labelZh : field.labelEn}</label>
-                        <input type="number" min={field.min ?? 0} step={field.step ?? "any"} className={surface.inputStatic} value={field.value} onChange={(event) => field.setValue(Number(event.target.value))} />
-                      </div>
+                      <label key={field.labelEn} className={surface.groupedBoxStatic}>
+                        <span>{isZh ? field.labelZh : field.labelEn}</span>
+                        <input type="number" min={field.min ?? 0} max={field.max} step={field.step ?? "any"} className={surface.inputStatic} value={field.value} onChange={(event) => field.setValue(Number(event.target.value))} />
+                      </label>
                     ))}
                   </div>
                 </div>
@@ -2480,18 +2493,25 @@ export default function StrategyForm({
 
                 <div className={surface.groupedPanelStatic}>
                   <div className={surface.groupedPanelTitleStatic}>{isZh ? "风险与执行" : "Risk And Execution"}</div>
-                  <label className={surface.groupedBoxStatic}>
-                    <span><input type="checkbox" checked={srMarketFilterEnabled} onChange={(event) => setSrMarketFilterEnabled(event.target.checked)} /> {isZh ? "启用大盘 200 日均线过滤" : "Enable Market SMA200 Filter"}</span>
-                    {isZh ? "过滤基准代码" : "Filter Benchmark Symbol"}
-                    <input aria-label={isZh ? "过滤基准代码" : "Filter Benchmark Symbol"} className={surface.inputStatic} value={srMarketFilterSymbol} onChange={(event) => setSrMarketFilterSymbol(event.target.value)} />
-                  </label>
-                  <p className={surface.groupedPanelHintStatic}>{isZh ? "市场过滤默认关闭。开启后缺少当日基准数据会拒绝新增仓位。风险预算是按止损参考价估算，不能限制跳空损失。" : "Market filtering defaults off. Missing benchmark data blocks new entries when enabled. Planned stop risk does not cap gap losses."}</p>
+                  <div className={surface.groupedBoxStatic}>
+                    <label>
+                      <input type="checkbox" checked={srMarketFilterEnabled} onChange={(event) => setSrMarketFilterEnabled(event.target.checked)} /> {messages.strategyCreate.fields.marketFilterEnabled.label}
+                    </label>
+                    <label htmlFor={domId("sr-market-symbol")}>{messages.strategyCreate.fields.marketFilterSymbol.label}</label>
+                    <input id={domId("sr-market-symbol")} className={surface.inputStatic} value={srMarketFilterSymbol} onChange={(event) => setSrMarketFilterSymbol(event.target.value)} />
+                    <p className={surface.groupedPanelHintStatic}>
+                      {messages.strategyCreate.fields.marketFilterEnabled.hint} {messages.strategyCreate.fields.riskPerTradePct.hint}
+                    </p>
+                  </div>
+                  <p className={surface.groupedPanelHintStatic}>
+                    {messages.strategyCreate.fields.srTakeProfitAtr.hint} {messages.strategyCreate.fields.srMaxHoldingDays.hint}
+                  </p>
                   <div className={surface.groupedGridStatic}>
                     {srRiskFields.map((field) => (
-                      <div key={field.labelEn} className={surface.groupedBoxStatic}>
-                        <label>{isZh ? field.labelZh : field.labelEn}{field.percent ? " (%)" : ""}</label>
-                        <input type="number" min={0} max={field.percent ? 100 : undefined} step="any" className={surface.inputStatic} value={field.percent ? Number((field.value * 100).toFixed(8)) : field.value} onChange={(event) => field.setValue(Number(event.target.value) / (field.percent ? 100 : 1))} />
-                      </div>
+                      <label key={field.labelEn} className={surface.groupedBoxStatic}>
+                        <span>{isZh ? field.labelZh : field.labelEn}{field.percent ? " (%)" : ""}</span>
+                        <input type="number" min={field.min ?? 0} max={field.percent ? 100 : undefined} step={field.step ?? "any"} className={surface.inputStatic} value={field.percent ? Number((field.value * 100).toFixed(8)) : field.value} onChange={(event) => field.setValue(Number(event.target.value) / (field.percent ? 100 : 1))} />
+                      </label>
                     ))}
                     <div className={surface.groupedBoxStatic}>
                       <label>{isZh ? "调仓频率" : "Rebalance"}</label>

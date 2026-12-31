@@ -73,7 +73,7 @@ for (const locale of ['zh-CN', 'en-US']) {
       if (call.p.endsWith('/chat')) return state;
     }});
     try {
-      await page.goto(base + '/research/' + F.topicId);
+      await page.goto(base + '/research/' + F.topicId + '?tab=discussion');
       const usage = page.locator('details[aria-label="' + (zh?'本课题 Token 用量':'Research token usage') + '"]');
       await usage.locator('summary').click();
       assert.match(await usage.innerText(), /130/);

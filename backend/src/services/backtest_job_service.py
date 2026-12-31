@@ -91,6 +91,9 @@ def delete_terminal_backtest_run(
     if source != expected_source:
         raise ValueError(f"backtest belongs to {source}, not {expected_source}")
 
+    from src.research.retention import assert_deletable
+    assert_deletable(db, run, source)
+
     # Transaction.run_id uses SET NULL because paper/live transactions may outlive
     # a run. Backtest transactions are run artifacts, so delete them explicitly.
     db.execute(delete(Transaction).where(Transaction.run_id == run_id))
@@ -493,6 +496,7 @@ def claim_next_backtest_job(
     *,
     worker_id: str,
     lease_seconds: int = 120,
+    exact_group: str | None = None,
 ) -> BacktestJob | None:
     now = datetime.now(UTC)
     recover_expired_jobs(db, now=now)
@@ -502,6 +506,10 @@ def claim_next_backtest_job(
         .order_by(BacktestJob.priority.desc(), BacktestJob.created_at, BacktestJob.id)
         .limit(1)
     )
+    if exact_group is not None:
+        stmt = stmt.where(BacktestJob.source == "research",
+                          BacktestJob.payload["exact_group"].as_string() == exact_group,
+                          BacktestJob.payload["exact_backend"].as_string() == "verify")
     job = db.execute(stmt).scalar_one_or_none()
     if job is None:
         db.rollback()
@@ -740,6 +748,8 @@ def execute_backtest_job(
     *,
     worker_id: str,
     lease_seconds: int = 120,
+    verification_group=None,
+    account_index: int = 0,
 ) -> None:
     worker_started = time.perf_counter()
     db = SessionLocal()
@@ -754,6 +764,10 @@ def execute_backtest_job(
         if job.cancel_requested_at is not None:
             raise BacktestCancelledError("backtest cancelled before execution")
         payload = dict(job.payload or {})
+        if job.source == "research" and payload.get("exact_backend"):
+            import quant_kernel
+            if payload["exact_binary"] != quant_kernel.BINARY_SHA256:
+                raise BacktestVerificationError("Approved native build changed. Review a new search plan.")
         prepared = payload.get("prepared_dataset") if job.source in {"research", "verification"} else None
         forward_research = job.source == "research" and bool(
             prepared and prepared["manifest"].get("research_scope_fingerprint")
@@ -819,6 +833,9 @@ def execute_backtest_job(
             event_risk_context=payload.get('event_risk_context') if job.source == 'research' else None,
             research_trial_id=job.experiment_trial_id if job.source == "research" else None,
             required_validation_scope="forward_only" if forward_research else "full",
+            **(dict(exact_backend=payload["exact_backend"], exact_cuda=payload["exact_cuda"],
+                    verification_group=verification_group,
+                    account_index=account_index) if job.source == "research" and payload.get("exact_backend") else {}),
         )
         job = db.get(BacktestJob, job.id)
         run = db.get(StrategyRun, run.id)
@@ -838,6 +855,8 @@ def execute_backtest_job(
         job.heartbeat_at = completed_at
         job.lease_expires_at = None
         job.error_message = None
+        if payload.get("exact_backend"):
+            job.payload = {**job.payload, "exact_execution": run.summary_metrics["performance"]["exact_execution"]}
         experiment_id = _finalize_linked_trial(db, job, run)
         run.summary_metrics = _with_worker_performance(
             run.summary_metrics,

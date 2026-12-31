@@ -34,11 +34,8 @@ def ddl():
     statements = ['''ALTER TABLE strategies ADD COLUMN IF NOT EXISTS parent_strategy_id UUID REFERENCES strategies(id) ON DELETE RESTRICT;
 ALTER TABLE strategies ADD COLUMN IF NOT EXISTS algorithm_revision INTEGER;
 ALTER TABLE strategies ADD COLUMN IF NOT EXISTS is_current BOOLEAN;
-WITH ranked AS (
-    SELECT id, row_number() OVER (PARTITION BY strategy_key ORDER BY version DESC, id) AS position FROM strategies
-)
-UPDATE strategies SET is_current=(ranked.position=1) FROM ranked WHERE strategies.id=ranked.id AND strategies.is_current IS NULL;
-ALTER TABLE strategies ALTER COLUMN is_current SET DEFAULT TRUE;
+UPDATE strategies SET is_current=FALSE WHERE is_current IS NULL;
+ALTER TABLE strategies ALTER COLUMN is_current SET DEFAULT FALSE;
 ALTER TABLE strategies ALTER COLUMN is_current SET NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_strategy_current ON strategies(strategy_key) WHERE is_current;
 ALTER TABLE research_topics ADD COLUMN IF NOT EXISTS research_kind VARCHAR(24);

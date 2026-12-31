@@ -18,9 +18,6 @@
 .item:hover { color:var(--ink); background:var(--panel); }
 .item:focus-visible,.project summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .navActions { display:flex; flex-wrap:wrap; gap:6px; padding:8px; }
-.apps { margin-top:16px; }
-.apps summary { padding:8px; color:var(--muted); cursor:pointer; }
-.apps a { display:block; color:var(--muted); padding:7px 8px; text-decoration:none; }
 .empty { max-width:800px; width:100%; margin:auto; padding:24px 0; overflow:auto; }
 .empty h2 { font-size:var(--font-title); }
 .objects { display:flex; flex-wrap:wrap; gap:8px; }
@@ -72,6 +69,13 @@
 
 .materialSpacer { flex:0 0 400px; min-width:0; }
 
+@container workspace (max-width:560px) {
+  .detailTabs { gap:2px; }
+  .detailTabs button[type] { padding-inline:6px; font-size:12px; }
+  .process { padding:8px 10px; gap:10px; }
+  .process p { font-size:12px; line-height:1.5; }
+  .process > a { flex-shrink:0; }
+}
 .projectTabs { display:flex; width:100%; max-width:100%; min-width:0; overflow-x:auto; scrollbar-width:thin; gap:4px; }
 .projectTabs button { display:flex; align-items:center; gap:6px; flex:0 0 100%; min-width:0; max-width:100%; text-align:left; padding:8px; border:1px solid var(--line); background:transparent; color:var(--muted); border-radius:8px; cursor:pointer; }
 .projectTabs button[aria-selected=true] { color:var(--ink); background:var(--raised); border-color:var(--accent); }

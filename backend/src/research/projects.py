@@ -512,6 +512,8 @@ def save_summary(db, project_id, payload, key):
         if existing:
             if existing.content != payload.model_dump(): raise r.ResearchError('summary_already_saved', 'This turn already saved a different summary')
             return summary_projection(db, existing)
+        from src.research.retention import retain_references
+        retain_references(db, refs)
         revision = (db.scalar(select(func.max(ResearchProjectSummary.revision)).where(ResearchProjectSummary.project_id == project_id)) or 0) + 1
         item = ResearchProjectSummary(project_id=project_id, revision=revision, project_revision=p.revision, turn_id=turn.id,
             content=payload.model_dump(), sources=sources, evidence_fingerprint=fingerprint(db, project_id))

@@ -117,9 +117,9 @@ class CodexTokenBudgetTests(TestCase):
         with self.assertRaisesRegex(research.ResearchError,'budget'):
             chat.control(self.db,self.topic,ControlInput(action='resume',config_id=config['id']),'resume')
         self.db.rollback()
-        with patch('src.research.service.approve_plan',return_value={'plan_id':self.plan.id,'status':'running'}):
+        with patch('src.research.service.approve_plan',return_value={'plan_id':self.plan.id,'status':'running'}) as approve:
             chat.approve(self.db,self.topic,self.plan.id,config['id'],'approve')
-        self.assertEqual(self.plan.snapshot['analysis_budget'],
+        self.assertEqual(approve.call_args.kwargs['analysis_budget'],
             {'max_auto_turns':5,'max_auto_tokens':200,'timeout_seconds':None})
 
     def test_token_limit_accepts_only_positive_safe_integers(self):

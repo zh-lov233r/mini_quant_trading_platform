@@ -114,7 +114,7 @@ void append_object(std::string& output, const JsonObject& value) {
     output.push_back('{');
     for (std::size_t index = 0; index < value.size(); ++index) {
         if (index > 0U) output.push_back(',');
-        output += json_string(value[index].first);
+        append_json_string(output, value[index].first);
         output.push_back(':');
         append_json(output, value[index].second);
     }
@@ -137,7 +137,7 @@ void append_json(std::string& output, const JsonValue& value) {
         if (encoded.ec != std::errc{}) throw std::invalid_argument("cannot encode SR audit number");
         output.append(buffer, encoded.ptr);
     } else if (const auto* item = std::get_if<std::string>(&value.value)) {
-        output += json_string(*item);
+        append_json_string(output, *item);
     } else if (const auto* item = std::get_if<JsonArray>(&value.value)) {
         output.push_back('[');
         for (std::size_t index = 0; index < item->size(); ++index) {
@@ -197,6 +197,7 @@ std::optional<std::pair<double, double>> fit_line(
     const std::vector<WeightedPivot>& pivots
 ) {
     std::vector<std::pair<double, double>> slopes;
+    slopes.reserve(pivots.size() * (pivots.size() - 1U) / 2U);
     for (std::size_t left_index = 0; left_index < pivots.size(); ++left_index) {
         const WeightedPivot& left = pivots[left_index];
         for (std::size_t right_index = left_index + 1U; right_index < pivots.size(); ++right_index) {
@@ -255,6 +256,7 @@ std::optional<FitResult> fit_pivot_line(
     if (!initial) return std::nullopt;
     const auto [initial_slope, initial_intercept] = *initial;
     std::vector<WeightedPivot> inliers;
+    inliers.reserve(pivots.size());
     for (const WeightedPivot& pivot : pivots) {
         if (std::abs(
                 pivot.pivot->price
@@ -266,10 +268,12 @@ std::optional<FitResult> fit_pivot_line(
     if (inliers.size() < static_cast<std::size_t>(config.min_line_pivots)) {
         return std::nullopt;
     }
-    const auto refined = fit_line(inliers);
+    // Filtering preserves input order and weights. A full inlier set is the same fit.
+    const auto refined = inliers.size() == pivots.size() ? initial : fit_line(inliers);
     if (!refined) return std::nullopt;
     const auto [slope, intercept] = *refined;
     std::vector<std::pair<double, double>> atrs;
+    atrs.reserve(inliers.size());
     for (const WeightedPivot& pivot : inliers) {
         atrs.emplace_back(pivot.pivot->atr, pivot.weight);
     }
@@ -282,6 +286,7 @@ std::optional<FitResult> fit_pivot_line(
     result.center = intercept + slope * current_index;
     result.slope = slope;
     result.representative_atr = representative_atr;
+    result.inliers.reserve(inliers.size());
     for (const WeightedPivot& pivot : inliers) {
         result.inliers.push_back(pivot.pivot);
         result.total_weight += pivot.weight;
@@ -299,8 +304,8 @@ std::vector<const Pivot*> zone_member_pivots(const SymbolState& state, const Zon
         if (pivot.kind == zone.source_kind) result.push_back(&pivot);
     }
     std::sort(result.begin(), result.end(), [](const Pivot* left, const Pivot* right) {
-        return std::tuple(left->session_index, left->trade_date_ordinal, left->pivot_key)
-            < std::tuple(right->session_index, right->trade_date_ordinal, right->pivot_key);
+        return std::tie(left->session_index, left->trade_date_ordinal, left->pivot_key)
+            < std::tie(right->session_index, right->trade_date_ordinal, right->pivot_key);
     });
     if (result.size() > 4U) result.erase(result.begin(), result.end() - 4);
     return result;
@@ -344,13 +349,13 @@ const Zone* best_boundary(
             -left->recency_weight,
             left->fit_residual_atr,
             std::abs(left->center - close),
-            left->zone_key
+            std::string_view(left->zone_key)
         ) < std::tuple(
             -right->pivot_count,
             -right->recency_weight,
             right->fit_residual_atr,
             std::abs(right->center - close),
-            right->zone_key
+            std::string_view(right->zone_key)
         );
     });
     return matches.front();
@@ -377,7 +382,7 @@ RegimeEvidence classify_market_regime(
         result.regime = regime;
         result.reason_code = std::move(reason);
         set(result.payload, "reason_code", result.reason_code);
-        return result;
+        return std::move(result);
     };
     if (lower == nullptr || upper == nullptr) {
         return finish(Regime::Transition, "missing_boundary");
@@ -476,7 +481,7 @@ StrengthComponent strength_component(
     const double normalized = rise
         ? 100.0 * std::clamp((raw_value - gate) / (cap_or_ideal - gate), 0.0, 1.0)
         : 100.0 * std::clamp((gate - raw_value) / (gate - cap_or_ideal), 0.0, 1.0);
-    return {std::move(key), raw_value, rounded_two(normalized), weight};
+    return {std::move(key), raw_value, rounded_two(normalized), weight, gate, cap_or_ideal};
 }
 
 Strength build_strength(
@@ -549,16 +554,6 @@ std::string json(const JsonObject& value) {
     std::string output;
     append_object(output, value);
     return output;
-}
-
-std::string iso_date(std::int32_t ordinal) {
-    using namespace std::chrono;
-    const sys_days epoch = year{1970}/January/1;
-    const year_month_day date{epoch + days{static_cast<std::int64_t>(ordinal) - 719163}};
-    char output[16];
-    const int length = std::snprintf(output, sizeof(output), "%04d-%02u-%02u",
-        static_cast<int>(date.year()), static_cast<unsigned>(date.month()), static_cast<unsigned>(date.day()));
-    return std::string(output, length);
 }
 
 std::int32_t date_ordinal(const std::string& value) {
@@ -644,13 +639,37 @@ bool valid_zone_values(double center, double lower, double upper, double atr, do
         && lower > 0.0 && lower <= center && center <= upper;
 }
 
-Zone project_zone(const Zone& zone, int session_index) {
-    Zone result = zone;
+namespace {
+
+struct ProjectedPrices {
+    double center, lower, upper;
+};
+
+ProjectedPrices project_prices(const Zone& zone, int session_index) {
     const double delta = zone.slope_per_session
         * static_cast<double>(session_index - zone.anchor_session_index);
-    result.center = stored_zone_price(zone.anchor_center + delta);
-    result.lower = stored_zone_price(zone.anchor_lower + delta);
-    result.upper = stored_zone_price(zone.anchor_upper + delta);
+    return {stored_zone_price(zone.anchor_center + delta),
+            stored_zone_price(zone.anchor_lower + delta),
+            stored_zone_price(zone.anchor_upper + delta)};
+}
+
+// Projection preserves the original anchors. All pairs use the same prior session.
+std::vector<ProjectedPrices> prior_prices(const std::vector<Zone>& zones, int prior_index) {
+    std::vector<ProjectedPrices> prices;
+    if (zones.size() < 2U) return prices;
+    prices.reserve(zones.size());
+    for (const Zone& zone : zones) prices.push_back(project_prices(zone, prior_index));
+    return prices;
+}
+
+}  // namespace
+
+Zone project_zone(const Zone& zone, int session_index) {
+    Zone result = zone;
+    const auto prices = project_prices(zone, session_index);
+    result.center = prices.center;
+    result.lower = prices.lower;
+    result.upper = prices.upper;
     return result;
 }
 
@@ -815,6 +834,62 @@ JsonObject zone_json(const Zone& zone) {
         {"recency_weight", zone.recency_weight},
         {"last_inside", zone.last_inside},
     });
+}
+
+static void rescale_zone(Zone& zone, double factor) {
+    for (auto* price : {&zone.center, &zone.lower, &zone.upper, &zone.atr, &zone.anchor_center,
+                        &zone.anchor_lower, &zone.anchor_upper, &zone.slope_per_session}) {
+        *price /= factor;
+    }
+}
+
+void rescale_channel(EntryChannel& channel, double factor) {
+    for (auto* price : {&channel.lower, &channel.upper, &channel.lower_slope_per_session,
+                        &channel.upper_slope_per_session, &channel.signal_close}) {
+        *price /= factor;
+    }
+    if (channel.support_zone) rescale_zone(*channel.support_zone, factor);
+    if (channel.resistance_zone) rescale_zone(*channel.resistance_zone, factor);
+}
+
+void rescale_entry(JsonObject& entry, double factor) {
+    // Only the private, executable copy moves into current units. Keep the
+    // original signal, strength evidence and historical audit events unchanged.
+    for (auto& [key, field] : entry) {
+        if (key == "support_resistance" || key == "zone" || key == "entry_channel"
+                || key == "support_zone" || key == "resistance_zone") {
+            if (auto* nested = std::get_if<JsonObject>(&field.value)) rescale_entry(*nested, factor);
+        } else if (key == "entry_close" || key == "entry_atr" || key == "stop_price" || key == "target_price"
+                || key == "center" || key == "lower" || key == "upper" || key == "atr" || key == "anchor_center"
+                || key == "anchor_lower" || key == "anchor_upper" || key == "slope_per_session"
+                || key == "lower_slope_per_session" || key == "upper_slope_per_session" || key == "signal_close") {
+            if (auto* price = std::get_if<double>(&field.value)) *price /= factor;
+        }
+    }
+}
+
+void rescale_history(SymbolState& state, double factor, std::int32_t effective_date) {
+    for (auto& bar : state.history) {
+        for (auto* price : {&bar.open, &bar.high, &bar.low, &bar.close, &bar.atr_14}) *price /= factor;
+        bar.volume *= factor;
+        bar.volume_sma_20 *= factor;
+    }
+    for (auto& prior : state.replay_closes) prior.close /= factor;
+    for (auto& pivot : state.pivots) {
+        pivot.price /= factor;
+        pivot.atr /= factor;
+    }
+    for (auto& [key, zone] : state.zones) rescale_zone(zone, factor);
+    // Later cached definitions were already generated in the new share units.
+    for (auto& version : state.cached_zone_timeline) {
+        if (version.effective_from_ordinal < effective_date) rescale_zone(version.zone, factor);
+    }
+    if (state.current_entry_channel) rescale_channel(*state.current_entry_channel, factor);
+    for (auto& pending : state.pending_outcomes) {
+        for (auto* price : {&pending.target, &pending.stop, &pending.entry_price,
+                            &pending.channel_lower, &pending.channel_upper}) *price /= factor;
+        rescale_entry(pending.frozen, factor);
+    }
 }
 
 JsonObject entry_channel_json(const EntryChannel& channel) {
@@ -1030,7 +1105,6 @@ void record_regime_version(
         {"reason_code", evidence.reason_code.empty() ? "unknown" : evidence.reason_code},
         {"evidence", state.current_regime_evidence},
     });
-    state.regime_versions.push_back(payload);
     JsonObject event = object({
         {"event_date", iso_date(effective_from)},
         {"event_type", "regime_transition"},
@@ -1039,6 +1113,7 @@ void record_regime_version(
         {"to_regime", std::string(name(evidence.regime))},
     });
     for (const auto& item : payload) set(event, item.first, item.second);
+    state.regime_versions.push_back(std::move(payload));
     state.events.push_back(std::move(event));
 }
 
@@ -1117,7 +1192,8 @@ Candidate candidate_payload(
     std::vector<double> overhead;
     for (const Zone& candidate : zones) {
         if (candidate.status == ZoneStatus::Active && candidate.zone_key != zone.zone_key
-            && candidate.lower > entry) {
+            && (candidate.lower > entry
+                || (candidate.role == ZoneRole::Resistance && candidate.lower == entry))) {
             overhead.push_back(candidate.lower);
         }
     }
@@ -1307,6 +1383,11 @@ std::optional<Decision> resolve_exit_with_history(
         ? *target_value
         : *entry + config.take_profit_atr * *atr;
     std::optional<std::string> reason;
+    if (position.inputs) {
+        position.inputs->invalidation = stop;
+        position.inputs->target = target;
+        position.inputs->downtrend = regime.regime == Regime::Downtrend;
+    }
     if (bar.close < stop) reason = "closed below the projected zone-aware stop";
     else if (bar.close >= target) reason = "reached the frozen support/resistance target";
     else if (regime.regime == Regime::Downtrend) reason = "confirmed downtrend regime";
@@ -1352,24 +1433,21 @@ void confirm_pivots(SymbolState& state, const Config& config) {
     const Bar& candidate = state.history[static_cast<std::size_t>(pivot_index)];
     if (candidate.date_ordinal < state.phase_start_ordinal) return;
     const std::int32_t confirmed_on = state.history.back().date_ordinal;
+    const auto begin = state.history.begin() + (pivot_index - config.pivot_left_bars);
+    const auto end = state.history.end();
     for (const PivotKind kind : {PivotKind::High, PivotKind::Low}) {
-        std::vector<double> values;
-        for (int index = pivot_index - config.pivot_left_bars;
-             index <= pivot_index + config.pivot_right_bars;
-             ++index) {
-            const Bar& bar = state.history[static_cast<std::size_t>(index)];
-            values.push_back(kind == PivotKind::High ? bar.high : bar.low);
-        }
-        const double price = kind == PivotKind::High ? candidate.high : candidate.low;
-        const double extreme = kind == PivotKind::High
-            ? *std::max_element(values.begin(), values.end())
-            : *std::min_element(values.begin(), values.end());
+        const auto price_of = [kind](const Bar& bar) { return kind == PivotKind::High ? bar.high : bar.low; };
+        const auto less = [&](const Bar& a, const Bar& b) { return price_of(a) < price_of(b); };
+        const double price = price_of(candidate);
+        const double extreme = price_of(kind == PivotKind::High
+            ? *std::max_element(begin, end, less)
+            : *std::min_element(begin, end, less));
         const double tolerance = config.pivot_tolerance_atr * candidate.atr_14;
-        const auto first = std::find_if(values.begin(), values.end(), [&](double value) {
-            return std::abs(value - extreme) <= tolerance;
+        if (std::abs(price - extreme) > tolerance) continue;
+        const auto first = std::find_if(begin, end, [&](const Bar& bar) {
+            return std::abs(price_of(bar) - extreme) <= tolerance;
         });
-        if (std::abs(price - extreme) > tolerance
-            || std::distance(values.begin(), first) != config.pivot_left_bars) continue;
+        if (std::distance(begin, first) != config.pivot_left_bars) continue;
         const std::string key = std::string(name(kind)) + ":" + iso_date(candidate.date_ordinal);
         if (std::any_of(state.pivots.begin(), state.pivots.end(), [&](const Pivot& pivot) {
             return pivot.pivot_key == key;
@@ -1424,23 +1502,30 @@ void rebuild_zones(SymbolState& state, const Bar& bar, const Config& config) {
         }),
         state.pivots.end()
     );
-    std::map<std::string, Zone> old_zones;
-    for (const auto& [key, zone] : state.zones) old_zones.emplace(key, project_zone(zone, current_index));
-    std::map<std::string, Zone> selected = old_zones;
+    std::map<std::string, Zone> selected;
+    for (const auto& [key, zone] : state.zones) selected.emplace(key, project_zone(zone, current_index));
     for (const PivotKind source_kind : {PivotKind::Low, PivotKind::High}) {
+        int count = static_cast<int>(std::count_if(selected.begin(), selected.end(),
+            [&](const auto& item) { return item.second.source_kind == source_kind; }));
+        if (count >= config.max_zones_per_kind) continue;
         std::vector<const Pivot*> pivots;
         for (const Pivot& pivot : state.pivots) {
             if (pivot.kind == source_kind
                 && current_index - pivot.session_index < config.detection_window)
                 pivots.push_back(&pivot);
         }
+        if (pivots.size() < static_cast<std::size_t>(config.min_line_pivots)) continue;
         std::sort(pivots.begin(), pivots.end(), [](const Pivot* a, const Pivot* b) {
             return std::tie(a->session_index, a->pivot_key) < std::tie(b->session_index, b->pivot_key);
         });
-        std::map<std::vector<std::string>, FitResult> fits;
-        std::set<std::vector<std::string>> tried;
+        // Keys refer to the stable pivot list until accepted bands copy their membership.
+        using Keys = std::vector<std::string_view>;
+        std::map<Keys, FitResult> fits;
+        std::set<Keys> tried;
         auto add_fit = [&](const std::vector<const Pivot*>& members) {
-            std::vector<std::string> keys;
+            if (members.size() < static_cast<std::size_t>(config.min_line_pivots)) return;
+            Keys keys;
+            keys.reserve(members.size());
             for (const Pivot* pivot : members) keys.push_back(pivot->pivot_key);
             if (!tried.insert(keys).second) return;
             auto fit = fit_pivot_line(members, current_index, config);
@@ -1450,12 +1535,14 @@ void rebuild_zones(SymbolState& state, const Bar& bar, const Config& config) {
             fits.emplace(std::move(keys), std::move(*fit));
         };
         add_fit(pivots);
+        std::vector<const Pivot*> members;
+        members.reserve(pivots.size());
         for (std::size_t i = 0; i < pivots.size(); ++i) {
             for (std::size_t j = i + 1; j < pivots.size(); ++j) {
                 const int span = pivots[j]->session_index - pivots[i]->session_index;
                 if (span == 0) continue;
                 const double slope = (pivots[j]->price - pivots[i]->price) / span;
-                std::vector<const Pivot*> members;
+                members.clear();
                 for (const Pivot* pivot : pivots) {
                     const double residual = std::abs(pivot->price - pivots[i]->price
                         - slope * (pivot->session_index - pivots[i]->session_index));
@@ -1464,20 +1551,21 @@ void rebuild_zones(SymbolState& state, const Bar& bar, const Config& config) {
                 add_fit(members);
             }
         }
-        std::vector<std::pair<std::vector<std::string>, FitResult>> ordered(fits.begin(), fits.end());
-        std::sort(ordered.begin(), ordered.end(), [&](const auto& a, const auto& b) {
-            const auto quality = [&](const auto& item) {
-                const auto& fit = item.second;
-                return std::tuple(-static_cast<int>(fit.inliers.size()),
+        std::vector<const decltype(fits)::value_type*> ordered;
+        ordered.reserve(fits.size());
+        for (const auto& item : fits) ordered.push_back(&item);
+        std::sort(ordered.begin(), ordered.end(), [&](const auto* a, const auto* b) {
+            const auto quality = [&](const auto* item) {
+                const auto& fit = item->second;
+                return std::tuple<int, double, double, double, const Keys&>(-static_cast<int>(fit.inliers.size()),
                     -fit.total_weight / fit.inliers.size(), fit.residual_atr,
-                    std::abs(fit.center - bar.close), item.first);
+                    std::abs(fit.center - bar.close), item->first);
             };
             return quality(a) < quality(b);
         });
-        int count = static_cast<int>(std::count_if(selected.begin(), selected.end(),
-            [&](const auto& item) { return item.second.source_kind == source_kind; }));
-        for (const auto& [member_keys, fit] : ordered) {
+        for (const auto* item : ordered) {
             if (count >= config.max_zones_per_kind) break;
+            const auto& [member_keys, fit] = *item;
             double half_width = config.zone_half_width_atr * fit.representative_atr;
             for (const Pivot* pivot : fit.inliers) {
                 half_width = std::max(half_width, std::abs(pivot->price - fit.center
@@ -1514,13 +1602,13 @@ void rebuild_zones(SymbolState& state, const Bar& bar, const Config& config) {
                 const auto first = std::lower_bound(state.history.begin(), state.history.end(), first_date,
                     [](const Bar& value, std::int32_t day) { return value.date_ordinal < day; });
                 const int index = static_cast<int>(first - state.history.begin());
-                const Zone a = project_zone(old, index), b = project_zone(zone, index);
+                const auto a = project_prices(old, index), b = project_prices(zone, index);
                 return !((a.upper < b.lower && old.upper < zone.lower)
                     || (b.upper < a.lower && zone.upper < old.lower));
             });
             if (conflict) continue;
             // Only accepted bands need a persistent key and its two hashes.
-            zone.pivot_keys = member_keys;
+            zone.pivot_keys.assign(member_keys.begin(), member_keys.end());
             std::sort(zone.pivot_keys.begin(), zone.pivot_keys.end());
             std::vector<Pivot> cluster;
             for (const Pivot* pivot : fit.inliers) cluster.push_back(*pivot);
@@ -1626,12 +1714,13 @@ std::optional<Decision> advance_market_symbol(
         frozen_zones.push_back(std::move(projected));
     }
     if (end_reason.empty()) {
+        const auto previous = prior_prices(frozen_zones, session_index - 1);
         for (std::size_t i = 0; i < frozen_zones.size(); ++i) {
             for (std::size_t j = i + 1; j < frozen_zones.size(); ++j) {
                 const Zone& a = frozen_zones[i];
                 const Zone& b = frozen_zones[j];
-                const Zone old_a = project_zone(state.zones.at(a.zone_key), session_index - 1);
-                const Zone old_b = project_zone(state.zones.at(b.zone_key), session_index - 1);
+                const auto& old_a = previous[i];
+                const auto& old_b = previous[j];
                 if (!((a.upper < b.lower && old_a.upper < old_b.lower)
                     || (b.upper < a.lower && old_b.upper < old_a.lower))) {
                     end_reason = "zone_conflict";
@@ -1757,6 +1846,19 @@ std::optional<Decision> advance_market_symbol(
         set(candidate.regime_evidence, "market_sma_200", nullable(bar.market_sma_200));
     }
     const Candidate* selected = select_candidate(candidates);
+    if (position && position->inputs && emit_signals && position->quantity <= 0.0) {
+        // Send every eligible zone in tie-break order. CUDA chooses the strongest.
+        std::vector<const Candidate*> zones;
+        for (const auto& candidate : candidates)
+            if (candidate.entry_eligible) zones.push_back(&candidate);
+        std::stable_sort(zones.begin(), zones.end(), [](const auto* a, const auto* b) {
+            return a->zone_key < b->zone_key;
+        });
+        for (const auto* zone : zones) {
+            position->inputs->add(zone->strength.components);
+            if (zone == selected) position->inputs->selected = static_cast<int>(position->inputs->setups.size());
+        }
+    }
 
     if (position) resolve_prior_outcomes(state, bar, session_index, config, regime);
     for (const Candidate& candidate : candidates) {
@@ -1813,13 +1915,14 @@ std::optional<Decision> advance_market_symbol(
     }
     state.history.push_back(bar);
     if (state.replay_frozen_geometry) {
-        // A line first confirmed at T close can enter the channel only on the next bar.
+        // A restatement retains its original birth date. Only expose each
+        // version after the close on which it took effect.
         while (state.next_zone_birth < state.frozen_zone_births.size()
-            && state.frozen_zone_births[state.next_zone_birth].valid_from_ordinal == bar.date_ordinal) {
+            && state.frozen_zone_births[state.next_zone_birth].timeline_effective_from_ordinal == bar.date_ordinal) {
             Zone zone = std::move(state.frozen_zone_births[state.next_zone_birth++]);
             record_zone_version(state, zone, bar.date_ordinal, ZoneStatus::Active);
             const auto key = zone.zone_key;
-            state.zones.emplace(key, std::move(zone));
+            state.zones.insert_or_assign(key, std::move(zone));
         }
     } else if (!has_cached_zones) {
         confirm_pivots(state, config);
@@ -1840,19 +1943,20 @@ std::optional<Decision> advance_market_symbol(
     // just confirmed on T; no T+1 close or future Pivot is consulted.
     std::string next_phase_geometry = "valid";
     std::vector<Zone> next_zones;
+    next_zones.reserve(state.zones.size());
     for (const auto& [key, zone] : state.zones) {
-        const Zone projected = project_zone(zone, session_index + 1);
+        const Zone& projected = next_zones.emplace_back(project_zone(zone, session_index + 1));
         if (!valid_zone_values(projected.center, projected.lower, projected.upper,
                 projected.atr, projected.slope_per_session)) next_phase_geometry = "invalid_geometry";
-        next_zones.push_back(projected);
     }
     if (next_phase_geometry == "valid") {
+        const auto previous = prior_prices(next_zones, session_index);
         for (std::size_t i = 0; i < next_zones.size(); ++i) {
             for (std::size_t j = i + 1; j < next_zones.size(); ++j) {
                 const auto& a = next_zones[i];
                 const auto& b = next_zones[j];
-                const Zone old_a = project_zone(state.zones.at(a.zone_key), session_index);
-                const Zone old_b = project_zone(state.zones.at(b.zone_key), session_index);
+                const auto& old_a = previous[i];
+                const auto& old_b = previous[j];
                 if (!((a.upper < b.lower && old_a.upper < old_b.lower)
                     || (b.upper < a.lower && old_b.upper < old_a.lower)))
                     next_phase_geometry = "zone_conflict";
@@ -1894,6 +1998,14 @@ std::optional<Decision> advance_market_symbol(
 std::optional<Decision> advance_symbol(SymbolState& state, const Bar& bar, const PositionView& position,
     const Config& config, bool emit_signals) {
     return advance_market_symbol(state, bar, config, emit_signals, &position);
+}
+
+ExecutionLevels execution_levels(const JsonObject& frozen) {
+    const auto* geometry = get<std::string>(frozen, "next_session_phase_geometry");
+    const auto target = number(frozen, "target_price");
+    if (!number(frozen, "stop_price") || !target || (geometry && *geometry != "valid"))
+        return {0., 0., false};
+    return {entry_stop(frozen), *target, true};
 }
 
 EntrySizing size_entry(const JsonObject& frozen, double price, double equity, double cash,

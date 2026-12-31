@@ -2,6 +2,25 @@
 .stack h3 { margin: 0 0 8px; }
 .links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
 .references { display: grid; gap: 8px; padding-left: 20px; overflow-wrap: anywhere; }
-.versionList { display: grid; gap: 12px; padding: 0; list-style: none; }
-.versionList li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.versionList { display: grid; padding: 0; margin: 0; list-style: none; border-top: 1px solid var(--line); max-height: 430px; overflow: auto; }
+.versionList li, .header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.versionList li { padding: 10px; border-bottom: 1px solid var(--line); border-left: 2px solid transparent; }
+.versionList li[data-current=true] { background: var(--selected); border-left-color: var(--accent); }
+.versionList a[aria-current] { font-weight: 700; }
+.versionList li a { overflow-wrap: anywhere; }
+.entry { flex: 1 1 230px; min-width: 0; display: grid; gap: 4px; position: relative; }
+.entry[data-child=true]::before { content: ""; position: absolute; inset: -12px auto 50% -8px; width: 7px; border-left: 1px solid var(--accent); border-bottom: 1px solid var(--accent); }
+.entry > div::before { content: ""; display: block; width: 9px; height: 9px; border: 2px solid var(--accent); border-radius: 50%; }
+.header { margin-top: 14px; }
+.actions { display: flex; gap: 6px 10px; flex-wrap: wrap; align-items: center; min-width: 0; }
+.actions h3 { margin: 0; }
+.actions > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.inputs { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(255px,100%),1fr)); gap: 12px; min-width: 0; }
+.field, .conflict { display: grid; min-width: 0; gap: 8px; align-content: start; }
+.field input, .field textarea { width: 100%; min-width: 0; }
+.field textarea { resize: vertical; font-family: monospace; }
+.conflict, .report { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-panel); overflow-wrap: anywhere; }
+.conflict legend { font-weight: 600; }
+.note, .actions small { color: var(--muted); font-size: var(--font-meta); overflow-wrap: anywhere; }
+.warning { color: var(--warning); }
 .anchor { scroll-margin-top: 16px; }

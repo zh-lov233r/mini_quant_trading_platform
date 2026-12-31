@@ -126,11 +126,15 @@ export function DenseDataTable<T extends RowData>({
     manualSorting,
     manualFiltering,
     manualPagination: paginationMode === "server",
-    rowCount: rowCount ?? rows.length,
+    rowCount: paginationMode === "server" ? rowCount : undefined,
     columnResizeMode: "onChange",
     enableColumnResizing: true,
     getRowId: (row, index) => resolveStableRowId(row, index, getRowId),
   });
+  const pageCount = table.getPageCount();
+  useEffect(() => {
+    if (paginationMode === "client" && pagination.pageIndex >= Math.max(1, pageCount)) table.setPageIndex(0);
+  }, [paginationMode, pagination.pageIndex, pageCount, table]);
   const tableRows = table.getRowModel().rows;
   const virtualized = shouldVirtualizeRows(tableRows.length, virtualizeAbove);
   const virtualizer = useVirtualizer({ count: virtualized ? tableRows.length : 0, getScrollElement: () => parentRef.current, estimateSize: () => 38, overscan: 8 });
@@ -144,7 +148,7 @@ export function DenseDataTable<T extends RowData>({
       <div className={styles.toolbar}>
         <span>{table.getRowCount()} {isZh ? "行" : table.getRowCount() === 1 ? "row" : "rows"}</span>
         <div className={styles.toolbarActions}>
-          <Button variant="secondary" type="button" className={styles.toolButton} onClick={() => { table.resetSorting(); table.resetColumnFilters(); }}>
+          <Button variant="secondary" type="button" className={styles.toolButton} onClick={() => { table.resetSorting(); table.resetColumnFilters(); if (paginationMode === "client") table.setPageIndex(0); }}>
             {isZh ? "重置" : "Reset"}
           </Button>
           <DropdownMenu.Root open={columnsOpen && workspaceActive} onOpenChange={setColumnsOpen}>
@@ -172,7 +176,7 @@ export function DenseDataTable<T extends RowData>({
       {!virtualized ? (
         <table className={styles.table} aria-label={ariaLabel} style={{ minWidth: table.getTotalSize() }}>
           <thead>{table.getHeaderGroups().map((group) => <tr key={group.id}>{group.headers.map((header) => <th key={header.id} className={styles.headerCell} style={{ width: header.column.getSize() }} aria-sort={sortLabel(header.column.getIsSorted())}>{header.isPlaceholder ? null : <DenseHeader table={table} header={header} isZh={isZh} />}{header.column.getCanResize() ? <span role="separator" aria-orientation="vertical" className={`${styles.resizer} ${header.column.getIsResizing() ? styles.resizing : ""}`} onMouseDown={header.getResizeHandler()} onTouchStart={header.getResizeHandler()} /> : null}</th>)}</tr>)}</thead>
-          <tbody>{tableRows.map((row) => <tr key={row.id} className={styles.row}>{row.getVisibleCells().map((cell) => <td key={cell.id} className={styles.cell} style={{ width: cell.column.getSize() }}><table.FlexRender cell={cell} /></td>)}</tr>)}</tbody>
+          <tbody>{!tableRows.length && <tr><td className={styles.empty} colSpan={visibleHeaders.length} role="status">{emptyText}</td></tr>}{tableRows.map((row) => <tr key={row.id} className={styles.row}>{row.getVisibleCells().map((cell) => <td key={cell.id} className={styles.cell} style={{ width: cell.column.getSize() }}><table.FlexRender cell={cell} /></td>)}</tr>)}</tbody>
         </table>
       ) : (
         <>

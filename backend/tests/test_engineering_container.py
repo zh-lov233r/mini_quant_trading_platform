@@ -36,7 +36,8 @@ class EngineeringContainerAcceptance(TestCase):
             root = Path(temporary); frozen = root / "datasets/probe"; chunk = frozen / "0"; chunk.mkdir(parents=True)
             np.save(chunk / "integers.npy", dataset.integers, allow_pickle=False)
             np.save(chunk / "floats.npy", dataset.floats, allow_pickle=False)
-            (chunk / "sidecar.json").write_text(json.dumps(dataset.sidecar))
+            # This synthetic market has no mergers. Frozen inputs require an explicit settlement list.
+            (chunk / "sidecar.json").write_text(json.dumps({"merger_settlements": [], **dataset.sidecar}))
             context = {str((start + timedelta(days=index)).toordinal()): [110. if index < 60 else 90., 100.]
                 for index in range(fixture.SESSION_COUNT + 1)}
             (frozen / "support-market.json").write_text(json.dumps({"SPY": {"market": context}}))

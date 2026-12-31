@@ -51,6 +51,45 @@ class BottomReversalRulesTests(unittest.TestCase):
             with self.subTest(low=low):
                 self.assertEqual(bool(self.evaluate('double_bottom', bars[:9], params)), allowed)
 
+    def test_double_bottom_atr_stop_names_the_actual_price_anchor(self):
+        kind = 'double_bottom'
+        bars, params = self.cases[kind]
+        warmup = [self.helper._pattern_bar(i, 120., 121., 119., 120., 100.) for i in range(-20, 0)]
+        for end, average, anchor in ((9, 112., 'average entry price'), (13, 104., 'breakout confirmation')):
+            with self.subTest(end=end):
+                history = warmup + bars[:end]
+                entry = self.evaluate(kind, history, params)[0].metadata
+                today = self.helper._pattern_bar(end, 105., 106., 103., 104., 100.)
+                signal, = self.evaluate(kind, history + [today], params, entry, average)
+                self.assertEqual(signal.metadata['setup']['exit_stage'], 'atr_stop')
+                self.assertEqual(signal.reason, f'price hit the ATR stop from the {anchor}')
+
+    def test_double_bottom_spacing_counts_pivots_not_confirmation_bars(self):
+        # Lows at offsets 3 and 7 remain four bars apart with a two-bar confirmation.
+        bars, params = copy.deepcopy(self.cases['double_bottom'])
+        params['signal'].update(left_bottom_after_bars=2, max_bottom_spacing=4)
+        self.assertFalse(self.evaluate('double_bottom', bars[:9], params))
+        signals = self.evaluate('double_bottom', bars[:10], params)
+        self.assertEqual([(s.action, s.metadata['setup']['stage_index']) for s in signals], [('BUY', 1)])
+        params['signal']['max_bottom_spacing'] = 3
+        self.assertFalse(self.evaluate('double_bottom', bars[:10], params))
+
+    def test_missing_buy_inputs_skip_only_the_affected_stage(self):
+        for kind, end, field, value, counts in (
+            ('island_reversal', 6, 'atr_14', None, (2, 2)),
+            ('island_reversal', 6, 'atr_14', 0., (2, 2)),
+            ('double_bottom', 9, 'volume', None, (0, 0)),
+            ('double_bottom', 9, 'volume_sma_20', None, (0, 0)),
+            ('head_shoulders_bottom', 6, 'close', None, (0, 0)),
+        ):
+            with self.subTest(kind=kind, field=field, value=value):
+                bars, params = copy.deepcopy(self.cases[kind])
+                bars = bars[:end]
+                bars[-1][field] = value
+                self.assertFalse(self.evaluate(kind, bars, params))
+                result = self.helper._run_native(self.helper._pattern_days(bars), self.helper._pattern_runtime(kind, params))
+                self.assertEqual((result.summary['signal_count'], result.summary['trade_count']), counts)
+
     def test_double_bottom_rejects_wick_only_breakout_and_bad_rebound_volume(self):
         bars, params = copy.deepcopy(self.cases['double_bottom'])
         bars[12]['close'] = 111.
@@ -76,11 +115,63 @@ class BottomReversalRulesTests(unittest.TestCase):
                 with self.subTest(failure=failure, end=end):
                     self.assertFalse(self.evaluate('head_shoulders_bottom', bars[:end], params))
 
+    def test_head_flat_breakout_requires_positive_projected_neckline(self):
+        kind = 'head_shoulders_bottom'
+        held = self.buy(kind, 8).metadata
+        # The line through (3, 16) and (5, 12) first reaches zero on bar 11.
+        for last, level in ((10, 2.), (11, 0.), (12, -2.)):
+            with self.subTest(projected=level):
+                bars, params = copy.deepcopy(self.cases[kind])
+                bars[3]['high'] = 16.
+                bars[5]['high'] = 12.
+                bars[8]['volume'] = 100.
+                for i in range(len(bars), last + 1):
+                    bars.append(self.helper._pattern_bar(i, 15.5, 16., 15., 15.7, 100.))
+                bars[-1]['volume'] = 180.
+                flat = self.evaluate(kind, bars, params)
+                self.assertEqual([s.metadata['setup']['stage_index'] for s in flat], [3] if level > 0 else [])
+                top_up, = self.evaluate(kind, bars, params, held, 15.5)
+                self.assertEqual(top_up.metadata['setup']['neckline_price'], level)
+                bars[-1].update(open=1.1, high=1.3, low=.9, close=1.)
+                self.assertEqual([s.action for s in self.evaluate(kind, bars, params, held, 15.5)], ['SELL'])
+
+    def test_head_flat_breakout_ignores_projection_roundoff(self):
+        kind = 'head_shoulders_bottom'
+        bars, params = copy.deepcopy(self.cases[kind])
+        params['signal']['platform_range_atr_max'] = 3.25
+        bars[3]['high'] = 16.4
+        bars[8]['volume'] = 100.
+        for i in range(len(bars), 12):
+            bars.append(self.helper._pattern_bar(i, 15.5, 16., 15., 15.7, 100.))
+        bars[-1]['volume'] = 180.
+        # At t=11 the projected level is 4 * second - 3 * first.
+        for second, expected in ((12.3, []), (12.3000000000001, [3])):
+            with self.subTest(second=second):
+                bars[5]['high'] = second
+                signals = self.evaluate(kind, bars, params)
+                self.assertEqual([s.metadata['setup']['stage_index'] for s in signals], expected)
+
     def test_head_breakout_on_shoulder_confirmation_uses_stage_three(self):
         bars, params = copy.deepcopy(self.cases['head_shoulders_bottom'])
         bars[7].update(open=14., high=16., low=13.9, close=15.5, volume=160.)
         signals = self.evaluate('head_shoulders_bottom', bars[:8], params)
         self.assertEqual([s.metadata['setup']['stage_index'] for s in signals], [3])
+
+    def test_head_candidate_scores_depth_margin_and_confirmation_recovery(self):
+        bars, params = copy.deepcopy(self.cases['head_shoulders_bottom'])
+        # Low 8 vs. shoulder 10 gives 20% depth. Closing at 9 recovers half the gap.
+        for gate, close, structure, recovery, score in (
+            (.20, 9., 0., .5, 30.21), (.16, 9., .25, .5, 36.46), (.16, 10., .25, 1., 48.96),
+        ):
+            with self.subTest(gate=gate, close=close):
+                params['signal']['head_depth_min_pct'] = gate
+                bars[5].update(open=9., low=8.5, high=10.5, close=close)
+                event, = self.evaluate('head_shoulders_bottom', bars[:6], params)
+                inputs = event.metadata['strength_inputs']
+                self.assertEqual((inputs['structure_quality'], inputs['price_confirmation']), (structure, recovery))
+                strength = event.metadata['strength']
+                self.assertEqual(strength['model_version'], 'head_shoulders_bottom:head_candidate:v2')
+                self.assertEqual(strength['score'], score)
 
     def test_v_retest_requires_touch_and_unbroken_intermediate_support(self):
         bars, params = copy.deepcopy(self.cases['v_reversal'])
@@ -189,6 +280,38 @@ class BottomReversalRulesTests(unittest.TestCase):
         bars[67].update(open=100., close=101., volume=120.)
         bars[68].update(open=102., high=103., low=99., close=100., volume=220.)
         self.assertFalse(any(s.action == 'SELL' for s in self.evaluate('v_reversal', bars, params, entry, 99.)))
+        params['signal'] = {'retest_window': 1}  # The earlier breakout is now outside the retest window.
+        self.assertFalse(any(s.action == 'SELL' for s in self.evaluate('v_reversal', bars, params, entry, 99.)))
+        bars[66]['volume'] = 120.  # Continuation still qualifies but the breakout no longer does.
+        exits = self.evaluate('v_reversal', bars, params, entry, 99.)
+        self.assertEqual([(s.action, s.metadata['setup']['exit_stage']) for s in exits],
+                         [('SELL', 'bearish_volume_failure')])
+
+    def test_expired_island_still_suppresses_new_exhaustion(self):
+        from datetime import timedelta
+        bars, params = copy.deepcopy(self.cases['island_reversal'])
+        params['signal']['retest_window'] = 1
+        suffix = copy.deepcopy(bars[:4])
+        for bar in suffix:
+            bar['dt_ny'] += timedelta(days=5)
+        bars = bars[:5] + suffix
+        self.assertFalse(self.evaluate('island_reversal', bars, params))
+        bars[4]['volume'] = 120.  # Remove only the earlier breakout.
+        signals = self.evaluate('island_reversal', bars, params)
+        self.assertEqual([(s.action, s.metadata['setup']['stage_index']) for s in signals], [('BUY', 1)])
+
+    def test_position_without_entry_setup_preserves_pattern_specific_stop_rules(self):
+        for kind in self.cases:
+            with self.subTest(kind=kind):
+                signals = self.evaluate(kind, entry={}, average=200.)
+                if kind == 'island_reversal':
+                    self.assertFalse(signals)
+                    continue
+                key = 'neckline_breakout' if kind == 'double_bottom' else 'position'
+                self.assertEqual([(s.action, s.metadata['setup']['exit_stage'], s.metadata['setup']['stage_key'])
+                                  for s in signals], [('SELL', 'max_loss_stop', key)])
+        bars, params = self.cases['double_bottom']
+        self.assertFalse(self.evaluate('double_bottom', bars[:5], params, entry={}, average=200.))
 
     def test_island_real_gaps_middle_body_and_retest_failure(self):
         base, params = copy.deepcopy(self.cases['island_reversal'])
@@ -238,6 +361,7 @@ class BottomReversalRulesTests(unittest.TestCase):
     def test_descriptor_rejects_invalid_new_thresholds(self):
         for kind, signal in (('island_reversal', {'previous_body_atr_min': 0}),
                              ('head_shoulders_bottom', {'platform_bars': 2}),
+                             ('head_shoulders_bottom', {'head_depth_min_pct': 0}),
                              ('double_bottom', {'rebound_volume_ratio_min': 2., 'rebound_volume_ratio_max': 1.}),
                              ('rounded_bottom', {'weakening_buffer_pct': 1.}),
                              ('v_reversal', {'consolidation_range_atr_max': -1.})):

@@ -1,5 +1,7 @@
 #include "market_conditions.hpp"
 #include "backtest_kernel.hpp"
+#include "execution_profile.hpp"
+#include "native_utils.hpp"
 #include "pattern_kernel.hpp"
 #include "support_resistance_kernel.hpp"
 
@@ -7,6 +9,9 @@
 #include <pybind11/stl.h>
 
 #include <algorithm>
+#include <array>
+#include <coroutine>
+#include <cstring>
 #include <bit>
 #include <cctype>
 #include <chrono>
@@ -20,12 +25,14 @@
 #include <locale>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -88,10 +95,11 @@ public:
     std::size_t thread_count() const { return thread_count_; }
 
     template <typename Function>
-    bool for_each(const py::ssize_t begin, const py::ssize_t end, Function&& function) {
+    bool for_each(const py::ssize_t begin, const py::ssize_t end, Function&& function,
+                  std::size_t minimum_rows = kRowsPerThreadThreshold) {
         const py::ssize_t count = end - begin;
         if (thread_count_ == 1
-            || count < static_cast<py::ssize_t>(thread_count_ * kRowsPerThreadThreshold)) {
+            || count < static_cast<py::ssize_t>(thread_count_ * minimum_rows)) {
             for (py::ssize_t row = begin; row < end; ++row) function(row);
             return false;
         }
@@ -265,8 +273,9 @@ struct MatrixView {
 struct MergerSettlement {
     std::int64_t date;
     std::string symbol;
-    bool stock;
+    std::string kind;
     double price;
+    double cash_component;
 
     bool operator==(const MergerSettlement&) const = default;
 };
@@ -285,6 +294,11 @@ struct DatasetView {
     py::dict support_resistance_hydration;
     py::object frozen_geometry = py::none();
     support_resistance::RiskContext support_risk_context;
+
+    bool before_listing(py::ssize_t row) const {
+        // A missing listing date is the minimum int64 sentinel.
+        return integers.at(row, kDateOrdinal) < integers.at(row, kListedOrdinal);
+    }
 };
 
 struct SessionRange {
@@ -322,6 +336,7 @@ enum class UniverseExclusion {
 
 struct StrategyConfig {
     StrategyKind kind;
+    execution_profile::Calendar profile;
     double minimum_strength = 50.0;
     int max_positions = 10;
     double position_size_pct = 0.1;
@@ -333,7 +348,6 @@ struct StrategyConfig {
     std::string fast_key;
     std::string slow_key;
     double volume_multiplier = 0.0;
-    double atr_multiplier = 0.0;
     double stop_loss_pct = 0.0;
     double stop_loss_atr = 0.0;
     double take_profit_atr = 0.0;
@@ -361,7 +375,7 @@ struct Position {
     std::int64_t entry_date_ordinal;
     std::optional<PatternSetup> pattern_setup;
     std::vector<std::string> entry_history_json;
-    std::string entry_signal_features_json;
+    std::string_view entry_signal_features_json;
     std::optional<support_resistance::JsonObject> support_entry_signal_features;
 };
 
@@ -370,6 +384,7 @@ struct StrengthComponentAudit {
     double raw_value;
     double normalized_score;
     double weight;
+    double gate = 0., ideal = 0.;
 };
 
 struct SignalRecord {
@@ -391,7 +406,7 @@ struct SignalRecord {
     std::string strength_model_version;
     std::vector<StrengthComponentAudit> strength_components;
     std::string metadata_json;
-    std::string entry_signal_features_json;
+    std::size_t metadata_index = 0;
     std::optional<PatternSetup> pattern_setup;
     std::string pattern_setup_json;
     std::string strength_json;
@@ -409,6 +424,9 @@ struct SignalRecord {
     std::string event_risk_json;
     bool event_risk_blocked = false;
     bool event_risk_exit = false;
+    std::optional<double> profile_rank;
+    double budget_scale = 1.;
+    double profile_close = 0., profile_atr = 0.;
 };
 
 struct EventRiskGate {
@@ -431,6 +449,18 @@ struct SupportAuditRecord {
 };
 
 struct KernelResult {
+    // One arena per result. Views never outlive the result and remain stable
+    // across vector growth, staged entries and input chunk boundaries.
+    std::pmr::monotonic_buffer_resource text;
+    std::size_t text_bytes = 0;
+    std::string_view store(std::string_view value) {
+        if (value.empty()) return "";
+        auto* bytes = static_cast<char*>(text.allocate(value.size(), 1));
+        std::memcpy(bytes, value.data(), value.size());
+        text_bytes += value.size();
+        return {bytes, value.size()};
+    }
+
     bool event_risk_enabled = false;
     std::int64_t event_risk_blocked_entries = 0;
     std::int64_t event_risk_exit_signals = 0;
@@ -459,7 +489,7 @@ struct KernelResult {
     std::vector<std::int32_t> signal_strength_rank;
     std::vector<std::uint8_t> signal_passes_threshold;
     std::vector<std::string> signal_reason;
-    std::vector<std::string> signal_metadata_json;
+    std::vector<std::string_view> signal_metadata_json;
 
     std::vector<std::int64_t> trade_session_index;
     std::vector<std::int64_t> trade_signal_session_index;
@@ -475,7 +505,7 @@ struct KernelResult {
     std::vector<std::int64_t> trade_signal_timestamp_us;
     std::vector<std::int64_t> trade_execution_date_ordinal;
     std::vector<std::string> trade_reason;
-    std::vector<std::string> trade_entry_signal_features_json;
+    std::vector<std::string_view> trade_entry_signal_features_json;
     std::vector<std::string> trade_setup_id;
     std::vector<std::int8_t> trade_stage_index;
     std::vector<std::string> trade_stage_key;
@@ -494,8 +524,8 @@ struct KernelResult {
     std::vector<double> equity_drawdown;
     std::vector<double> equity_gross_exposure;
     std::vector<std::int32_t> equity_holdings_count;
-    std::vector<std::string> equity_positions_json;
-    std::vector<std::string> equity_metrics_json;
+    std::vector<std::string_view> equity_positions_json;
+    std::vector<std::string_view> equity_metrics_json;
 
     std::vector<std::int64_t> position_session_index;
     std::vector<std::int64_t> position_instrument_id;
@@ -505,7 +535,7 @@ struct KernelResult {
     std::vector<double> position_close;
     std::vector<double> position_market_value;
     std::vector<std::int64_t> position_entry_date_ordinal;
-    std::vector<std::string> position_entry_signal_features_json;
+    std::vector<std::string_view> position_entry_signal_features_json;
 
     bool has_universe_membership = false;
     std::vector<std::int64_t> universe_session_index;
@@ -530,14 +560,125 @@ struct KernelResult {
     std::vector<std::int64_t> support_event_posterior_sample_count;
     std::vector<double> support_event_lower_price;
     std::vector<double> support_event_upper_price;
-    std::vector<std::string> support_event_json;
+    std::vector<std::string_view> support_event_json;
     std::vector<std::int64_t> support_zone_instrument_id;
     std::vector<std::int32_t> support_zone_symbol_id;
-    std::vector<std::string> support_zone_version_json;
+    std::vector<std::string_view> support_zone_version_json;
     std::vector<std::int64_t> support_regime_instrument_id;
     std::vector<std::int32_t> support_regime_symbol_id;
-    std::vector<std::string> support_regime_version_json;
+    std::vector<std::string_view> support_regime_version_json;
 };
+
+// Compare the backing vectors without materializing large Python strings.
+// The Python diagnostic walk is used only to localize a mismatch.
+template<class T>
+bool ledger_equal(const T& a, const T& b) { return a == b; }
+
+bool ledger_equal(double a, double b) { return std::isfinite(a) && a == b; }
+
+bool ledger_equal(const std::vector<double>& a, const std::vector<double>& b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](double x, double y) {
+        return ledger_equal(x, y) || (std::isnan(x) && std::isnan(y));
+    });
+}
+
+bool same_ledger(const KernelResult& a, const KernelResult& b) {
+    return ledger_equal(a.event_risk_enabled, b.event_risk_enabled)
+        && ledger_equal(a.event_risk_blocked_entries, b.event_risk_blocked_entries)
+        && ledger_equal(a.event_risk_exit_signals, b.event_risk_exit_signals)
+        && ledger_equal(a.initial_cash, b.initial_cash)
+        && ledger_equal(a.final_equity, b.final_equity)
+        && ledger_equal(a.total_return, b.total_return)
+        && ledger_equal(a.max_drawdown, b.max_drawdown)
+        && ledger_equal(a.total_fees, b.total_fees)
+        && ledger_equal(a.total_slippage, b.total_slippage)
+        && ledger_equal(a.delisting_zero_write_off, b.delisting_zero_write_off)
+        && ledger_equal(a.trading_days, b.trading_days)
+        && ledger_equal(a.has_universe_membership, b.has_universe_membership)
+        && ledger_equal(a.symbols, b.symbols)
+        && ledger_equal(a.signal_session_index, b.signal_session_index)
+        && ledger_equal(a.signal_instrument_id, b.signal_instrument_id)
+        && ledger_equal(a.signal_timestamp_us, b.signal_timestamp_us)
+        && ledger_equal(a.signal_symbol_id, b.signal_symbol_id)
+        && ledger_equal(a.signal_action, b.signal_action)
+        && ledger_equal(a.signal_score, b.signal_score)
+        && ledger_equal(a.signal_strength_score, b.signal_strength_score)
+        && ledger_equal(a.signal_strength_rank, b.signal_strength_rank)
+        && ledger_equal(a.signal_passes_threshold, b.signal_passes_threshold)
+        && ledger_equal(a.signal_reason, b.signal_reason)
+        && ledger_equal(a.signal_metadata_json, b.signal_metadata_json)
+        && ledger_equal(a.trade_session_index, b.trade_session_index)
+        && ledger_equal(a.trade_signal_session_index, b.trade_signal_session_index)
+        && ledger_equal(a.trade_instrument_id, b.trade_instrument_id)
+        && ledger_equal(a.trade_symbol_id, b.trade_symbol_id)
+        && ledger_equal(a.trade_side, b.trade_side)
+        && ledger_equal(a.trade_quantity, b.trade_quantity)
+        && ledger_equal(a.trade_price, b.trade_price)
+        && ledger_equal(a.trade_fee, b.trade_fee)
+        && ledger_equal(a.trade_reference_price, b.trade_reference_price)
+        && ledger_equal(a.trade_slippage_cost, b.trade_slippage_cost)
+        && ledger_equal(a.trade_execution_timestamp_us, b.trade_execution_timestamp_us)
+        && ledger_equal(a.trade_signal_timestamp_us, b.trade_signal_timestamp_us)
+        && ledger_equal(a.trade_execution_date_ordinal, b.trade_execution_date_ordinal)
+        && ledger_equal(a.trade_reason, b.trade_reason)
+        && ledger_equal(a.trade_entry_signal_features_json, b.trade_entry_signal_features_json)
+        && ledger_equal(a.trade_setup_id, b.trade_setup_id)
+        && ledger_equal(a.trade_stage_index, b.trade_stage_index)
+        && ledger_equal(a.trade_stage_key, b.trade_stage_key)
+        && ledger_equal(a.trade_position_quantity_before, b.trade_position_quantity_before)
+        && ledger_equal(a.trade_position_quantity_after, b.trade_position_quantity_after)
+        && ledger_equal(a.trade_position_average_entry_price_after, b.trade_position_average_entry_price_after)
+        && ledger_equal(a.trade_stage_target_pct, b.trade_stage_target_pct)
+        && ledger_equal(a.trade_slippage_bps, b.trade_slippage_bps)
+        && ledger_equal(a.trade_gross_notional, b.trade_gross_notional)
+        && ledger_equal(a.trade_net_cash_flow, b.trade_net_cash_flow)
+        && ledger_equal(a.equity_session_index, b.equity_session_index)
+        && ledger_equal(a.equity_timestamp_us, b.equity_timestamp_us)
+        && ledger_equal(a.equity_cash, b.equity_cash)
+        && ledger_equal(a.equity_value, b.equity_value)
+        && ledger_equal(a.equity_drawdown, b.equity_drawdown)
+        && ledger_equal(a.equity_gross_exposure, b.equity_gross_exposure)
+        && ledger_equal(a.equity_holdings_count, b.equity_holdings_count)
+        && ledger_equal(a.equity_positions_json, b.equity_positions_json)
+        && ledger_equal(a.equity_metrics_json, b.equity_metrics_json)
+        && ledger_equal(a.position_session_index, b.position_session_index)
+        && ledger_equal(a.position_instrument_id, b.position_instrument_id)
+        && ledger_equal(a.position_symbol_id, b.position_symbol_id)
+        && ledger_equal(a.position_quantity, b.position_quantity)
+        && ledger_equal(a.position_average_entry_price, b.position_average_entry_price)
+        && ledger_equal(a.position_close, b.position_close)
+        && ledger_equal(a.position_market_value, b.position_market_value)
+        && ledger_equal(a.position_entry_date_ordinal, b.position_entry_date_ordinal)
+        && ledger_equal(a.position_entry_signal_features_json, b.position_entry_signal_features_json)
+        && ledger_equal(a.universe_session_index, b.universe_session_index)
+        && ledger_equal(a.universe_date_ordinal, b.universe_date_ordinal)
+        && ledger_equal(a.universe_eligible_count, b.universe_eligible_count)
+        && ledger_equal(a.universe_excluded_asset_type, b.universe_excluded_asset_type)
+        && ledger_equal(a.universe_excluded_exchange, b.universe_excluded_exchange)
+        && ledger_equal(a.universe_excluded_before_listing, b.universe_excluded_before_listing)
+        && ledger_equal(a.universe_excluded_after_delisting, b.universe_excluded_after_delisting)
+        && ledger_equal(a.universe_excluded_price, b.universe_excluded_price)
+        && ledger_equal(a.universe_excluded_liquidity, b.universe_excluded_liquidity)
+        && ledger_equal(a.universe_excluded_history, b.universe_excluded_history)
+        && ledger_equal(a.support_event_instrument_id, b.support_event_instrument_id)
+        && ledger_equal(a.support_event_symbol_id, b.support_event_symbol_id)
+        && ledger_equal(a.support_event_materialization, b.support_event_materialization)
+        && ledger_equal(a.support_event_date_ordinal, b.support_event_date_ordinal)
+        && ledger_equal(a.support_event_type, b.support_event_type)
+        && ledger_equal(a.support_event_zone_key, b.support_event_zone_key)
+        && ledger_equal(a.support_event_setup, b.support_event_setup)
+        && ledger_equal(a.support_event_score, b.support_event_score)
+        && ledger_equal(a.support_event_posterior_sample_count, b.support_event_posterior_sample_count)
+        && ledger_equal(a.support_event_lower_price, b.support_event_lower_price)
+        && ledger_equal(a.support_event_upper_price, b.support_event_upper_price)
+        && ledger_equal(a.support_event_json, b.support_event_json)
+        && ledger_equal(a.support_zone_instrument_id, b.support_zone_instrument_id)
+        && ledger_equal(a.support_zone_symbol_id, b.support_zone_symbol_id)
+        && ledger_equal(a.support_zone_version_json, b.support_zone_version_json)
+        && ledger_equal(a.support_regime_instrument_id, b.support_regime_instrument_id)
+        && ledger_equal(a.support_regime_symbol_id, b.support_regime_symbol_id)
+        && ledger_equal(a.support_regime_version_json, b.support_regime_version_json);
+}
 
 py::dict required_dict(const py::dict& parent, const char* key) {
     if (!parent.contains(key) || !py::isinstance<py::dict>(parent[key])) {
@@ -667,6 +808,7 @@ StrategyConfig parse_strategy(const py::dict& runtime) {
     const py::dict signal = required_dict(params, "signal");
     const py::dict risk = required_dict(params, "risk");
     StrategyConfig config{};
+    config.profile = execution_profile::calendar(type, signal, runtime);
     config.minimum_strength = number_or(signal, "min_strength_score", 50.0);
     config.max_positions = integer_or(risk, "max_positions", 10);
     config.position_size_pct = number_or(risk, "position_size_pct", 0.1);
@@ -691,7 +833,6 @@ StrategyConfig parse_strategy(const py::dict& runtime) {
         config.previous_fast_column = float_column("prev_" + config.fast_key);
         config.previous_slow_column = float_column("prev_" + config.slow_key);
         config.volume_multiplier = py::cast<double>(signal["volume_multiplier"]);
-        config.atr_multiplier = py::cast<double>(signal["atr_multiplier"]);
         config.stop_loss_atr = py::cast<double>(risk["stop_loss_atr"]);
         config.take_profit_atr = py::cast<double>(risk["take_profit_atr"]);
     } else if (type == "mean_reversion") {
@@ -812,6 +953,9 @@ DatasetView parse_dataset(const py::object& dataset) {
             }
             double& combined = view.split_adjustments[day][instrument_id];
             combined = combined == 0.0 ? factor : combined * factor;
+            if (!std::isfinite(combined) || combined <= 0.0) {
+                throw std::invalid_argument("combined split adjustment must be positive and finite");
+            }
         }
     }
     if (sidecar.contains("merger_settlements")) {
@@ -839,10 +983,20 @@ DatasetView parse_dataset(const py::object& dataset) {
             const double price = py::cast<double>(item["price"]);
             if (day.size() != 10 || day[4] != '-' || day[7] != '-' || instrument <= 0
                 || symbol.empty() || symbol != upper_trimmed(symbol)
-                || (kind != "cash" && kind != "stock") || !std::isfinite(price) || price <= 0.0) {
+                || (kind != "cash" && kind != "stock" && kind != "mixed" && kind != "otc")
+                || !std::isfinite(price) || price <= 0.0) {
                 throw std::invalid_argument("invalid merger settlement terms");
             }
-            const MergerSettlement merger{ordinal_value(item["date"]), symbol, kind == "stock", price};
+            double cash_component = 0.0;
+            if (kind == "mixed") {
+                if (!item.contains("cash_component") || py::isinstance<py::bool_>(item["cash_component"])
+                    || !(py::isinstance<py::float_>(item["cash_component"]) || py::isinstance<py::int_>(item["cash_component"])))
+                    throw std::invalid_argument("missing mixed merger cash component");
+                cash_component = py::cast<double>(item["cash_component"]);
+                if (!(cash_component > 0 && cash_component < price))
+                    throw std::invalid_argument("invalid mixed merger cash component");
+            }
+            const MergerSettlement merger{ordinal_value(item["date"]), symbol, kind, price, cash_component};
             if (!view.mergers.emplace(instrument, merger).second) {
                 throw std::invalid_argument("duplicate merger settlement for one instrument");
             }
@@ -905,6 +1059,7 @@ void attach_history_sessions(
     for (const SessionRange& session : sessions) {
         for (py::ssize_t row = session.begin; row < session.end; ++row) {
             const std::int64_t instrument = dataset.integers.at(row, kInstrumentId);
+            if (dataset.before_listing(row)) continue;
             dataset.history_sessions[static_cast<std::size_t>(row)] =
                 ++history_by_instrument[instrument];
         }
@@ -938,8 +1093,7 @@ UniverseExclusion universe_exclusion(
     );
     if (!policy.exchanges.contains(exchange)) return UniverseExclusion::Exchange;
     const std::int64_t trade_date = dataset.integers.at(row, kDateOrdinal);
-    const std::int64_t listed = dataset.integers.at(row, kListedOrdinal);
-    if (listed != kDateSentinel && trade_date < listed) return UniverseExclusion::BeforeListing;
+    if (dataset.before_listing(row)) return UniverseExclusion::BeforeListing;
     const std::int64_t delisted = dataset.integers.at(row, kDelistedOrdinal);
     if (delisted != kDateSentinel && trade_date > delisted) {
         return UniverseExclusion::AfterDelisting;
@@ -1044,7 +1198,7 @@ StrengthComponentAudit rise_component(
     double cap
 ) {
     return {
-        std::move(key), raw_value, rise_score(raw_value, gate, cap), weight
+        std::move(key), raw_value, rise_score(raw_value, gate, cap), weight, gate, cap
     };
 }
 
@@ -1060,7 +1214,7 @@ StrengthComponentAudit fall_component(
     double gate,
     double ideal
 ) {
-    return {std::move(key), raw_value, fall_score(raw_value, gate, ideal), weight};
+    return {std::move(key), raw_value, fall_score(raw_value, gate, ideal), weight, gate, ideal};
 }
 
 double weighted_strength(const std::vector<StrengthComponentAudit>& components) {
@@ -1084,9 +1238,8 @@ PatternBar dataset_pattern_bar(const DatasetView& dataset, py::ssize_t row) {
     };
     return PatternBar{
         dataset.integers.at(row, kDateOrdinal),
-        dataset.integers.at(row, kTimestampUs),
         value(kOpen), value(kHigh), value(kLow), value(kClose), value(kVolume), value(kAtr14),
-        value(kVolumeSma20), value(kReturn20d), value(kReturn60d), value(kSma20), value(kSma50),
+        value(kVolumeSma20),
     };
 }
 
@@ -1180,7 +1333,7 @@ void attach_pattern_strength(
             };
         }
     } else {
-        result.strength_model_version = config.strategy_type + ":" + decision.setup.stage_key + ":v1";
+        result.strength_model_version = pattern_strength_model(config.strategy_type, decision.setup.stage_key);
         result.strength_components = {
             rise_component("structure_quality", required_pattern_number(inputs, "structure_quality"), 0.25, 0.0, 1.0),
             rise_component("price_confirmation", required_pattern_number(inputs, "price_confirmation"), 0.25, 0.0, 1.0),
@@ -1196,9 +1349,11 @@ std::optional<SignalRecord> evaluate_pattern_signal(
     const DatasetView& dataset,
     py::ssize_t row,
     const StrategyConfig& strategy,
+    const std::string& signal_config_json,
     const PatternState& state,
     const Position* position,
-    std::int64_t output_session_index
+    std::int64_t output_session_index,
+    SignalInputs* inputs = nullptr
 ) {
     const PatternConfig& config = *strategy.pattern;
     const std::int32_t symbol_id = static_cast<std::int32_t>(dataset.integers.at(row, kSymbolId));
@@ -1208,9 +1363,9 @@ std::optional<SignalRecord> evaluate_pattern_signal(
     const PatternPositionView position_view{
         position ? position->quantity : 0.0,
         position ? std::optional<double>(position->average_entry_price) : std::nullopt,
-        position && position->pattern_setup ? &*position->pattern_setup : nullptr,
+        position && position->pattern_setup ? &*position->pattern_setup : nullptr, inputs,
     };
-    const auto decision = evaluate_pattern(
+    auto decision = evaluate_pattern(
         config, dataset.symbols[static_cast<std::size_t>(symbol_id)], state, position_view
     );
     if (!decision) return std::nullopt;
@@ -1227,12 +1382,12 @@ std::optional<SignalRecord> evaluate_pattern_signal(
     result.average_entry_price = position_view.average_entry_price.value_or(
         std::numeric_limits<double>::quiet_NaN()
     );
-    result.pattern_setup = decision->setup;
     result.pattern_setup_json = pattern_setup_json(decision->setup);
     attach_pattern_strength(result, config, *decision);
     result.metadata_json = pattern_metadata_json(
-        config, state.bars.back(), position_view, *decision
+        state.bars.back(), position_view, decision->strength_inputs, result.pattern_setup_json, signal_config_json
     );
+    result.pattern_setup = std::move(decision->setup);
     return result;
 }
 
@@ -1240,6 +1395,12 @@ std::string percent_reason(const std::string& prefix, double value, const std::s
     std::ostringstream output;
     output << prefix << std::fixed << std::setprecision(1) << value * 100.0 << "%" << suffix;
     return output.str();
+}
+
+market::Momentum momentum_inputs(const DatasetView& dataset, py::ssize_t row, double buffer) {
+    return {dataset.floats.at(row, kClose), finite(dataset.floats.at(row, kSma20)),
+            finite(dataset.floats.at(row, kReturn20d)), finite(dataset.floats.at(row, kVolume)),
+            finite(dataset.floats.at(row, kVolumeSma20)), buffer};
 }
 
 std::optional<SignalRecord> evaluate_signal(
@@ -1367,14 +1528,8 @@ std::optional<SignalRecord> evaluate_signal(
             strength_score = weighted_strength(strength_components);
         }
     } else {
-        const std::optional<double> sma = finite(dataset.floats.at(row, kSma20));
-        const std::optional<double> return_20d = finite(dataset.floats.at(row, kReturn20d));
-        const std::optional<double> volume = finite(dataset.floats.at(row, kVolume));
-        const std::optional<double> average_volume = finite(dataset.floats.at(row, kVolumeSma20));
-        if (!close || !sma || *sma <= 0.0 || !return_20d || !volume
-            || !average_volume || *average_volume <= 0.0) return std::nullopt;
-        const double threshold = *sma * (1.0 + config.breakout_buffer_pct);
-        const double volume_ratio = *volume / *average_volume;
+        if (!close) return std::nullopt;
+        const auto momentum = momentum_inputs(dataset, row, config.breakout_buffer_pct);
         if (quantity > 0.0 && average_entry && *average_entry > 0.0
             && *close <= *average_entry * (1.0 - config.stop_loss_pct)) {
             action = Action::Sell;
@@ -1383,30 +1538,29 @@ std::optional<SignalRecord> evaluate_signal(
             && *close >= *average_entry * (1.0 + config.take_profit_pct)) {
             action = Action::Sell;
             reason = percent_reason("price reached the ", config.take_profit_pct, " take-profit threshold");
-        } else if (quantity > 0.0 && (*close < *sma || *return_20d <= config.exit_return_20d)) {
+        } else if (quantity > 0.0 && momentum.failed(config.exit_return_20d)) {
             action = Action::Sell;
             reason = "20-day momentum or SMA20 support failed";
-        } else if (quantity <= 0.0 && market::momentum(*close, threshold, *return_20d, config.minimum_return_20d, volume_ratio, config.volume_multiplier)) {
+        } else if (quantity <= 0.0 && momentum.breakout(config.minimum_return_20d, config.volume_multiplier)) {
             action = Action::Buy;
             reason = "adjusted close confirmed a volume-backed 20-day momentum breakout";
         } else {
             return std::nullopt;
         }
-        const double extension = *close / *sma - 1.0;
-        raw_score = *return_20d + extension + volume_ratio;
+        raw_score = momentum.score();
         if (*action == Action::Buy) {
             strength_model_version = "momentum_breakout:v1";
             strength_components = {
                 rise_component(
-                    "return_20d", *return_20d, 0.40,
+                    "return_20d", *momentum.return_20d, 0.40,
                     config.minimum_return_20d, config.minimum_return_20d * 2.0
                 ),
                 rise_component(
-                    "price_extension", extension, 0.35,
+                    "price_extension", *momentum.extension, 0.35,
                     config.breakout_buffer_pct, config.breakout_buffer_pct * 2.0
                 ),
                 rise_component(
-                    "volume_ratio", volume_ratio, 0.25,
+                    "volume_ratio", *momentum.volume_ratio, 0.25,
                     config.volume_multiplier, config.volume_multiplier * 2.0
                 ),
             };
@@ -1434,43 +1588,7 @@ std::optional<SignalRecord> evaluate_signal(
     return result;
 }
 
-void append_json_string(std::string& output, const std::string& value) {
-    static constexpr char hex[] = "0123456789abcdef";
-    output.push_back('"');
-    for (const unsigned char character : value) {
-        switch (character) {
-            case '"': output += "\\\""; break;
-            case '\\': output += "\\\\"; break;
-            case '\b': output += "\\b"; break;
-            case '\f': output += "\\f"; break;
-            case '\n': output += "\\n"; break;
-            case '\r': output += "\\r"; break;
-            case '\t': output += "\\t"; break;
-            default:
-                if (character < 0x20) {
-                    output += "\\u00";
-                    output.push_back(hex[character >> 4]);
-                    output.push_back(hex[character & 0x0f]);
-                } else {
-                    output.push_back(static_cast<char>(character));
-                }
-        }
-    }
-    output.push_back('"');
-}
-
-void append_json_number(std::string& output, double value) {
-    if (!std::isfinite(value)) {
-        output += "null";
-        return;
-    }
-    std::ostringstream encoded;
-    encoded.imbue(std::locale::classic());
-    encoded << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
-    output += encoded.str();
-}
-
-void append_json_key(std::string& output, const std::string& key, bool& first) {
+void append_json_key(std::string& output, std::string_view key, bool& first) {
     if (!first) output.push_back(',');
     first = false;
     append_json_string(output, key);
@@ -1479,7 +1597,7 @@ void append_json_key(std::string& output, const std::string& key, bool& first) {
 
 void append_json_number_field(
     std::string& output,
-    const std::string& key,
+    std::string_view key,
     double value,
     bool& first
 ) {
@@ -1500,6 +1618,7 @@ std::string build_strength_json(
 ) {
     if (signal.action != Action::Buy || signal.strength_model_version.empty()) return {};
     std::string output = "{";
+    output.reserve(160 + 112 * signal.strength_components.size());
     bool first = true;
     append_json_number_field(output, "score", signal.strength_score, first);
     append_json_key(output, "level", first);
@@ -1532,18 +1651,18 @@ std::string build_strength_json(
     return output;
 }
 
-std::string append_strength_json(
-    const std::string& metadata_json,
+void append_strength_json(
+    std::string& metadata_json,
     const std::string& strength_json
 ) {
-    if (strength_json.empty()) return metadata_json;
+    if (strength_json.empty()) return;
     if (metadata_json.empty() || metadata_json.back() != '}') {
         throw std::runtime_error("signal metadata JSON is invalid");
     }
-    std::string output = metadata_json;
-    output.pop_back();
-    output += ",\"strength\":" + strength_json + "}";
-    return output;
+    metadata_json.pop_back();
+    metadata_json += ",\"strength\":";
+    metadata_json += strength_json;
+    metadata_json.push_back('}');
 }
 
 support_resistance::Bar support_bar(
@@ -1672,7 +1791,8 @@ std::optional<SignalRecord> evaluate_support_resistance_signal(
     std::int64_t output_session_index,
     support_resistance::SymbolState& state,
     bool emit_signals,
-    std::vector<SupportAuditRecord>& audit_events
+    std::vector<SupportAuditRecord>& audit_events,
+    SignalInputs* inputs = nullptr
 ) {
     support_resistance::Bar bar = support_bar(dataset, row);
     const auto market = dataset.support_risk_context.market.find(bar.date_ordinal);
@@ -1681,6 +1801,7 @@ std::optional<SignalRecord> evaluate_support_resistance_signal(
         bar.market_sma_200 = market->second.second;
     }
     support_resistance::PositionView position_view;
+    position_view.inputs = inputs;
     if (position != nullptr) {
         position_view.quantity = position->quantity;
         position_view.average_entry_price = position->average_entry_price;
@@ -1774,14 +1895,56 @@ std::optional<SignalRecord> evaluate_support_resistance_signal(
     return result;
 }
 
+std::string build_signal_config_json(const StrategyConfig& config) {
+    if (config.pattern) return pattern_config_json(*config.pattern);
+    std::string output = "{";
+    bool first = true;
+    if (config.kind == StrategyKind::Trend) {
+        append_json_number_field(
+            output, "volume_multiplier", config.volume_multiplier, first
+        );
+        append_json_number_field(output, "stop_loss_pct", config.stop_loss_pct, first);
+        append_json_number_field(output, "stop_loss_atr", config.stop_loss_atr, first);
+        append_json_number_field(output, "take_profit_atr", config.take_profit_atr, first);
+    } else if (config.kind == StrategyKind::MeanReversion) {
+        append_json_key(output, "lookback_window", first);
+        output += std::to_string(config.zscore_lookback);
+        append_json_number_field(output, "zscore_entry", config.zscore_entry, first);
+        append_json_number_field(output, "zscore_exit", config.zscore_exit, first);
+        append_json_number_field(output, "stop_loss_pct", config.stop_loss_pct, first);
+        append_json_number_field(output, "take_profit_pct", config.take_profit_pct, first);
+        append_json_key(output, "max_holding_days", first);
+        output += std::to_string(config.max_holding_days);
+    } else if (config.kind == StrategyKind::MomentumBreakout) {
+        append_json_number_field(
+            output, "minimum_return_20d", config.minimum_return_20d, first
+        );
+        append_json_number_field(
+            output, "breakout_buffer_pct", config.breakout_buffer_pct, first
+        );
+        append_json_number_field(
+            output, "volume_multiplier", config.volume_multiplier, first
+        );
+        append_json_number_field(
+            output, "exit_return_20d", config.exit_return_20d, first
+        );
+        append_json_number_field(output, "stop_loss_pct", config.stop_loss_pct, first);
+        append_json_number_field(output, "take_profit_pct", config.take_profit_pct, first);
+    }
+    output.push_back('}');
+    return output;
+}
+
 std::string build_signal_metadata_json(
     const DatasetView& dataset,
     const SignalRecord& signal,
     const StrategyConfig& config,
-    const std::string& strength_json
+    const std::string& config_json
 ) {
     const py::ssize_t row = signal.dataset_row;
     std::string output = "{";
+    const auto& strength_json = signal.strength_json;
+    output.reserve(config_json.size() + strength_json.size() + 320);
     bool first = true;
     append_json_number_field(output, "close", dataset.floats.at(row, kClose), first);
     if (config.kind != StrategyKind::MomentumBreakout) {
@@ -1793,16 +1956,7 @@ std::string build_signal_metadata_json(
             output, "avg_entry_price", signal.average_entry_price, first
         );
         append_json_key(output, "config", first);
-        output += "{";
-        bool config_first = true;
-        append_json_number_field(
-            output, "volume_multiplier", config.volume_multiplier, config_first
-        );
-        append_json_number_field(output, "atr_multiplier", config.atr_multiplier, config_first);
-        append_json_number_field(output, "stop_loss_pct", config.stop_loss_pct, config_first);
-        append_json_number_field(output, "stop_loss_atr", config.stop_loss_atr, config_first);
-        append_json_number_field(output, "take_profit_atr", config.take_profit_atr, config_first);
-        output.push_back('}');
+        output += config_json;
         if (signal.trend_crossover) {
             const double fast = dataset.floats.at(row, config.fast_column);
             const double slow = dataset.floats.at(row, config.slow_column);
@@ -1845,17 +1999,7 @@ std::string build_signal_metadata_json(
         output += signal.position_holding_days < 0
             ? "null" : std::to_string(signal.position_holding_days);
         append_json_key(output, "config", first);
-        output += "{";
-        bool config_first = true;
-        append_json_key(output, "lookback_window", config_first);
-        output += std::to_string(config.zscore_lookback);
-        append_json_number_field(output, "zscore_entry", config.zscore_entry, config_first);
-        append_json_number_field(output, "zscore_exit", config.zscore_exit, config_first);
-        append_json_number_field(output, "stop_loss_pct", config.stop_loss_pct, config_first);
-        append_json_number_field(output, "take_profit_pct", config.take_profit_pct, config_first);
-        append_json_key(output, "max_holding_days", config_first);
-        output += std::to_string(config.max_holding_days);
-        output.push_back('}');
+        output += config_json;
         append_json_key(output, "strength_inputs", first);
         output += "{";
         bool inputs_first = true;
@@ -1870,15 +2014,17 @@ std::string build_signal_metadata_json(
         const double return_20d = dataset.floats.at(row, kReturn20d);
         const double volume = dataset.floats.at(row, kVolume);
         const double average_volume = dataset.floats.at(row, kVolumeSma20);
-        const double volume_ratio = volume / average_volume;
-        const double price_extension = dataset.floats.at(row, kClose) / sma - 1.0;
+        const auto momentum = momentum_inputs(dataset, row, config.breakout_buffer_pct);
+        constexpr double missing = std::numeric_limits<double>::quiet_NaN();
+        const double volume_ratio = momentum.volume_ratio.value_or(missing);
+        const double price_extension = momentum.extension.value_or(missing);
         append_json_number_field(output, "sma_20", sma, first);
         append_json_number_field(output, "ret_20d", return_20d, first);
         append_json_number_field(output, "volume", volume, first);
         append_json_number_field(output, "volume_sma_20", average_volume, first);
         append_json_number_field(output, "volume_ratio", volume_ratio, first);
         append_json_number_field(
-            output, "breakout_threshold", sma * (1.0 + config.breakout_buffer_pct), first
+            output, "breakout_threshold", momentum.threshold.value_or(missing), first
         );
         append_json_number_field(output, "position", signal.position, first);
         append_json_number_field(
@@ -1887,23 +2033,7 @@ std::string build_signal_metadata_json(
         append_json_key(output, "price_semantics", first);
         append_json_string(output, "forward_adjusted_fallback_unadjusted");
         append_json_key(output, "config", first);
-        output += "{";
-        bool config_first = true;
-        append_json_number_field(
-            output, "minimum_return_20d", config.minimum_return_20d, config_first
-        );
-        append_json_number_field(
-            output, "breakout_buffer_pct", config.breakout_buffer_pct, config_first
-        );
-        append_json_number_field(
-            output, "volume_multiplier", config.volume_multiplier, config_first
-        );
-        append_json_number_field(
-            output, "exit_return_20d", config.exit_return_20d, config_first
-        );
-        append_json_number_field(output, "stop_loss_pct", config.stop_loss_pct, config_first);
-        append_json_number_field(output, "take_profit_pct", config.take_profit_pct, config_first);
-        output.push_back('}');
+        output += config_json;
         append_json_key(output, "strength_inputs", first);
         output += "{";
         bool inputs_first = true;
@@ -1920,33 +2050,18 @@ std::string build_signal_metadata_json(
     return output;
 }
 
-std::string build_entry_signal_features_json(
-    const std::string& metadata_json,
-    const std::string& strength_json,
-    const std::string& setup_json = "{}"
-) {
-    if (metadata_json.empty() || metadata_json.back() != '}') {
-        throw std::runtime_error("signal metadata JSON is invalid");
-    }
-    std::string output = metadata_json;
-    output.pop_back();
-    output += ",\"entry_history\":[{\"setup\":";
-    output += setup_json;
-    output += ",\"strength\":";
-    output += strength_json.empty() ? "{}" : strength_json;
-    output += "}]}";
-    return output;
-}
-
 std::string build_merged_entry_signal_features_json(
-    const std::string& metadata_json,
+    std::string_view metadata_json,
     const std::vector<std::string>& history
 ) {
     if (metadata_json.empty() || metadata_json.back() != '}') {
         throw std::runtime_error("signal metadata JSON is invalid");
     }
-    std::string output = metadata_json;
-    output.pop_back();
+    std::string output;
+    std::size_t size = metadata_json.size() + 20;
+    for (const auto& item : history) size += item.size() + 1;
+    output.reserve(size);
+    output.append(metadata_json, 0, metadata_json.size() - 1);
     output += ",\"entry_history\":[";
     for (std::size_t index = 0; index < history.size(); ++index) {
         if (index > 0U) output.push_back(',');
@@ -1957,31 +2072,16 @@ std::string build_merged_entry_signal_features_json(
 }
 
 std::string entry_history_item(const SignalRecord& signal) {
-    return "{\"setup\":" + (signal.pattern_setup_json.empty() ? "{}" : signal.pattern_setup_json)
-        + ",\"strength\":" + (signal.strength_json.empty() ? "{}" : signal.strength_json) + "}";
-}
-
-std::string iso_date_from_ordinal(std::int64_t ordinal) {
-    std::int64_t days = ordinal - 719'163;
-    days += 719'468;
-    const std::int64_t era = (days >= 0 ? days : days - 146'096) / 146'097;
-    const unsigned day_of_era = static_cast<unsigned>(days - era * 146'097);
-    const unsigned year_of_era = (
-        day_of_era - day_of_era / 1'460 + day_of_era / 36'524 - day_of_era / 146'096
-    ) / 365;
-    std::int64_t year = static_cast<std::int64_t>(year_of_era) + era * 400;
-    const unsigned day_of_year = day_of_era - (
-        365 * year_of_era + year_of_era / 4 - year_of_era / 100
-    );
-    const unsigned month_parameter = (5 * day_of_year + 2) / 153;
-    const unsigned day = day_of_year - (153 * month_parameter + 2) / 5 + 1;
-    const int month = static_cast<int>(month_parameter) + (month_parameter < 10 ? 3 : -9);
-    year += month <= 2;
-    std::ostringstream output;
-    output.imbue(std::locale::classic());
-    output << std::setfill('0') << std::setw(4) << year << '-'
-        << std::setw(2) << month << '-' << std::setw(2) << day;
-    return output.str();
+    std::string output;
+    output.reserve(28 + signal.pattern_setup_json.size() + signal.strength_json.size());
+    output += "{\"setup\":";
+    if (signal.pattern_setup_json.empty()) output += "{}";
+    else output += signal.pattern_setup_json;
+    output += ",\"strength\":";
+    if (signal.strength_json.empty()) output += "{}";
+    else output += signal.strength_json;
+    output.push_back('}');
+    return output;
 }
 
 std::string positions_json(
@@ -1990,6 +2090,11 @@ std::string positions_json(
     const std::map<std::int64_t, double>& marks
 ) {
     std::string output = "{";
+    std::size_t size = 2;
+    for (const auto& [instrument, position] : positions) {
+        size += 224 + position.entry_signal_features_json.size();
+    }
+    output.reserve(size);
     bool first_position = true;
     for (const auto& [instrument, position] : positions) {
         const auto mark = marks.find(instrument);
@@ -2009,10 +2114,10 @@ std::string positions_json(
             output, "avg_entry_price", position.average_entry_price, first
         );
         append_json_key(output, "entry_trade_date", first);
-        append_json_string(output, iso_date_from_ordinal(position.entry_date_ordinal));
+        append_json_string(output, iso_date(position.entry_date_ordinal));
         append_json_key(output, "entry_signal_features", first);
-        output += position.entry_signal_features_json.empty()
-            ? "null" : position.entry_signal_features_json;
+        if (position.entry_signal_features_json.empty()) output += "null";
+        else output += position.entry_signal_features_json;
         append_json_number_field(output, "close", mark->second, first);
         append_json_number_field(
             output, "market_value", position.quantity * mark->second, first
@@ -2114,7 +2219,7 @@ BuyEstimate estimate_buy(double cash, double mark, const CostConfig& costs) {
     return {minimum_quantity, price, minimum_fee, minimum_notional};
 }
 
-void append_signal(KernelResult& result, const SignalRecord& signal) {
+void append_signal(KernelResult& result, SignalRecord& signal) {
     result.signal_session_index.push_back(signal.session_index);
     result.signal_instrument_id.push_back(signal.instrument_id);
     result.signal_timestamp_us.push_back(signal.timestamp_us);
@@ -2125,7 +2230,10 @@ void append_signal(KernelResult& result, const SignalRecord& signal) {
     result.signal_strength_rank.push_back(signal.strength_rank);
     result.signal_passes_threshold.push_back(signal.passes_threshold ? 1U : 0U);
     result.signal_reason.push_back(signal.reason);
-    result.signal_metadata_json.push_back(signal.metadata_json);
+    // The ledger owns the bytes. A pending order only needs a stable index
+    // until the next session, possibly in the next dataset chunk.
+    signal.metadata_index = result.signal_metadata_json.size();
+    result.signal_metadata_json.push_back(result.store(signal.metadata_json));
 }
 
 void append_trade(
@@ -2146,7 +2254,7 @@ void append_trade(
     double slippage_bps,
     double gross_notional,
     double net_cash_flow,
-    const std::string& entry_signal_features_json,
+    std::string_view entry_signal_features_json,
     const std::string& setup_id,
     std::int8_t stage_index,
     const std::string& stage_key
@@ -2211,6 +2319,7 @@ struct BacktestState {
     std::map<std::int64_t, double> last_marks;
     std::map<std::int64_t, std::int64_t> delisted_ordinals;
     std::map<std::int64_t, MergerSettlement> mergers;
+    std::map<std::int64_t, std::map<std::int64_t, double>> pending_splits;
     std::map<std::int64_t, PatternState> pattern_states;
     std::map<std::int64_t, support_resistance::SymbolState> support_states;
     std::map<std::int64_t, std::vector<SupportAuditRecord>> support_events;
@@ -2254,13 +2363,17 @@ struct BacktestState {
 
 double close_position(
     BacktestState& state, const SessionRange& session, const SignalRecord& signal,
-    std::int32_t symbol_id, double mark, std::int64_t timestamp_us, const CostConfig& costs
+    std::int32_t symbol_id, double mark, std::int64_t timestamp_us, const CostConfig& costs,
+    double cash_component = 0.0
 ) {
     const double quantity = state.positions.at(signal.instrument_id).quantity;
-    const double price = mark * (1.0 - costs.slippage_bps / 10'000.0);
-    const double notional = quantity * price;
-    const double fee = commission(notional, costs);
-    const double proceeds = std::max(notional - fee, 0.0);
+    // Only the successor stock is traded. The fixed cash leg settles at close.
+    const double traded_price = (mark - cash_component) * (1.0 - costs.slippage_bps / 10'000.0);
+    const double price = traded_price + cash_component;
+    const double notional = quantity * traded_price;
+    // The actual charge must reconcile with the proceeds, including tiny residual lots.
+    const double fee = std::min(notional, commission(notional, costs));
+    const double proceeds = (notional - fee) + quantity * cash_component;
     const double slippage = quantity * std::max(mark - price, 0.0);
     state.result->total_fees += fee;
     state.result->total_slippage += slippage;
@@ -2274,7 +2387,35 @@ double close_position(
     return proceeds;
 }
 
-void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
+void rescale_support_order(SignalRecord& signal, double factor) {
+    signal.entry_channel_lower /= factor;
+    signal.entry_channel_upper /= factor;
+    signal.entry_channel_lower_slope /= factor;
+    signal.entry_channel_upper_slope /= factor;
+    if (signal.support_entry_channel)
+        support_resistance::rescale_channel(*signal.support_entry_channel, factor);
+    support_resistance::rescale_entry(signal.support_metadata, factor);
+}
+
+void apply_execution_profile(const StrategyConfig& config, const DatasetView& dataset, std::size_t row,
+                             std::int64_t day, SignalRecord& signal) {
+    if (signal.action != Action::Buy || !config.profile.active(day)) return;
+    const execution_profile::Bar bar{dataset.floats.at(row, kClose), dataset.floats.at(row, kHigh),
+        dataset.floats.at(row, kLow), dataset.floats.at(row, kVolume), dataset.floats.at(row, kVolumeSma20),
+        dataset.floats.at(row, kAtr14)};
+    const int stage = signal.pattern_setup ? signal.pattern_setup->stage_index : 0;
+    signal.profile_rank = execution_profile::rank(*config.profile.rule, bar, stage, signal.strength_score);
+    signal.budget_scale = execution_profile::budget_scale(*config.profile.rule, bar, stage);
+    if (config.kind == StrategyKind::DoubleBottom && config.profile.rule->size && bar.atr > 0. && bar.close > 0.) {
+        signal.profile_close = bar.close;
+        signal.profile_atr = bar.atr;
+    }
+}
+
+#include "batch_execution.hpp"
+
+AccountRun advance_account(BacktestState& state, DatasetView& dataset, AccountBlock* block,
+                           BatchInput* input = nullptr, std::size_t block_sessions = 1) {
     if (state.finished) throw std::runtime_error("backtest session is already finished");
     for (const auto& [instrument, merger] : dataset.mergers) {
         if (merger.date < state.start_ordinal || merger.date > state.end_ordinal) continue;
@@ -2283,20 +2424,38 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
             throw std::invalid_argument("merger settlement differs across backtest chunks");
         }
     }
-    std::vector<SessionRange> all_sessions = session_ranges(
-        dataset, std::numeric_limits<std::int64_t>::min(), state.end_ordinal
-    );
-    if (all_sessions.empty()) return;
+    for (const auto& [date, factors] : dataset.split_adjustments) {
+        if (date <= state.last_date_ordinal || date > state.end_ordinal) continue;
+        for (const auto& [instrument, factor] : factors) {
+            const auto [it, inserted] = state.pending_splits[date].emplace(instrument, factor);
+            if (!inserted && it->second != factor) {
+                throw std::invalid_argument("split adjustment differs across backtest chunks");
+            }
+        }
+    }
+    std::vector<SessionRange> single;
+    auto& all_sessions = input ? input->sessions : single;
+    const bool shared = input && input->first;
+    if (!shared) {
+        all_sessions = session_ranges(dataset, std::numeric_limits<std::int64_t>::min(), state.end_ordinal);
+    }
+    if (all_sessions.empty()) co_return;
     if (all_sessions.front().date_ordinal <= state.last_date_ordinal) {
         throw std::invalid_argument(
             "backtest chunks must be strictly chronological and non-overlapping"
         );
     }
-    for (SessionRange& session : all_sessions) {
-        session.session_index = state.all_session_count++;
+    if (shared) {
+        state.all_session_count = input->first->all_session_count;
+        state.history_by_instrument = input->first->history_by_instrument;
+    } else {
+        for (SessionRange& session : all_sessions) {
+            session.session_index = state.all_session_count++;
+        }
+        attach_history_sessions(dataset, all_sessions, state.history_by_instrument);
+        if (input) input->first = &state;
     }
     state.last_date_ordinal = all_sessions.back().date_ordinal;
-    attach_history_sessions(dataset, all_sessions, state.history_by_instrument);
     std::vector<SessionRange> warmup_sessions;
     std::vector<SessionRange> sessions;
     for (const SessionRange& session : all_sessions) {
@@ -2324,6 +2483,7 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
     }
     auto& result = state.result;
     auto& strategy = state.strategy;
+    const auto signal_config_json = build_signal_config_json(strategy);
     auto& universe_policy = state.universe_policy;
     auto& cash = state.cash;
     auto& peak_equity = state.peak_equity;
@@ -2349,55 +2509,127 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
         || state.exchanges != dataset.exchanges) {
         throw std::invalid_argument("backtest chunk dictionaries differ");
     }
-    for (py::ssize_t row = 0; row < dataset.integers.rows; ++row) {
-        const std::int64_t instrument = dataset.integers.at(row, kInstrumentId);
-        latest_symbol_ids[instrument] = static_cast<std::int32_t>(
-            dataset.integers.at(row, kSymbolId)
-        );
-        const std::int64_t delisted = dataset.integers.at(row, kDelistedOrdinal);
-        if (delisted != kDateSentinel) delisted_ordinals[instrument] = delisted;
-        if (is_pattern_strategy(strategy)) pattern_states.try_emplace(instrument);
-        if (strategy.kind == StrategyKind::SupportResistance
-            && !support_states.contains(instrument)) {
-            support_resistance::SymbolState state;
-            const std::string instrument_key = std::to_string(instrument);
-            const std::int64_t symbol_id = dataset.integers.at(row, kSymbolId);
-            const std::string symbol = dataset.symbols.at(static_cast<std::size_t>(symbol_id));
-            if (!dataset.frozen_geometry.is_none()) {
-                hydrate_support_resistance_symbol_state(state,
-                    dataset.frozen_geometry(instrument).cast<py::dict>());
-            } else if (dataset.support_resistance_hydration.contains(py::str(instrument_key))) {
-                hydrate_support_resistance_symbol_state(
-                    state,
-                    py::cast<py::dict>(
-                        dataset.support_resistance_hydration[py::str(instrument_key)]
-                    )
-                );
-            } else if (dataset.support_resistance_hydration.contains(py::str(symbol))) {
-                hydrate_support_resistance_symbol_state(
-                    state,
-                    py::cast<py::dict>(dataset.support_resistance_hydration[py::str(symbol)])
-                );
+    if (input && !shared) {
+        // Build the immutable instrument lookup once for the whole block.
+        input->rows.resize(sessions.size());
+        for (std::size_t day = 0; day < sessions.size(); ++day) {
+            const auto& session = sessions[day];
+            auto& index = input->rows[day];
+            index.reserve(session.end - session.begin);
+            for (auto row = session.begin; row < session.end; ++row) {
+                if (!dataset.before_listing(row)) index.emplace(dataset.integers.at(row, kInstrumentId), row);
             }
-            support_states.emplace(instrument, std::move(state));
-            support_events.try_emplace(instrument);
+        }
+    }
+    if (shared) {
+        for (const auto& [id, symbol] : input->latest) latest_symbol_ids[id] = symbol;
+        for (const auto& [id, date] : input->delisted) delisted_ordinals[id] = date;
+    }
+    if (!shared || is_pattern_strategy(strategy) || strategy.kind == StrategyKind::SupportResistance) {
+        for (py::ssize_t row = 0; row < dataset.integers.rows; ++row) {
+            const std::int64_t instrument = dataset.integers.at(row, kInstrumentId);
+            if (dataset.before_listing(row)) continue;
+            if (!shared) {
+                const auto symbol = static_cast<std::int32_t>(dataset.integers.at(row, kSymbolId));
+                latest_symbol_ids[instrument] = symbol;
+                if (input) input->latest[instrument] = symbol;
+                const auto delisted = dataset.integers.at(row, kDelistedOrdinal);
+                if (delisted != kDateSentinel) {
+                    delisted_ordinals[instrument] = delisted;
+                    if (input) input->delisted[instrument] = delisted;
+                }
+            }
+            if (is_pattern_strategy(strategy)) pattern_states.try_emplace(instrument);
+            if (strategy.kind == StrategyKind::SupportResistance
+                && !support_states.contains(instrument)) {
+                support_resistance::SymbolState state;
+                const std::string instrument_key = std::to_string(instrument);
+                const std::int64_t symbol_id = dataset.integers.at(row, kSymbolId);
+                const std::string symbol = dataset.symbols.at(static_cast<std::size_t>(symbol_id));
+                if (!dataset.frozen_geometry.is_none()) {
+                    hydrate_support_resistance_symbol_state(state,
+                        dataset.frozen_geometry(instrument).cast<py::dict>());
+                } else if (dataset.support_resistance_hydration.contains(py::str(instrument_key))) {
+                    hydrate_support_resistance_symbol_state(
+                        state,
+                        py::cast<py::dict>(
+                            dataset.support_resistance_hydration[py::str(instrument_key)]
+                        )
+                    );
+                } else if (dataset.support_resistance_hydration.contains(py::str(symbol))) {
+                    hydrate_support_resistance_symbol_state(
+                        state,
+                        py::cast<py::dict>(dataset.support_resistance_hydration[py::str(symbol)])
+                    );
+                }
+                support_states.emplace(instrument, std::move(state));
+                support_events.try_emplace(instrument);
+            }
         }
     }
 
     {
-        py::gil_scoped_release release;
+        std::optional<py::gil_scoped_release> release;
+        // All Python-bound hydration happens on the caller thread. Batch
+        // workers resume only the native section under a shared GIL release.
+        if (input) co_yield 0;
+        else release.emplace();
         const SteadyClock::time_point warmup_started = SteadyClock::now();
+        OpenBatch* batch = nullptr;
+        const auto apply_splits = [&](std::int64_t date) {
+            auto& actions = state.pending_splits;
+            while (!actions.empty() && actions.begin()->first <= date) {
+                for (const auto& [instrument, factor] : actions.begin()->second) {
+                    if (std::abs(factor - 1.0) <= 1e-12) continue;
+                    if (strategy.kind == StrategyKind::SupportResistance) {
+                        if (auto it = support_states.find(instrument); it != support_states.end())
+                            support_resistance::rescale_history(it->second, factor, actions.begin()->first);
+                        for (auto& signal : pending) {
+                            if (signal.instrument_id == instrument) rescale_support_order(signal, factor);
+                        }
+                    }
+                    if (strategy.pattern) {
+                        if (const auto history = pattern_states.find(instrument); history != pattern_states.end()) {
+                            rescale_pattern_history(history->second, strategy.pattern->kind, factor);
+                        }
+                        // Only rebase the executable setup. Keep the signal and history JSON as emitted.
+                        for (auto& signal : pending) {
+                            if (signal.instrument_id == instrument && signal.pattern_setup) {
+                                rescale_pattern_setup(*signal.pattern_setup, factor);
+                                signal.profile_close /= factor;
+                                signal.profile_atr /= factor;
+                            }
+                        }
+                    }
+                    const auto found = positions.find(instrument);
+                    if (found == positions.end()) continue;
+                    auto& position = found->second;
+                    if (batch) batch->events.push_back({device_id(instrument), 1., factor});
+                    position.quantity *= factor;
+                    position.average_entry_price /= factor;
+                    if (position.pattern_setup) rescale_pattern_setup(*position.pattern_setup, factor);
+                    if (position.support_entry_signal_features)
+                        support_resistance::rescale_entry(*position.support_entry_signal_features, factor);
+                    // A halt can leave the previous mark in use at both open and close.
+                    last_marks.at(instrument) /= factor;
+                }
+                actions.erase(actions.begin());
+            }
+        };
         if (is_pattern_strategy(strategy)) {
             for (const SessionRange& session : warmup_sessions) {
+                apply_splits(session.date_ordinal);
                 std::vector<PatternState*> states(
                     static_cast<std::size_t>(session.end - session.begin)
                 );
                 for (py::ssize_t row = session.begin; row < session.end; ++row) {
+                    if (dataset.before_listing(row)) continue;
                     states[static_cast<std::size_t>(row - session.begin)] = &pattern_states.at(
                         dataset.integers.at(row, kInstrumentId)
                     );
                 }
                 executor.for_each(session.begin, session.end, [&](const py::ssize_t row) {
+                    if (dataset.before_listing(row)) return;
                     append_pattern_bar(
                         *states[static_cast<std::size_t>(row - session.begin)],
                         *strategy.pattern,
@@ -2407,16 +2639,19 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
             }
         } else if (strategy.kind == StrategyKind::SupportResistance) {
             for (const SessionRange& session : warmup_sessions) {
+                apply_splits(session.date_ordinal);
                 std::vector<support_resistance::SymbolState*> states(
                     static_cast<std::size_t>(session.end - session.begin)
                 );
                 for (py::ssize_t row = session.begin; row < session.end; ++row) {
+                    if (dataset.before_listing(row)) continue;
                     const std::int64_t instrument = dataset.integers.at(row, kInstrumentId);
                     states[static_cast<std::size_t>(row - session.begin)] = &support_states.at(
                         instrument
                     );
                 }
                 executor.for_each(session.begin, session.end, [&](const py::ssize_t row) {
+                    if (dataset.before_listing(row)) return;
                     static_cast<void>(evaluate_support_resistance_signal(
                         dataset,
                         row,
@@ -2432,15 +2667,34 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
             }
         }
         result->warmup_ms += elapsed_milliseconds(warmup_started);
+        // Session rows are only looked up by ID. All iteration that determines
+        // signal order, fill order or portfolio sums still uses ordered data.
+        std::unordered_map<std::int64_t, py::ssize_t> single_rows;
+        if (!input) single_rows.reserve(static_cast<std::size_t>(maximum_session_rows));
+        std::vector<std::optional<SignalRecord>> decisions;
+        decisions.reserve(static_cast<std::size_t>(maximum_session_rows));
         for (std::size_t day = 0; day < sessions.size(); ++day) {
             const SessionRange& session = sessions[day];
+            if (block) {
+                batch = &block->emplace_back();
+                batch->session = session.session_index;
+                if (input->signals) {
+                    batch->strategy = &strategy;
+                    batch->begin = session.begin;
+                    batch->date = session.date_ordinal;
+                    batch->signals.resize(session.end - session.begin);
+                }
+            }
             if (result->event_risk_enabled && !state.event_risk_sessions.contains(session.date_ordinal)) {
                 throw std::invalid_argument("event risk calendar does not cover a backtest session");
             }
-            std::map<std::int64_t, py::ssize_t> rows;
-            for (py::ssize_t row = session.begin; row < session.end; ++row) {
-                rows.emplace(dataset.integers.at(row, kInstrumentId), row);
+            if (!input) {
+                single_rows.clear();
+                for (py::ssize_t row = session.begin; row < session.end; ++row) {
+                    if (!dataset.before_listing(row)) single_rows.emplace(dataset.integers.at(row, kInstrumentId), row);
+                }
             }
+            const auto& rows = input ? input->rows[day] : single_rows;
             std::vector<UniverseExclusion> universe_exclusions;
             if (universe_policy) {
                 universe_exclusions.reserve(static_cast<std::size_t>(session.end - session.begin));
@@ -2450,15 +2704,7 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 append_universe_membership(*result, session, universe_exclusions);
             }
 
-            const auto split_day = dataset.split_adjustments.find(session.date_ordinal);
-            if (split_day != dataset.split_adjustments.end()) {
-                for (const auto& [instrument, factor] : split_day->second) {
-                    const auto found = positions.find(instrument);
-                    if (found == positions.end() || std::abs(factor - 1.0) <= 1e-12) continue;
-                    found->second.quantity *= factor;
-                    found->second.average_entry_price /= factor;
-                }
-            }
+            apply_splits(session.date_ordinal);
 
             // Corporate actions retire the original security, independently of T+1 signals.
             // Cash consideration is a receivable at the open and spendable only after close.
@@ -2477,16 +2723,25 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 if (dataset.symbols.at(symbol_id) != merger.symbol) {
                     throw std::invalid_argument("merger settlement symbol differs from held security");
                 }
+                const bool sale = merger.kind != "cash";
+                const char* reason = merger.kind == "otc" ? "otc_stock_liquidation"
+                    : sale ? "merger_stock_liquidation" : "merger_cash_settlement";
                 const SignalRecord settlement{
                     -1, instrument, session.timestamp_us, symbol_id, Action::Sell,
                     std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
-                    0, true, merger.stock ? "merger_stock_liquidation" : "merger_cash_settlement"
+                    0, true, reason
                 };
+                if (batch) batch->events.push_back({device_id(instrument), sale ? 3. : 4.,
+                    merger.price, merger.cash_component});
+                const double deferred = position->second.quantity * merger.cash_component;
                 const double proceeds = close_position(
                     state, session, settlement, symbol_id, merger.price, session.timestamp_us,
-                    merger.stock ? costs : CostConfig{0.0, 0.0, 0.0}
+                    sale ? costs : CostConfig{0.0, 0.0, 0.0}, merger.cash_component
                 );
-                if (merger.stock) cash += proceeds;
+                if (sale) {
+                    cash += proceeds - deferred;
+                    cash_due_at_close += deferred;
+                }
                 else cash_due_at_close += proceeds;
             }
 
@@ -2497,6 +2752,7 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                     ++iterator;
                     continue;
                 }
+                if (batch) batch->events.push_back({device_id(iterator->first), 2.});
                 const double stale = iterator->second.quantity * last_marks[iterator->first];
                 result->delisting_zero_write_off += stale;
                 last_marks.erase(iterator->first);
@@ -2504,13 +2760,21 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
             }
 
             std::map<std::int64_t, double> execution_marks;
-            for (const auto& [instrument, position] : positions) {
-                const auto row = rows.find(instrument);
-                const std::optional<double> open = row == rows.end()
-                    ? std::nullopt : finite(dataset.floats.at(row->second, kOpen));
-                execution_marks[instrument] = open ? *open : last_marks[instrument];
+            {
+                for (const auto& [instrument, position] : positions) {
+                    const auto row = rows.find(instrument);
+                    const std::optional<double> open = row == rows.end()
+                        ? std::nullopt : finite(dataset.floats.at(row->second, kOpen));
+                    execution_marks[instrument] = open ? *open : last_marks[instrument];
+                }
             }
 
+            std::size_t cursor = 0, limit = 0;
+            if (batch) {
+                pack_open(*batch, state, dataset, session, rows);
+                limit = batch->orders.size();
+                batch->fills.resize(limit);
+            }
             for (const SignalRecord& signal : pending) {
                 if (signal.action != Action::Sell) continue;
                 const auto position = positions.find(signal.instrument_id);
@@ -2518,46 +2782,30 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 if (position == positions.end() || row == rows.end()) continue;
                 const std::optional<double> mark = finite(dataset.floats.at(row->second, kOpen));
                 if (!mark) continue;
-                cash += close_position(
+                const double proceeds = close_position(
                     state, session, signal,
                     static_cast<std::int32_t>(dataset.integers.at(row->second, kSymbolId)),
                     *mark, dataset.integers.at(row->second, kTimestampUs), costs
                 );
+                cash += proceeds;
+                if (batch) {
+                    batch->fills.at(cursor++) = {result->trade_quantity.back(), result->trade_price.back(),
+                        result->trade_fee.back(), result->trade_gross_notional.back(),
+                        result->trade_slippage_cost.back(), proceeds, cash, 1.};
+                }
                 execution_marks.erase(signal.instrument_id);
             }
 
             const double equity_before = cash + cash_due_at_close + gross_exposure(positions, execution_marks);
-            std::vector<const SignalRecord*> buys;
-            std::map<std::pair<std::int64_t, std::string>, const SignalRecord*> staged_buys;
+            // One decision per instrument. BUY ranks are unique and contiguous on signal day.
+            std::vector<const SignalRecord*> buys(pending.size(), nullptr);
             for (const SignalRecord& signal : pending) {
-                if (signal.action != Action::Buy) continue;
-                if (!signal.pattern_setup) {
-                    buys.push_back(&signal);
-                    continue;
-                }
-                const auto key = std::pair(signal.instrument_id, signal.pattern_setup->setup_id);
-                const auto found = staged_buys.find(key);
-                if (found == staged_buys.end()
-                    || found->second->pattern_setup->stage_index < signal.pattern_setup->stage_index) {
-                    staged_buys[key] = &signal;
+                if (signal.action == Action::Buy && signal.passes_threshold) {
+                    buys[signal.strength_rank - 1] = &signal;
                 }
             }
-            for (const auto& [key, signal] : staged_buys) buys.push_back(signal);
-            std::sort(buys.begin(), buys.end(), [&dataset](const SignalRecord* left, const SignalRecord* right) {
-                return std::tuple(
-                    left->strength_rank == 0 ? std::numeric_limits<std::int32_t>::max() : left->strength_rank,
-                    -left->strength_score,
-                    left->instrument_id,
-                    dataset.symbols[static_cast<std::size_t>(left->symbol_id)]
-                ) < std::tuple(
-                    right->strength_rank == 0 ? std::numeric_limits<std::int32_t>::max() : right->strength_rank,
-                    -right->strength_score,
-                    right->instrument_id,
-                    dataset.symbols[static_cast<std::size_t>(right->symbol_id)]
-                );
-            });
             for (const SignalRecord* signal : buys) {
-                if (!signal->passes_threshold) continue;
+                if (!signal) continue;
                 const auto event_gate = state.event_risk.find({signal->date_ordinal, signal->instrument_id});
                 if (event_gate != state.event_risk.end() && std::any_of(
                         event_gate->second.ranges.begin(), event_gate->second.ranges.end(),
@@ -2571,8 +2819,6 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                     if (!signal->pattern_setup || !position->second.pattern_setup
                         || signal->pattern_setup->setup_id != position->second.pattern_setup->setup_id
                         || signal->pattern_setup->stage_index < position->second.pattern_setup->stage_index) continue;
-                } else if (positions.size() >= static_cast<std::size_t>(strategy.max_positions)) {
-                    continue;
                 }
                 const auto row = rows.find(signal->instrument_id);
                 if (row == rows.end()) continue;
@@ -2581,10 +2827,13 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 const double current_quantity = position == positions.end() ? 0.0 : position->second.quantity;
                 const double target_fraction = signal->pattern_setup
                     ? signal->pattern_setup->stage_target_pct : 1.0;
-                const double desired = equity_before * strategy.position_size_pct * target_fraction;
+                auto* fill = batch ? &batch->fills.at(cursor++) : nullptr;
+                if (position == positions.end() && positions.size() >= static_cast<std::size_t>(strategy.max_positions))
+                    continue;
+                const double desired = equity_before * strategy.position_size_pct * target_fraction * signal->budget_scale
+                    * execution_profile::opening_scale(signal->profile_close, signal->profile_atr, *mark);
                 const double incremental = std::max(desired - current_quantity * *mark, 0.0);
-                const double target = std::min(cash, incremental);
-                BuyEstimate order = estimate_buy(target, *mark, costs);
+                BuyEstimate order = estimate_buy(std::min(cash, incremental), *mark, costs);
                 double cash_out = order.notional + order.fee;
                 if (order.quantity <= 0.0 || cash_out <= 0.0 || cash_after_debit(cash, cash_out) < 0.0) continue;
                 if (strategy.kind == StrategyKind::SupportResistance) {
@@ -2618,6 +2867,7 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                         }
                     }
                     if (!rejection_reason.empty()) {
+                        if (fill) (*fill)[7] = 2.;
                         if (!signal->support_entry_channel || !signal->support_setup_kind) {
                             throw std::runtime_error(
                                 "support/resistance BUY signal is missing typed execution state"
@@ -2646,6 +2896,7 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 const double new_average = (
                     current_quantity * current_average + order.quantity * order.price
                 ) / new_quantity;
+                if (fill) *fill = {order.quantity, order.price, order.fee, order.notional, slippage, new_average, cash, 1.};
                 if (position == positions.end()) {
                     Position created{
                         new_quantity, new_average,
@@ -2663,9 +2914,9 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                     position->second.pattern_setup = signal->pattern_setup;
                 }
                 position->second.entry_history_json.push_back(entry_history_item(*signal));
-                position->second.entry_signal_features_json = build_merged_entry_signal_features_json(
-                    signal->metadata_json, position->second.entry_history_json
-                );
+                position->second.entry_signal_features_json = result->store(build_merged_entry_signal_features_json(
+                    result->signal_metadata_json.at(signal->metadata_index), position->second.entry_history_json
+                ));
                 if (strategy.kind == StrategyKind::SupportResistance) {
                     position->second.support_entry_signal_features = support_resistance::object({
                         {"support_resistance", signal->support_metadata},
@@ -2689,18 +2940,21 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 );
             }
 
-            std::vector<SignalRecord> current;
+            if (cursor != limit) throw std::runtime_error("Device fill count mismatch");
+            // All orders from the previous session have been processed.
+            pending.clear();
             const std::size_t session_rows = static_cast<std::size_t>(
                 session.end - session.begin
             );
-            current.reserve(session_rows);
+            pending.reserve(session_rows);
             std::vector<const Position*> position_views(session_rows, nullptr);
-            std::vector<PatternState*> day_pattern_states(session_rows, nullptr);
+            std::vector<PatternState*> day_pattern_states(is_pattern_strategy(strategy) ? session_rows : 0, nullptr);
             std::vector<support_resistance::SymbolState*> day_support_states(
-                session_rows,
+                strategy.kind == StrategyKind::SupportResistance ? session_rows : 0,
                 nullptr
             );
             for (py::ssize_t row = session.begin; row < session.end; ++row) {
+                if (dataset.before_listing(row)) continue;
                 const std::int64_t instrument = dataset.integers.at(row, kInstrumentId);
                 const auto position = positions.find(instrument);
                 const std::size_t offset = static_cast<std::size_t>(row - session.begin);
@@ -2711,7 +2965,8 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                     day_support_states[offset] = &support_states.at(instrument);
                 }
             }
-            std::vector<std::optional<SignalRecord>> decisions(session_rows);
+            decisions.clear();
+            decisions.resize(session_rows);
             const SteadyClock::time_point signal_started = SteadyClock::now();
             const bool parallel = executor.for_each(
                 session.begin,
@@ -2720,6 +2975,18 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                     const std::size_t offset = static_cast<std::size_t>(
                         row - session.begin
                     );
+                    if (dataset.before_listing(row)) return;
+                    auto* probe = batch && input->signals ? &batch->signals[offset] : nullptr;
+                    SignalInputs evidence;
+                    if (probe) {
+                        if (const auto* held = position_views[offset]) {
+                            probe->average = held->average_entry_price;
+                            probe->age = double(std::max<std::int64_t>(0, state.formal_session_count
+                                + static_cast<std::int64_t>(day) - held->entry_session));
+                        }
+                        if (universe_policy && universe_exclusions[offset] != UniverseExclusion::None)
+                            probe->flags |= 1;
+                    }
                     std::optional<SignalRecord> decision;
                     if (is_pattern_strategy(strategy)) {
                         PatternState& state = *day_pattern_states[offset];
@@ -2729,9 +2996,14 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                             dataset_pattern_bar(dataset, row)
                         );
                         decision = evaluate_pattern_signal(
-                            dataset, row, strategy, state,
-                            position_views[offset], session.session_index
+                            dataset, row, strategy, signal_config_json, state,
+                            position_views[offset], session.session_index, probe ? &evidence : nullptr
                         );
+                        if (probe && decision && !decision->strength_components.empty()) {
+                            evidence.add(decision->strength_components);
+                            evidence.selected = 1;
+                            if (decision->pattern_setup->stage_index == 1) probe->flags |= 8;
+                        }
                     } else if (strategy.kind == StrategyKind::SupportResistance) {
                         decision = evaluate_support_resistance_signal(
                             dataset,
@@ -2742,7 +3014,7 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                             session.session_index,
                             *day_support_states[offset],
                             true,
-                            support_events.at(dataset.integers.at(row, kInstrumentId))
+                            support_events.at(dataset.integers.at(row, kInstrumentId)), probe ? &evidence : nullptr
                         );
                     } else {
                         decision = evaluate_signal(
@@ -2752,10 +3024,14 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                             session.session_index
                         );
                     }
+                    if (probe && (!evidence.setups.empty() || (probe->age >= 0.
+                            && (strategy.pattern || strategy.kind == StrategyKind::SupportResistance))))
+                        probe->inputs = std::make_unique<SignalInputs>(std::move(evidence));
                     const auto event_gate = state.event_risk.find({session.date_ordinal,
                         dataset.integers.at(row, kInstrumentId)});
                     if (event_gate != state.event_risk.end()) {
                         const auto& gate = event_gate->second;
+                        if (probe) probe->flags |= (gate.exit_position ? 2 : 0) | (gate.block_entry ? 4 : 0);
                         if (position_views[offset] && gate.exit_position
                                 && (!decision || decision->action != Action::Sell)) {
                             decision = SignalRecord{session.session_index,
@@ -2784,60 +3060,62 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                         && universe_exclusions[offset] != UniverseExclusion::None) {
                         return;
                     }
+                    apply_execution_profile(strategy, dataset, row, session.date_ordinal, *decision);
                     decisions[offset] = std::move(decision);
                 }
             );
             result->signal_generation_ms += elapsed_milliseconds(signal_started);
             if (parallel) ++result->parallel_sessions;
             else ++result->serial_sessions;
-            for (std::optional<SignalRecord>& decision : decisions) {
-                if (decision) current.push_back(std::move(*decision));
-            }
             std::vector<SignalRecord*> entries;
-            for (SignalRecord& signal : current) {
+            for (std::optional<SignalRecord>& decision : decisions) {
+                if (!decision) continue;
+                SignalRecord& signal = pending.emplace_back(std::move(*decision));
                 result->event_risk_blocked_entries += signal.event_risk_blocked;
                 result->event_risk_exit_signals += signal.event_risk_exit;
                 if (signal.action == Action::Buy) entries.push_back(&signal);
             }
             std::sort(entries.begin(), entries.end(), [&dataset](const SignalRecord* left, const SignalRecord* right) {
                 return std::tuple(
-                    -left->strength_score,
+                    -left->profile_rank.value_or(left->strength_score),
                     left->instrument_id,
-                    dataset.symbols[static_cast<std::size_t>(left->symbol_id)]
+                    std::string_view(dataset.symbols[static_cast<std::size_t>(left->symbol_id)])
                 ) < std::tuple(
-                    -right->strength_score,
+                    -right->profile_rank.value_or(right->strength_score),
                     right->instrument_id,
-                    dataset.symbols[static_cast<std::size_t>(right->symbol_id)]
+                    std::string_view(dataset.symbols[static_cast<std::size_t>(right->symbol_id)])
                 );
             });
             for (std::size_t index = 0; index < entries.size(); ++index) {
                 entries[index]->strength_rank = static_cast<std::int32_t>(index + 1);
             }
-            for (SignalRecord& signal : current) {
-                const std::string strength_json = build_strength_json(signal, strategy);
-                signal.strength_json = strength_json;
+            for (SignalRecord& signal : pending) {
+                if (batch && input->signals) {
+                    auto& s = batch->signals.at(signal.dataset_row - session.begin);
+                    const bool buy = signal.action == Action::Buy;
+                    s.expected = {double(signal.action), buy ? signal.strength_score : 0.,
+                        double(signal.passes_threshold), double(signal.strength_rank),
+                        buy && s.inputs ? double(s.inputs->selected) : 0.,
+                        buy ? signal.profile_rank.value_or(signal.strength_score) : 0.};
+                }
+                signal.strength_json = build_strength_json(signal, strategy);
                 if (is_pattern_strategy(strategy)
                     || strategy.kind == StrategyKind::SupportResistance) {
-                    signal.metadata_json = append_strength_json(signal.metadata_json, strength_json);
+                    append_strength_json(signal.metadata_json, signal.strength_json);
                 } else {
                     signal.metadata_json = build_signal_metadata_json(
-                        dataset, signal, strategy, strength_json
+                        dataset, signal, strategy, signal_config_json
                     );
                 }
                 if (!signal.event_risk_json.empty()) {
                     signal.metadata_json.pop_back();
                     if (signal.metadata_json != "{") signal.metadata_json += ",";
-                    signal.metadata_json += "\"event_risk\":" + signal.event_risk_json + "}";
-                }
-                if (signal.action == Action::Buy) {
-                    signal.entry_signal_features_json = build_entry_signal_features_json(
-                        signal.metadata_json, strength_json,
-                        signal.pattern_setup_json.empty() ? "{}" : signal.pattern_setup_json
-                    );
+                    signal.metadata_json += "\"event_risk\":";
+                    signal.metadata_json += signal.event_risk_json;
+                    signal.metadata_json.push_back('}');
                 }
                 append_signal(*result, signal);
             }
-            pending = std::move(current);
 
             for (auto& [instrument, position] : positions) {
                 const auto row = rows.find(instrument);
@@ -2857,6 +3135,8 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
             peak_equity = std::max(peak_equity, equity);
             const double drawdown = peak_equity <= 0.0 ? 0.0 : (peak_equity - equity) / peak_equity;
             result->max_drawdown = std::max(result->max_drawdown, drawdown);
+            if (batch) batch->close = {cash, exposure, equity, peak_equity, drawdown,
+                static_cast<double>(positions.size()), result->max_drawdown, 0.};
             result->equity_session_index.push_back(session.session_index);
             result->equity_timestamp_us.push_back(session.timestamp_us);
             result->equity_cash.push_back(cash);
@@ -2879,9 +3159,9 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                 );
             }
             result->equity_positions_json.push_back(
-                positions_json(dataset, positions, last_marks)
+                result->store(positions_json(dataset, positions, last_marks))
             );
-            result->equity_metrics_json.push_back(snapshot_metrics_json(*result));
+            result->equity_metrics_json.push_back(result->store(snapshot_metrics_json(*result)));
 
             if (has_control_callback) {
                 py::gil_scoped_acquire acquire;
@@ -2893,10 +3173,15 @@ void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
                     throw BacktestCancelled("native backtest cancellation requested");
                 }
             }
+            if (block && (block->size() == block_sessions || day + 1 == sessions.size())) co_yield 0;
         }
     }
     state.formal_session_count += static_cast<std::int64_t>(sessions.size());
     result->trading_days = state.formal_session_count;
+}
+
+void consume_native_backtest(BacktestState& state, DatasetView& dataset) {
+    advance_account(state, dataset, nullptr).done();
 }
 
 std::shared_ptr<KernelResult> finish_native_backtest(BacktestState& state) {
@@ -2949,7 +3234,7 @@ std::shared_ptr<KernelResult> finish_native_backtest(BacktestState& state) {
                 );
                 result->support_event_lower_price.push_back(event.lower_price);
                 result->support_event_upper_price.push_back(event.upper_price);
-                result->support_event_json.push_back(std::move(event.payload_json));
+                result->support_event_json.push_back(result->store(event.payload_json));
             }
             for (const auto& event : state.events) {
                 SupportAuditRecord record = support_audit_record(event);
@@ -2968,18 +3253,18 @@ std::shared_ptr<KernelResult> finish_native_backtest(BacktestState& state) {
                 );
                 result->support_event_lower_price.push_back(record.lower_price);
                 result->support_event_upper_price.push_back(record.upper_price);
-                result->support_event_json.push_back(std::move(record.payload_json));
+                result->support_event_json.push_back(result->store(record.payload_json));
             }
             support_events.erase(instrument);
             for (const support_resistance::JsonObject& version : state.zone_versions) {
                 result->support_zone_instrument_id.push_back(instrument);
                 result->support_zone_symbol_id.push_back(symbol_id);
-                result->support_zone_version_json.push_back(support_resistance::json(version));
+                result->support_zone_version_json.push_back(result->store(support_resistance::json(version)));
             }
             for (const support_resistance::JsonObject& version : state.regime_versions) {
                 result->support_regime_instrument_id.push_back(instrument);
                 result->support_regime_symbol_id.push_back(symbol_id);
-                result->support_regime_version_json.push_back(support_resistance::json(version));
+                result->support_regime_version_json.push_back(result->store(support_resistance::json(version)));
             }
             checkpoint(total - support_states.size());
         }
@@ -3125,14 +3410,103 @@ py::array_t<T> vector_view(const py::object& owner, std::vector<T>& values) {
     return result;
 }
 
+#include "portfolio_signals.hpp"
+
 struct JsonColumn {
     std::shared_ptr<KernelResult> owner;
-    const std::vector<std::string>* values;
+    const std::vector<std::string_view>* values;
 };
 
 }  // namespace
 
 void bind_backtest(py::module_& module) {
+    module.def("consume_exact_batch", [](const std::vector<std::shared_ptr<BacktestState>>& accounts,
+                                         const py::object& dataset, const py::object& execute, int workers, int block_sessions,
+                                         const py::object& signals) {
+        if (accounts.empty()) throw std::invalid_argument("Empty batch");
+        auto view = parse_dataset(dataset);
+        if (workers < 1 || workers > 16) throw std::invalid_argument("Invalid account workers");
+        if (block_sessions < 1 || block_sessions > 64) throw std::invalid_argument("Invalid settlement block");
+        const bool device = !execute.is_none();
+        if (device && !PyCallable_Check(execute.ptr())) throw std::invalid_argument("Invalid device callback");
+        BatchInput input;
+        input.signals = !signals.is_none();
+        if (input.signals && (!device || !PyCallable_Check(signals.ptr())))
+            throw std::invalid_argument("Invalid signal callback");
+        std::vector<AccountBlock> slots(device ? accounts.size() : 0);
+        std::vector<AccountRun> runs;
+        std::set<BacktestState*> unique;
+        for (const auto& state : accounts) {
+            if (!state || !unique.insert(state.get()).second) throw std::invalid_argument("Invalid batch account");
+            if (state->universe_policy && (view.asset_types.empty() || view.exchanges.empty()))
+                throw std::invalid_argument("Missing dynamic universe dictionaries");
+            if (state->start_ordinal != accounts.front()->start_ordinal || state->end_ordinal != accounts.front()->end_ordinal
+                || state->last_date_ordinal != accounts.front()->last_date_ordinal
+                || state->all_session_count != accounts.front()->all_session_count
+                || state->history_by_instrument != accounts.front()->history_by_instrument)
+                throw std::invalid_argument("Batch windows differ");
+        }
+        for (std::size_t i = 0; i < accounts.size(); ++i) {
+            runs.push_back(advance_account(*accounts[i], view, device ? &slots[i] : nullptr, &input, block_sessions));
+            runs.back().done();
+        }
+        if (runs.front().done()) return;
+        bool reset = accounts.front()->formal_session_count == 0;
+        const auto concurrency = accounts.front()->requested_thread_count > 1 ? 1 : workers;
+        const auto lanes = std::min<std::size_t>(concurrency, accounts.size());
+        // Only advance speculative accounts. Observable control callbacks must
+        // still run in lockstep with the device, including on cancellation.
+        const bool pipeline = input.signals && std::all_of(accounts.begin(), accounts.end(),
+            [](const auto& state) { return state->control_callback.is_none(); });
+        DayParallelExecutor executor(lanes + pipeline);
+        std::vector<AccountBlock> previous(pipeline ? accounts.size() : 0);
+        auto verify = [&](auto& blocks) {
+            if (input.signals) check_signals(blocks, signals);
+            settle_block(blocks, py::reinterpret_borrow<py::function>(execute), reset);
+            reset = false;
+        };
+        for (;;) {
+            {
+                py::gil_scoped_release release;
+                // One task per lane. Lane zero stays on the calling thread
+                // (CUDA context owner). The join also drains the final block.
+                executor.for_each(0, executor.thread_count(), [&](std::size_t lane) {
+                    if (pipeline && lane == 0) {
+                        if (!previous.front().empty()) {
+                            py::gil_scoped_acquire acquire;
+                            verify(previous);
+                        }
+                        return;
+                    }
+                    const auto first = lane - pipeline;
+                    for (auto i = first * runs.size() / lanes; i < (first + 1) * runs.size() / lanes; ++i)
+                        runs[i].handle.resume();
+                }, 1);
+            }
+            const bool done = runs.front().done();
+            for (const auto& run : runs)
+                if (run.done() != done) throw std::logic_error("Account calendars differ");
+            if (done) break;
+            if (!device) throw std::logic_error("Unexpected CPU suspension");
+            if (pipeline) {
+                // Coroutines hold pointers to slots[i], so swap the owned
+                // records, never the outer vectors or the coroutine targets.
+                for (std::size_t i = 0; i < slots.size(); ++i) previous[i].swap(slots[i]);
+            } else {
+                verify(slots);
+            }
+        }
+    }, py::arg("accounts"), py::arg("dataset"), py::arg("execute"), py::arg("workers") = 1, py::arg("block_sessions") = 16, py::arg("signals") = py::none());
+    module.def("opening_budget_scale", &execution_profile::opening_scale);
+    py::class_<PortfolioSignals>(module, "PortfolioSignals")
+        .def(py::init<>())
+        .def("add_period", &PortfolioSignals::add_period)
+        .def("reset", &PortfolioSignals::reset)
+        .def("open", &PortfolioSignals::open)
+        .def("fill", &PortfolioSignals::fill)
+        .def("opening_scale", &PortfolioSignals::opening_scale)
+        .def("support_limit", &PortfolioSignals::support_limit)
+        .def("close", &PortfolioSignals::close);
     module.attr("EVENT_RISK_POLICY_VERSION") = "event-risk-v1";
     py::register_exception<BacktestCancelled>(module, "BacktestCancelledError");
     py::class_<JsonColumn>(module, "JsonColumn")
@@ -3148,6 +3522,7 @@ void bind_backtest(py::module_& module) {
         }, py::keep_alive<0, 1>())
         .def("tolist", [](const JsonColumn& column) { return py::cast(*column.values); });
     py::class_<KernelResult, std::shared_ptr<KernelResult>>(module, "KernelResult")
+        .def("same_ledger", &same_ledger, py::call_guard<py::gil_scoped_release>())
         .def_property_readonly("summary", [](py::object owner) {
             const KernelResult& value = owner.cast<const KernelResult&>();
             py::dict result;
@@ -3170,6 +3545,7 @@ void bind_backtest(py::module_& module) {
         .def_property_readonly("performance", [](const KernelResult& value) {
             py::dict result;
             result["thread_count"] = value.intra_run_threads;
+            result["ledger_text_bytes"] = value.text_bytes;
             result["parallel_sessions"] = value.parallel_sessions;
             result["serial_sessions"] = value.serial_sessions;
             result["warmup_ms"] = value.warmup_ms;

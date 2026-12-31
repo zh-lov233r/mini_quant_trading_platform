@@ -70,6 +70,24 @@ class ColumnarLoaderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wire_values(path, count)
 
+    def test_cache_publish_retries_transient_windows_handle(self):
+        import os
+        replace = os.replace
+        error = PermissionError("file in use")
+        error.winerror = 32
+        attempts = []
+
+        def publish(source, target):
+            attempts.append(target)
+            if len(attempts) == 1:
+                raise error
+            replace(source, target)
+
+        with tempfile.TemporaryDirectory() as root, patch("os.replace", side_effect=publish):
+            cache = PreparedDatasetCache(Path(root))
+            cache.build({"case": "retry"}, row_count=0, writer=lambda dataset: {})
+            self.assertIsNotNone(cache.open({"case": "retry"}))
+
     def test_empty_shard_is_cacheable_and_invalidated_with_parent(self):
         with tempfile.TemporaryDirectory() as root:
             parent = PreparedDatasetCache(Path(root))

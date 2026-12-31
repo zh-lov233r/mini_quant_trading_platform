@@ -2,6 +2,8 @@
 
 [中文](signal-center.zh-CN.md) · [Documentation index](README.md)
 
+New families have no current version before first publication. Verification, admission to `main` and tagging preserve the current selection. Preview following plans in [Strategy versions](strategy-versions.md) and confirm publication or republication separately. A changed selection or plan requires a fresh preview. Retries of queued jobs and fixed plans use their original snapshots. Publication does not enable tasks, portfolios or orders.
+
 ## Workflows
 
 Open `/signals` in the default **Manual scan** mode, choose one market, a universe (full market or basket) and multiple saved strategy instances. Check **Create scheduled task** to configure a daily task; uncheck it to return to a one-off scan. Switching modes preserves common inputs and translates strategy selection between instance IDs and current family identities. A strategy-type filter changes visible choices without clearing selections; the selected count covers all types. An explicit historical session is optional when a valid market completion marker exists. Scanning freezes the basket's instrument identities, strategy versions, normalized parameters and algorithm revisions. The page confirms that a manual scan was submitted, then leaves processing to the worker. It does not show scan history, progress, results, or a manual report action. A manual scan never creates a report or sends email automatically.

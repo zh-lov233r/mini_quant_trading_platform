@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, Literal, Optional
+from typing import Annotated, Any, Dict, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.core.db import get_db
+from src.codex.security import require_browser
+from src.services import strategy_history as journal
+from src.schemas.strategy_history import (AdmitInput, HistoryOut, MergeInput, PreviewInput, PreviewOut,
+    RefInput, ReleaseInput, ReplayOut, RevertInput, RunInput, StrategyVersionCreate, UpgradeInput)
 from src.schemas.dashboard import DashboardStrategyEvidence
 from src.schemas.strategy_families import StrategyOut, StrategyFamilyPage, StrategyUsageOut
 from src.services.strategy_family_service import list_strategy_families, strategy_output, strategy_usage
@@ -46,8 +51,6 @@ from src.services.strategy_service import (
     StrategyNameConflictError,
     create_independent_strategy,
     create_strategy_version,
-    derive_strategy_version,
-    set_current_strategy,
     load_feature_support,
     validate_strategy_params,
 )
@@ -82,15 +85,18 @@ class StrategyCloneCreate(BaseModel):
     params: Dict[str, Any] = Field(..., description="基于来源策略修改后的参数")
 
 
-class StrategyVersionCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    description: str | None = Field(default=None, max_length=500)
-    params: Dict[str, Any]
-
-
 class StrategyStatusUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["draft", "active", "archived"]
+
+
+class ResearchPreset(BaseModel):
+    key: str
+    grade: Literal["A", "B", "C", "D"]
+    label_zh: str
+    label_en: str
+    scale: dict[str, float]
+    values: dict[str, float | int | str | bool]
 
 
 class StrategyCatalogItem(BaseModel):
@@ -102,6 +108,7 @@ class StrategyCatalogItem(BaseModel):
     required_features: list[str]
     algorithm_revision: int | None
     history_length: int = 0
+    research_presets: list[ResearchPreset] = Field(default_factory=list)
 
 
 class TrendIndicatorSupportOut(BaseModel):
@@ -578,27 +585,98 @@ def get_strategy_usage(strategy_id: UUID, limit: int = Query(20, ge=1, le=50), d
         raise HTTPException(404, detail=str(exc)) from exc
 
 
-@router.post("/{strategy_id}/versions", response_model=StrategyOut, status_code=201)
-def create_version(strategy_id: UUID, payload: StrategyVersionCreate, db: Session = Depends(get_db),
-                   idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128)):
-    if db.get(Strategy, strategy_id) is None:
-        raise HTTPException(404, detail="strategy not found")
+def _transition(db, identity, action, payload, key):
     try:
-        return _to_strategy_out(derive_strategy_version(db, strategy_id, params=payload.params,
-            description=payload.description, idempotency_key=idempotency_key))
+        result = journal.change(db, identity, action, payload, key)
+        db.commit()
+        return result
+    except LookupError as exc:
+        db.rollback()
+        raise HTTPException(404, detail=str(exc)) from exc
+    except (StrategyCreateConflictError, IntegrityError) as exc:
+        db.rollback()
+        raise HTTPException(409, detail="concurrent_change" if isinstance(exc, IntegrityError) else str(exc)) from exc
     except ValueError as exc:
         db.rollback()
         raise HTTPException(422, detail=str(exc)) from exc
-    except StrategyCreateConflictError as exc:
+    except ResearchError as exc:
         db.rollback()
+        raise HTTPException(exc.status, detail=exc.payload()) from exc
+
+
+VersionKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
+Browser = [Depends(require_browser)]
+
+
+@router.get("/{strategy_id}/history", response_model=HistoryOut)
+def version_history(strategy_id: UUID, db: Session = Depends(get_db)):
+    try:
+        return journal.Family(db, journal.get_version(db, strategy_id)).history()
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+
+@router.post("/{strategy_id}/merge-preview", response_model=PreviewOut, dependencies=Browser)
+def preview_merge(strategy_id: UUID, payload: PreviewInput, request: Request, db: Session = Depends(get_db)):
+    try:
+        target = journal.get_version(db, strategy_id)
+        preview = journal.Family(db, target).preview(payload.branch)
+        if payload.ai:
+            from src.services.strategy_merge_advice import advise
+            language = "Chinese" if "zh" in request.headers.get("accept-language", "") else "English"
+            return advise(preview, target.strategy_type, language)
+        return preview
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except StrategyCreateConflictError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
 
 
-@router.post("/{strategy_id}/set-current", response_model=StrategyOut)
-def select_current_version(strategy_id: UUID, db: Session = Depends(get_db)):
-    if db.get(Strategy, strategy_id) is None:
-        raise HTTPException(404, detail="strategy not found")
-    return _to_strategy_out(set_current_strategy(db, strategy_id))
+@router.post("/{strategy_id}/versions", response_model=StrategyOut, dependencies=Browser, status_code=201)
+def create_version(strategy_id: UUID, payload: StrategyVersionCreate, idempotency_key: VersionKey, db: Session = Depends(get_db)):
+    return _transition(db, strategy_id, "commit", payload, idempotency_key)
+
+
+@router.post("/{strategy_id}/refs", response_model=dict[str, bool], dependencies=Browser)
+def create_reference(strategy_id: UUID, payload: RefInput, idempotency_key: VersionKey, db: Session = Depends(get_db)):
+    return _transition(db, strategy_id, "refs", payload, idempotency_key)
+
+
+@router.post("/{strategy_id}/upgrade", response_model=StrategyOut, dependencies=Browser)
+def upgrade_version(strategy_id: UUID, payload: UpgradeInput, idempotency_key: VersionKey, db: Session = Depends(get_db)):
+    return _transition(db, strategy_id, "upgrade", payload, idempotency_key)
+
+
+@router.post("/{strategy_id}/revert", response_model=StrategyOut, dependencies=Browser)
+def revert_version(strategy_id: UUID, payload: RevertInput, idempotency_key: VersionKey, db: Session = Depends(get_db)):
+    return _transition(db, strategy_id, "revert", payload, idempotency_key)
+
+
+@router.post("/{strategy_id}/merge", response_model=StrategyOut, dependencies=Browser)
+def merge_version(strategy_id: UUID, payload: MergeInput, idempotency_key: VersionKey, db: Session = Depends(get_db)):
+    return _transition(db, strategy_id, "merge", payload, idempotency_key)
+
+
+@router.post("/{strategy_id}/admit", response_model=StrategyOut, dependencies=Browser)
+def admit_version(strategy_id: UUID, payload: AdmitInput, idempotency_key: VersionKey, db: Session = Depends(get_db)):
+    return _transition(db, strategy_id, "admit", payload, idempotency_key)
+
+
+@router.post("/{strategy_id}/verify", response_model=ReplayOut, dependencies=Browser)
+def verify_version(strategy_id: UUID, payload: RunInput, idempotency_key: VersionKey, db: Session = Depends(get_db)):
+    return _transition(db, strategy_id, "verify", payload, idempotency_key)
+
+
+@router.post("/{strategy_id}/replay", response_model=ReplayOut, dependencies=Browser)
+def replay_version(strategy_id: UUID, payload: RunInput, idempotency_key: VersionKey, db: Session = Depends(get_db)):
+    return _transition(db, strategy_id, "replay", payload, idempotency_key)
+
+
+@router.post("/{strategy_id}/set-current", response_model=StrategyOut, dependencies=Browser)
+def select_current_version(strategy_id: UUID, payload: ReleaseInput, idempotency_key: VersionKey, db: Session = Depends(get_db)):
+    return _transition(db, strategy_id, "publish", payload, idempotency_key)
 
 
 @router.patch("/{strategy_id}/status", response_model=StrategyOut)
@@ -617,6 +695,11 @@ def update_strategy_status(strategy_id: UUID, payload: StrategyStatusUpdate, db:
 
 
 def _has_version_references(db, strategy):
+    from src.models.tables import StrategyVersionEvent
+    if db.scalar(select(StrategyVersionEvent.id).where(
+            (StrategyVersionEvent.strategy_id == strategy.id) |
+            (StrategyVersionEvent.second_parent_id == strategy.id)).limit(1)):
+        return True
     from src.research.project_asset_models import ProjectStrategyLink
     if db.scalar(select(ProjectStrategyLink.strategy_id).where(ProjectStrategyLink.strategy_id == strategy.id).limit(1)):
         return True

@@ -284,9 +284,81 @@ class BacktestDeleteApiTests(unittest.TestCase):
         self.make_run()
         self.db.commit()
 
-        page = list_backtests(db=self.db, strategy_id=self.strategy.id, mode="backtest",
-                              status_filter=None, limit=1, offset=0)
-        self.assertEqual([run.id for run in page], [visible.id])
+        for strategy_id in (self.strategy.id, None):
+            page = list_backtests(db=self.db, strategy_id=strategy_id, mode="backtest",
+                                  status_filter=None, limit=1, offset=0)
+            self.assertEqual([run.id for run in page], [visible.id])
+
+    def test_later_seal_blocks_all_run_reads_and_linked_research_before_data_access(self):
+        from src.api import backtests as api
+        from src.research import backtests, service
+        from src.research.workspace import evidence_cards
+        from src.services.backtest_catalog import list_catalog
+        from src.services.research_experiment_service import list_experiments
+        from src.services.research_read_service import sealed_backtests, sealed_windows
+        visible = self.make_experiment()
+        visible.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+        reused = self.make_experiment()
+        experiment = self.make_experiment()
+        # The trading window is outside the seal. Its approved comparison is not.
+        experiment.spec = {"name": "paired", "outOfSample": {"startDate": "2025-02-01", "endDate": "2025-02-28"}}
+        run = self.make_run(source="research")
+        self.db.add(ExperimentTrial(experiment_id=experiment.id, backtest_run_id=run.id,
+            trial_key="in", ordinal=1, status="completed", sample_kind="in_sample", cost_scenario="base",
+            params={}, params_hash="a" * 64, window_start=run.window_start, window_end=run.window_end, cost_config={}))
+        self.db.add(ExperimentTrial(experiment_id=reused.id, backtest_run_id=run.id,
+            trial_key="shared", ordinal=1, status="completed", sample_kind="in_sample", cost_scenario="base",
+            params={}, params_hash="a" * 64, window_start=run.window_start, window_end=run.window_end, cost_config={}))
+        self.db.commit()
+        self.assertEqual(backtests.summary(self.db, str(run.id))["status"], "completed")
+        self.db.add(ResearchPlan(topic_id=experiment.research_topic_id, revision=1, approved_at=datetime.now(UTC),
+            spec={"sealed_holdout": {"startDate": "2025-02-28", "endDate": "2025-03-05"}}, snapshot={}))
+        self.db.commit()
+        self.assertEqual(sealed_backtests(self.db, sealed_windows(self.db)), ({run.id}, {experiment.id, reused.id}))
+        self.assertEqual(list_experiments(self.db, limit=1), [visible])
+        self.assertEqual(list_catalog(self.db, experiment_id=reused.id)["total"], 0)
+        for read in (api.get_backtest, api.get_backtest_summary, api.get_backtest_event_risk,
+                     api.get_backtest_equity, api.get_backtest_comparison_curves, api.list_backtest_signals,
+                     api.list_backtest_transactions, api.get_backtest_support_resistance):
+            with self.subTest(read=read.__name__):
+                params = {"start_date": None, "end_date": None} if read is api.get_backtest_support_resistance else {}
+                with self.assertRaises(HTTPException) as caught:
+                    read(run.id, db=self.db, **params)
+                self.assertEqual(caught.exception.status_code, 403)
+                self.assertEqual(caught.exception.detail["error_code"], "sealed_holdout")
+        with self.assertRaises(service.ResearchError) as caught:
+            backtests.summary(self.db, str(run.id))
+        self.assertEqual(caught.exception.code, "sealed_holdout")
+        cards = evidence_cards(self.db, [f"quant://backtest/{run.id}/summary", f"quant://experiment/{experiment.id}/summary"])
+        self.assertEqual([(c["status"], c["metrics"]) for c in cards], [("sealed", {}), ("sealed", {})])
+
+    def test_verification_retry_and_frozen_coverage_share_the_seal(self):
+        from src.services.research_read_service import sealed_backtests
+        experiment = self.make_experiment()
+        round_item = ExperimentRound(experiment_id=experiment.id, ordinal=1, status="completed",
+            proposal={}, validation_issues=[], result_summary={})
+        self.db.add(round_item)
+        self.db.flush()
+        old = self.make_run(source="verification")
+        latest = self.make_run(source="verification")
+        unrelated = self.make_run()
+        old.window_end = date(2025, 2, 1)
+        candidate = ExperimentCandidate(experiment_id=experiment.id, round_id=round_item.id, ordinal=1,
+            parameter_overrides={}, params={}, params_hash="f" * 64,
+            aggregate_metrics={"verification": {"status": "completed", "runId": str(latest.id)}})
+        self.db.add(candidate)
+        self.db.flush()
+        old.backtest_job.payload = {"candidate_id": str(candidate.id)}
+        self.db.commit()
+        windows = [(date(2025, 2, 1), date(2025, 2, 1))]
+        self.assertEqual(sealed_backtests(self.db, windows), ({old.id, latest.id}, {experiment.id}))
+        old.window_end = unrelated.window_end
+        experiment.run_manifest = {"preparedDataset": {"manifest": {"support_market_context": {
+            "source_date_range": ["2024-12-01", "2025-01-02"]}}}}
+        self.db.commit()
+        self.assertEqual(sealed_backtests(self.db, windows), (set(), set()))
+        self.assertEqual(sealed_backtests(self.db, [(date(2024, 12, 1), date(2024, 12, 2))]),
+                         ({old.id, latest.id}, {experiment.id}))
 
     def test_research_delete_preserves_trial_evidence_and_marks_tombstone(self) -> None:
         experiment = self.make_experiment()

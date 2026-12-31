@@ -509,7 +509,7 @@ def load_applicability_context(db, resolutions, *, position_start=None, position
     return context
 
 
-def _load(db, *, instrument_ids=None, start_date=None, end_date=None, forward_adjusted=False,
+def _load(db, *, instrument_ids=None, start_date=None, end_date=None, forward_adjusted=False, flat_start=False,
         position_instrument_ids=(), position_start=None, position_end=None, require_position_context=False) -> dict:
     """Use each caller's transaction; never commit or repair while reading."""
     sqlalchemy = isinstance(db, Session)
@@ -553,6 +553,18 @@ def _load(db, *, instrument_ids=None, start_date=None, end_date=None, forward_ad
         position_end=position_end if forward_adjusted else end_date,
         position_instrument_ids=set(position_instrument_ids) if forward_adjusted else None,
         require_position_context=require_position_context)
+    if flat_start:
+        # A newly funded simulation cannot own shares before its first observed bar.
+        # Never apply this narrowing to an existing position or a raw execution import.
+        for item in resolutions:
+            scope = item["evidence"].get("applicability") if isinstance(item.get("evidence"), dict) else None
+            if isinstance(scope, dict) and scope.get("kind") == PRELISTING_MULTICLASS:
+                identity = context.get(item["instrument_id"])
+                if identity is None or not identity["position_context_required"]:
+                    continue
+                first, start, end = identity["first_observation"], identity["position_start"], identity["position_end"]
+                if first is not None and start is not None and end is not None and start < first <= end:
+                    identity["position_start"] = first
     all_sources = sources
     excluded = []
     if forward_adjusted:
@@ -596,19 +608,20 @@ def inspect_corporate_actions(db, *, instrument_ids=None, start_date=None, end_d
     return _load(db, instrument_ids=instrument_ids, start_date=start_date, end_date=end_date)
 
 
-def inspect_forward_adjusted_actions(db, instrument_ids, *, position_instrument_ids, position_start, position_end) -> dict:
+def inspect_forward_adjusted_actions(db, instrument_ids, *, position_instrument_ids, position_start, position_end,
+                                     flat_start=False) -> dict:
     """Audit all FA/feature dependencies plus actual position-event windows.
 
     This is not a global FA/BA repair clearance: excluded events can still affect
     backward-adjusted prices. Their original sources remain fingerprinted.
     """
-    return _load(db, instrument_ids=instrument_ids, forward_adjusted=True,
+    return _load(db, instrument_ids=instrument_ids, forward_adjusted=True, flat_start=flat_start,
         position_instrument_ids=position_instrument_ids, position_start=position_start, position_end=position_end)
 
 
-def load_effective_actions(db, instrument_ids, start_date=None, end_date=None) -> list[dict]:
+def load_effective_actions(db, instrument_ids, start_date=None, end_date=None, *, flat_start=False) -> list[dict]:
     report = _load(db, instrument_ids=instrument_ids, start_date=start_date, end_date=end_date,
-                   require_position_context=True)
+                   require_position_context=True, flat_start=flat_start)
     if report["issues"]:
         raise CorporateActionResolutionError(report["issues"])
     return report["actions"]

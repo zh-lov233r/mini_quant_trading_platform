@@ -30,6 +30,15 @@ Base = declarative_base()
 JSON_VARIANT = JSONB().with_variant(JSON(), "sqlite")
 
 
+class DailyFeatureState(Base):
+    __tablename__ = "daily_feature_states"
+    instrument_id = Column(BigInteger, ForeignKey("instruments.id", ondelete="CASCADE"), primary_key=True)
+    through_date = Column(Date, nullable=False)
+    version = Column(Integer, nullable=False)
+    payload = Column(Text, nullable=False)
+    dirty = Column(Boolean, nullable=False, server_default=text("false"))
+
+
 class Instrument(Base):
     """ORM mapping for the SQL-managed security-master identity table."""
 
@@ -179,7 +188,7 @@ class Strategy(Base):
     version = Column(Integer, nullable=False, default=1)
     parent_strategy_id = Column(UUID(as_uuid=True), ForeignKey("strategies.id", ondelete="RESTRICT"))
     algorithm_revision = Column(Integer)
-    is_current = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    is_current = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     idempotency_key = Column(String(128), unique=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -317,6 +326,23 @@ class StrategyAllocation(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
     strategy = relationship("Strategy", back_populates="allocations")
+
+
+class StrategyVersionEvent(Base):
+    """An ordered family journal. The latest movement of each ref defines its tip."""
+
+    __tablename__ = "strategy_version_events"
+    id = Column(Integer, primary_key=True)
+    strategy_id = Column(UUID(as_uuid=True), ForeignKey("strategies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    second_parent_id = Column(UUID(as_uuid=True), ForeignKey("strategies.id", ondelete="RESTRICT"))
+    run_id = Column(UUID(as_uuid=True), ForeignKey("strategy_runs.id", ondelete="RESTRICT"))
+    action = Column(String(24), nullable=False)
+    ref_name = Column(String(64))
+    message = Column(String(500), nullable=False)
+    request_key = Column(String(128), unique=True, nullable=False)
+    request_hash = Column(String(64), nullable=False)
+    details = Column(JSON_VARIANT, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class StrategyRun(Base):
@@ -971,6 +997,23 @@ class ExperimentCandidate(Base):
     promoted_strategy = relationship("Strategy", foreign_keys=[promoted_strategy_id])
 
 
+class ParameterExploration(Base):
+    """One exact execution context. Trial ownership stays with the research experiment."""
+    __tablename__ = "parameter_explorations"
+    key = Column(String(64), primary_key=True)
+    trial_id = Column(UUID(as_uuid=True))
+    lab = Column(JSON_VARIANT)
+    screening = Column(JSON_VARIANT)
+    decision = Column(String(12), nullable=False, default="pending")
+    reason = Column(Text)
+    force_reason = Column(Text)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+    __table_args__ = (
+        CheckConstraint("decision IN ('pending','keep','reject','review')", name="ck_exploration_decision"),
+        CheckConstraint("(lab IS NULL) <> (trial_id IS NULL)", name="ck_exploration_source"),
+    )
+
+
 class ExperimentTrial(Base):
     __tablename__ = "experiment_trials"
     __table_args__ = (
@@ -1428,6 +1471,28 @@ class ResearchAudit(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
 
 
+class ResearchPortfolioRun(Base):
+    __tablename__ = "research_portfolio_runs"
+    __table_args__ = (
+        CheckConstraint("status IN ('queued','running','completed','failed','cancelled')",
+                        name="ck_research_portfolio_status"),
+        Index("ix_portfolio_dispatch", "status", "created_at"),
+    )
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    request_key = Column(String(128), unique=True, nullable=False)
+    source_id = Column(String(64), ForeignKey("research_portfolio_runs.id"))
+    status = Column(String(16), nullable=False, default="queued")
+    spec = Column(JSON_VARIANT, nullable=False)
+    snapshot = Column(JSON_VARIANT, nullable=False)
+    inputs = Column(String(64))
+    result = Column(JSON_VARIANT)
+    progress = Column(Integer, nullable=False, default=0)
+    error_code = Column(String(64))
+    error_detail = Column(Text)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc, onupdate=datetime_utc)
+
+
 class ResearchWorkerHeartbeat(Base):
     __tablename__ = "research_worker_heartbeat"
     id = Column(Integer, primary_key=True)
@@ -1533,3 +1598,16 @@ from src.models import corporate_actions as _corporate_action_models  # noqa: E4
 from src.knowledge import models as _knowledge_models  # noqa: E402,F401
 from src.event_risk import models as _event_risk_models  # noqa: E402,F401
 from src.research import project_asset_models as _project_asset_models  # noqa: E402,F401
+
+
+class ResearchRetention(Base):
+    """An immutable reason for retaining a candidate matrix or one exact run."""
+    __tablename__ = "research_retention"
+    __table_args__ = (CheckConstraint("(candidate_id IS NULL) <> (run_id IS NULL)"),)
+    id = Column(String(64), primary_key=True)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("experiment_candidates.id", ondelete="RESTRICT"), index=True)
+    run_id = Column(UUID(as_uuid=True), ForeignKey("strategy_runs.id", ondelete="RESTRICT"), index=True)
+    source = Column(String(16), nullable=False)
+    reason = Column(Text, nullable=False)
+    evidence = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime_utc)

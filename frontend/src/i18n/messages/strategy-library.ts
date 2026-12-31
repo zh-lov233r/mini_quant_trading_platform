@@ -18,8 +18,8 @@ export const strategyLibraryMessages = {
     backtests: "回测", researchReferences: "研究引用", paperAllocations: "Paper 分配", fixedSignalPlans: "固定版本信号任务", signalScans: "已冻结扫描",
     familyTotalHint: "每个家族只显示一行；版本数包含家族的全部版本。",
     noParent: "缺少来源版本记录",
-    unknownExplanation: "此版本的算法身份未知，仅保留规则与历史证据，不能运行或派生同族版本。",
-    unavailableExplanation: "此版本对应的算法已不可用，仅保留规则与历史证据，不能运行或派生同族版本。",
+    unknownExplanation: "此版本的算法身份未知，不能直接运行。可以升级为同族草稿，原始规则与历史证据保留。",
+    unavailableExplanation: "此版本对应的算法已不可用。可以升级为同族草稿，使用当前算法重新校验。",
     legacyCopyNote: "独立复制会在保存时使用当前已安装的算法并重新校验参数；源版本仍不可运行。",
   },
   "en-US": {
@@ -41,8 +41,8 @@ export const strategyLibraryMessages = {
     backtests: "Backtests", researchReferences: "Research references", paperAllocations: "Paper allocations", fixedSignalPlans: "Fixed-version signal tasks", signalScans: "Frozen scans",
     familyTotalHint: "Each family occupies one row; the version count includes all family versions.",
     noParent: "No parent version recorded",
-    unknownExplanation: "This version has an unknown algorithm identity. Saved rules and historical evidence remain available; it cannot run or derive a version in the same family.",
-    unavailableExplanation: "This version’s algorithm is unavailable. Saved rules and historical evidence remain available; it cannot run or derive a version in the same family.",
+    unknownExplanation: "This version has an unknown algorithm identity. Upgrade to a draft in this family to run with the installed algorithm. Original rules and evidence stay intact.",
+    unavailableExplanation: "This version’s algorithm is unavailable. Upgrade to a draft in this family to validate the parameters with the installed algorithm.",
     legacyCopyNote: "An independent copy uses the currently installed algorithm and revalidates its parameters when saved. The source version remains unavailable for execution.",
   },
 } as const;

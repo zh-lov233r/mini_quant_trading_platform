@@ -10,10 +10,20 @@ from src.services.backtest_worker_config import (
     resolve_backtest_intra_run_threads,
     resolve_backtest_worker_concurrency,
     resolve_effective_backtest_intra_run_threads,
+    strategy_thread_count,
 )
 
 
 class BacktestWorkerConfigTests(unittest.TestCase):
+    def test_small_universe_thread_budget_by_strategy(self) -> None:
+        for kind in ("trend", "mean_reversion", "momentum_breakout", "v_reversal"):
+            self.assertEqual(strategy_thread_count(kind, 512, 4), 1)
+            self.assertEqual(strategy_thread_count(kind, 513, 4), 4)
+        for kind in ("island_reversal", "double_bottom", "head_shoulders_bottom",
+                     "rounded_bottom", "support_resistance"):
+            self.assertEqual(strategy_thread_count(kind, 512, 3), 3)
+            self.assertEqual(strategy_thread_count(kind, 512, 1), 1)
+
     def test_default_is_two(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(resolve_backtest_worker_concurrency(), 2)

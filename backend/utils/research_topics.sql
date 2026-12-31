@@ -1,3 +1,25 @@
+CREATE TABLE IF NOT EXISTS research_portfolio_runs (
+	id VARCHAR(64) NOT NULL,
+	request_key VARCHAR(128) NOT NULL,
+	source_id VARCHAR(64),
+	status VARCHAR(16) NOT NULL,
+	spec JSONB NOT NULL,
+	snapshot JSONB NOT NULL,
+	inputs VARCHAR(64),
+	result JSONB,
+	progress INTEGER NOT NULL,
+	error_code VARCHAR(64),
+	error_detail TEXT,
+	created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+	updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+	PRIMARY KEY (id),
+	CONSTRAINT ck_research_portfolio_status CHECK (status IN ('queued','running','completed','failed','cancelled')),
+	UNIQUE (request_key),
+	FOREIGN KEY(source_id) REFERENCES research_portfolio_runs (id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_portfolio_dispatch ON research_portfolio_runs (status, created_at);
+
 CREATE TABLE IF NOT EXISTS research_projects (
 	id VARCHAR(64) NOT NULL,
 	is_independent BOOLEAN DEFAULT false NOT NULL,
@@ -144,6 +166,59 @@ CREATE TABLE IF NOT EXISTS research_worker_heartbeat (
 	snapshot JSONB NOT NULL,
 	PRIMARY KEY (id)
 );
+
+CREATE TABLE IF NOT EXISTS parameter_explorations (
+	key VARCHAR(64) NOT NULL,
+	trial_id UUID,
+	lab JSONB,
+	screening JSONB,
+	decision VARCHAR(12) NOT NULL,
+	reason TEXT,
+	force_reason TEXT,
+	updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	PRIMARY KEY (key),
+	CONSTRAINT ck_exploration_decision CHECK (decision IN ('pending','keep','reject','review')),
+	CONSTRAINT ck_exploration_source CHECK ((lab IS NULL) <> (trial_id IS NULL))
+);
+
+CREATE TABLE IF NOT EXISTS research_retention (
+	id VARCHAR(64) NOT NULL,
+	candidate_id UUID,
+	run_id UUID,
+	source VARCHAR(16) NOT NULL,
+	reason TEXT NOT NULL,
+	evidence TEXT NOT NULL,
+	created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+	PRIMARY KEY (id),
+	CHECK ((candidate_id IS NULL) <> (run_id IS NULL)),
+	FOREIGN KEY(candidate_id) REFERENCES experiment_candidates (id) ON DELETE RESTRICT,
+	FOREIGN KEY(run_id) REFERENCES strategy_runs (id) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS ix_research_retention_candidate_id ON research_retention (candidate_id);
+
+CREATE INDEX IF NOT EXISTS ix_research_retention_run_id ON research_retention (run_id);
+
+CREATE TABLE IF NOT EXISTS strategy_version_events (
+	id SERIAL NOT NULL,
+	strategy_id UUID NOT NULL,
+	second_parent_id UUID,
+	run_id UUID,
+	action VARCHAR(24) NOT NULL,
+	ref_name VARCHAR(64),
+	message VARCHAR(500) NOT NULL,
+	request_key VARCHAR(128) NOT NULL,
+	request_hash VARCHAR(64) NOT NULL,
+	details JSONB NOT NULL,
+	created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	PRIMARY KEY (id),
+	FOREIGN KEY(strategy_id) REFERENCES strategies (id) ON DELETE RESTRICT,
+	FOREIGN KEY(second_parent_id) REFERENCES strategies (id) ON DELETE RESTRICT,
+	FOREIGN KEY(run_id) REFERENCES strategy_runs (id) ON DELETE RESTRICT,
+	UNIQUE (request_key)
+);
+
+CREATE INDEX IF NOT EXISTS ix_strategy_version_events_strategy_id ON strategy_version_events (strategy_id);
 
 CREATE OR REPLACE FUNCTION protect_approved_research_plan() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

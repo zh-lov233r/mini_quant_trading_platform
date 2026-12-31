@@ -3,21 +3,16 @@
 #include "native_utils.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
-#include <chrono>
 #include <cmath>
-#include <iomanip>
 #include <limits>
-#include <locale>
-#include <sstream>
 #include <stdexcept>
-#include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace quant_kernel {
 namespace {
-
-constexpr std::int64_t kUnixEpochOrdinal = 719163;
 
 const PatternObject& payload_fields(const PatternSetup& setup) {
     return std::visit([](const auto& payload) -> const PatternObject& { return payload.fields; }, setup.payload);
@@ -25,16 +20,6 @@ const PatternObject& payload_fields(const PatternSetup& setup) {
 
 PatternObject& payload_fields(PatternSetup& setup) {
     return std::visit([](auto& payload) -> PatternObject& { return payload.fields; }, setup.payload);
-}
-
-std::string iso_date(std::int64_t ordinal) {
-    const std::chrono::sys_days day{std::chrono::days{ordinal - kUnixEpochOrdinal}};
-    const std::chrono::year_month_day value{day};
-    std::ostringstream output;
-    output << std::setfill('0') << std::setw(4) << static_cast<int>(value.year()) << '-'
-           << std::setw(2) << static_cast<unsigned>(value.month()) << '-'
-           << std::setw(2) << static_cast<unsigned>(value.day());
-    return output.str();
 }
 
 std::string upper(std::string value) {
@@ -77,14 +62,14 @@ std::optional<PricePlatform> price_platform(
     if (start < 0 || end < start) return std::nullopt;
     const auto atr = bars[end].atr_14;
     if (!atr || *atr <= 0.0 || !bars[start].close || !bars[end].close) return std::nullopt;
+    if (std::abs(*bars[end].close - *bars[start].close) > max_drift * *atr) return std::nullopt;
     double low = std::numeric_limits<double>::infinity(), high = -low;
     for (int index = start; index <= end; ++index) {
         if (!bars[index].high || !bars[index].low) return std::nullopt;
         low = std::min(low, *bars[index].low);
         high = std::max(high, *bars[index].high);
+        if (high - low > max_range * *atr) return std::nullopt;
     }
-    if (high - low > max_range * *atr
-        || std::abs(*bars[end].close - *bars[start].close) > max_drift * *atr) return std::nullopt;
     return PricePlatform{start, end, low, high};
 }
 
@@ -159,8 +144,15 @@ PatternDecision buy_decision(
 }
 
 std::optional<double> recent_atr(const std::vector<PatternBar>& bars, int end, int window = 20) {
-    std::vector<double> ranges;
-    for (int index = 0; index < end; ++index) {
+    // Locate the last valid ranges, then sum them in the original chronological order.
+    int start = end, count = 0;
+    while (start > 0 && count < window) {
+        const auto& bar = bars[--start];
+        if (bar.high && bar.low) ++count;
+    }
+    if (count < window) return std::nullopt;
+    double total = 0.0;
+    for (int index = start; index < end; ++index) {
         const PatternBar& bar = bars[static_cast<std::size_t>(index)];
         if (!bar.high || !bar.low) continue;
         double range = *bar.high - *bar.low;
@@ -168,30 +160,29 @@ std::optional<double> recent_atr(const std::vector<PatternBar>& bars, int end, i
             const auto previous = bars[static_cast<std::size_t>(index - 1)].close;
             if (previous) range = std::max({range, std::abs(*bar.high - *previous), std::abs(*bar.low - *previous)});
         }
-        ranges.push_back(range);
-    }
-    if (static_cast<int>(ranges.size()) < window) return std::nullopt;
-    double total = 0.0;
-    for (int index = static_cast<int>(ranges.size()) - window; index < static_cast<int>(ranges.size()); ++index) {
-        total += ranges[static_cast<std::size_t>(index)];
+        total += range;
     }
     return total / window;
+}
+
+bool confirmed_pivot(const std::vector<PatternBar>& bars, int index, int left, int right, bool highs) {
+    if (index < left || index + right >= static_cast<int>(bars.size())) return false;
+    const auto value = highs ? bars[index].high : bars[index].low;
+    if (!value) return false;
+    bool strict = false;
+    for (int position = index - left; position <= index + right; ++position) {
+        if (position == index) continue;
+        const auto neighbor = highs ? bars[position].high : bars[position].low;
+        if (!neighbor || (highs ? *value < *neighbor : *value > *neighbor)) return false;
+        if (highs ? *value > *neighbor : *value < *neighbor) strict = true;
+    }
+    return strict;
 }
 
 std::vector<int> confirmed_pivots(const std::vector<PatternBar>& bars, int left, int right, bool highs = false) {
     std::vector<int> pivots;
     for (int index = left; index < static_cast<int>(bars.size()) - right; ++index) {
-        const auto low = highs ? bars[index].high : bars[index].low;
-        if (!low) continue;
-        bool all = true;
-        bool any = false;
-        for (int position = index - left; position <= index + right; ++position) {
-            if (position == index) continue;
-            const auto neighbor = highs ? bars[position].high : bars[position].low;
-            if (!neighbor || (highs ? *low < *neighbor : *low > *neighbor)) all = false;
-            if (neighbor && (highs ? *low > *neighbor : *low < *neighbor)) any = true;
-        }
-        if (all && any) pivots.push_back(index);
+        if (confirmed_pivot(bars, index, left, right, highs)) pivots.push_back(index);
     }
     return pivots;
 }
@@ -224,19 +215,37 @@ double project_line(int x1, double y1, int x2, double y2, int x) {
     return y1 + ((y2 - y1) / static_cast<double>(x2 - x1)) * static_cast<double>(x - x1);
 }
 
-std::optional<std::tuple<double, double, double>> quadratic_fit(const std::vector<double>& values) {
+// The abscissae depend only on the window length. Keep one basis per worker,
+// without caching any prices or changing the order of floating-point sums.
+struct QuadraticBasis {
+    std::vector<double> xs;
+    std::vector<std::array<double, 3>> powers;
+    double sums[5] = {};
+
+    explicit QuadraticBasis(int count) : xs(count), powers(count) {
+        for (int index = 0; index < count; ++index) xs[index] = static_cast<double>(index) / (count - 1);
+        for (int power = 0; power < 5; ++power) {
+            for (int index = 0; index < count; ++index) {
+                const double term = std::pow(xs[index], power);
+                sums[power] += term;
+                if (power < 3) powers[index][power] = term;
+            }
+        }
+    }
+};
+
+std::optional<std::pair<double, double>> quadratic_fit(
+    const std::vector<double>& values, const RoundedBottomConfig& signal
+) {
     const int count = static_cast<int>(values.size());
     if (count < 3) return std::nullopt;
-    std::vector<double> xs;
-    xs.reserve(values.size());
-    for (int index = 0; index < count; ++index) xs.push_back(static_cast<double>(index) / (count - 1));
-    double sums[5] = {};
+    thread_local QuadraticBasis basis(count);
+    if (basis.xs.size() != values.size()) basis = QuadraticBasis(count);
+    const auto& xs = basis.xs;
+    const auto& sums = basis.sums;
     double rhs[3] = {};
-    for (int power = 0; power < 5; ++power) {
-        for (const double x : xs) sums[power] += std::pow(x, power);
-    }
     for (int power = 0; power < 3; ++power) {
-        for (int index = 0; index < count; ++index) rhs[power] += std::pow(xs[index], power) * values[index];
+        for (int index = 0; index < count; ++index) rhs[power] += basis.powers[index][power] * values[index];
     }
     double matrix[3][4] = {
         {sums[0], sums[1], sums[2], rhs[0]},
@@ -261,8 +270,9 @@ std::optional<std::tuple<double, double, double>> quadratic_fit(const std::vecto
     const double intercept = matrix[0][3];
     const double linear = matrix[1][3];
     const double quadratic = matrix[2][3];
-    if (quadratic == 0.0) return std::nullopt;
+    if (quadratic <= 0.0) return std::nullopt;
     const double vertex = -linear / (2.0 * quadratic);
+    if (vertex < signal.vertex_position_min || vertex > signal.vertex_position_max) return std::nullopt;
     double mean = 0.0;
     for (const double value : values) mean += value;
     mean /= count;
@@ -273,7 +283,7 @@ std::optional<std::tuple<double, double, double>> quadratic_fit(const std::vecto
         total += std::pow(values[index] - mean, 2.0);
         residual += std::pow(values[index] - predicted, 2.0);
     }
-    return std::tuple{quadratic, vertex, total > 0.0 ? 1.0 - residual / total : 0.0};
+    return std::pair{vertex, total > 0.0 ? 1.0 - residual / total : 0.0};
 }
 
 std::optional<PatternDecision> common_position_exit(
@@ -282,21 +292,13 @@ std::optional<PatternDecision> common_position_exit(
     const PatternPositionView* position
 ) {
     if (!position || position->quantity <= 0.0 || state.bars.empty()) return std::nullopt;
-    PatternSetup setup = position && position->setup ? *position->setup : PatternSetup{
-        config.strategy_type,
-        config.strategy_type + ":position:position",
-        3,
-        "position",
-        1.0,
-        {},
-        std::nullopt,
-        std::nullopt,
-        empty_payload(config.kind),
-    };
     const PatternBar& current = state.bars.back();
     std::optional<std::string> reason;
     std::optional<std::string> stage;
-    if (setup.invalidation_price && current.low && *current.low < *setup.invalidation_price) {
+    if (position->inputs && position->setup && position->setup->invalidation_price)
+        position->inputs->invalidation = *position->setup->invalidation_price;
+    if (position->setup && position->setup->invalidation_price && current.low
+        && *current.low < *position->setup->invalidation_price) {
         reason = "pattern invalidation price was breached";
         stage = "pattern_invalidation";
     } else if (current.close && position->average_entry_price && *position->average_entry_price > 0.0
@@ -314,6 +316,17 @@ std::optional<PatternDecision> common_position_exit(
     }
 
     if (!reason) return std::nullopt;
+    PatternSetup setup = position->setup ? *position->setup : PatternSetup{
+        config.strategy_type,
+        config.strategy_type + ":position:position",
+        3,
+        "position",
+        1.0,
+        {},
+        std::nullopt,
+        std::nullopt,
+        empty_payload(config.kind),
+    };
     setup.exit_stage = stage;
     return PatternDecision{
         false,
@@ -407,12 +420,9 @@ bool double_bottom_downtrend(const std::vector<PatternBar>& bars, int bottom, co
 
 std::optional<DoubleBottomLeftCandidate> build_double_bottom_left(
     const std::vector<PatternBar>& bars,
-    int current,
+    int index,
     const DoubleBottomConfig& config
 ) {
-    const int index = current - config.left_bottom_after_bars;
-    if (index < config.left_bottom_before_bars
-        || !local_minimum(bars, index, config.left_bottom_before_bars, config.left_bottom_after_bars)) return std::nullopt;
     const PatternBar& bar = bars[static_cast<std::size_t>(index)];
     const auto ratio = volume_ratio(bar);
     if (!bar.low || *bar.low <= 0.0 || !ratio || *ratio > config.second_bottom_volume_ratio_max
@@ -476,16 +486,17 @@ void advance_double_bottom(PatternState& state, const DoubleBottomConfig& config
     const int count = static_cast<int>(state.bars.size());
     if (count < 2) return;
     const int current = count - 1;
-    const auto left = build_double_bottom_left(state.bars, current, config);
+    const int right_index = current - config.left_bottom_after_bars;
+    const bool minimum = local_minimum(state.bars, right_index,
+        config.left_bottom_before_bars, config.left_bottom_after_bars);
+    const auto left = minimum ? build_double_bottom_left(state.bars, right_index, config) : std::nullopt;
     if (left && std::none_of(state.double_bottom_left.begin(), state.double_bottom_left.end(), [&](const auto& value) {
             return value.left_index == left->left_index;
         })) state.double_bottom_left.push_back(*left);
     std::erase_if(state.double_bottom_left, [&](const auto& value) {
-        return current > value.left_index + config.max_bottom_spacing + 1;
+        return right_index - value.left_index > config.max_bottom_spacing;
     });
-    const int right_index = current - config.left_bottom_after_bars;
-    if (right_index >= 0 && local_minimum(
-            state.bars, right_index, config.left_bottom_before_bars, config.left_bottom_after_bars)) {
+    if (minimum) {
         for (const auto& candidate : state.double_bottom_left) {
             const int spacing = right_index - candidate.left_index;
             if (spacing < config.min_bottom_spacing || spacing > config.max_bottom_spacing) continue;
@@ -662,6 +673,8 @@ std::optional<PatternDecision> evaluate_double_bottom(
 ) {
     if (state.bars.empty()) return std::nullopt;
     const auto& signal = std::get<DoubleBottomConfig>(config.signal);
+    if ((!position || position->quantity <= 0.0 || !position->setup) && state.double_bottom_right.empty()
+        && !state.double_bottom_best) return std::nullopt;
     PatternSetup setup = position && position->setup ? *position->setup : PatternSetup{};
     bool has_setup = position && position->setup != nullptr;
     if (position && position->quantity > 0.0 && !has_setup && state.double_bottom_best) {
@@ -682,6 +695,15 @@ std::optional<PatternDecision> evaluate_double_bottom(
         const auto breakout_atr = pattern_number(fields, "breakout_atr");
         std::optional<std::string> reason;
         std::optional<std::string> stage;
+        if (auto* inputs = position->inputs) {
+            if (right_low) inputs->right_bottom = *right_low;
+            if (left_low && right_low)
+                inputs->invalidation = std::min(*left_low, *right_low) * (1.0 - signal.support_tolerance_pct);
+            if (breakout_close && breakout_atr)
+                inputs->target = *breakout_close + config.risk.take_profit_atr * *breakout_atr;
+            inputs->anchor = breakout_close.value_or(position->average_entry_price.value_or(SignalInputs::missing));
+            inputs->atr = recent_atr(state.bars, static_cast<int>(state.bars.size())).value_or(SignalInputs::missing);
+        }
         if (right_low && current.close && *current.close < *right_low) {
             reason = "price closed below the right bottom after confirmation"; stage = "right_bottom_break";
         } else if (current.close && position->average_entry_price && *position->average_entry_price > 0.0
@@ -698,7 +720,10 @@ std::optional<PatternDecision> evaluate_double_bottom(
             const auto stop_anchor = breakout_close ? breakout_close : position->average_entry_price;
             if (current.close && current_atr && stop_anchor
                 && *current.close < *stop_anchor - config.risk.stop_loss_atr * *current_atr) {
-                reason = "price hit the ATR stop from the breakout confirmation"; stage = "atr_stop";
+                reason = breakout_close
+                    ? "price hit the ATR stop from the breakout confirmation"
+                    : "price hit the ATR stop from the average entry price";
+                stage = "atr_stop";
             }
         }
         if (reason) {
@@ -726,6 +751,7 @@ std::optional<PatternDecision> evaluate_double_bottom(
     if (state.double_bottom_right.empty()) return std::nullopt;
     const auto& candidate = state.double_bottom_right.back();
     if (current == candidate.right_index + signal.left_bottom_after_bars) {
+        if (!volume_ratio(state.bars.back())) return std::nullopt;
         setup = double_bottom_setup(config, symbol, state, candidate, 1, "second_bottom");
         return PatternDecision{
             true, "confirmed a low-volume second bottom", setup,
@@ -744,7 +770,7 @@ std::optional<PricePlatform> head_platform(
     const std::vector<PatternBar>& bars, int left, int head, const HeadShouldersConfig& signal
 ) {
     if (head - left < signal.min_segment_bars || head - left > signal.max_segment_bars
-        || !bars[left].low || !bars[head].low
+        || !bars[left].low || !bars[head].low || *bars[head].low <= 0.0 || *bars[head].low >= *bars[left].low
         || *bars[head].low > *bars[left].low * (1.0 - signal.head_depth_min_pct)
         || !downtrend_context(bars, left, signal.downtrend_lookback, signal.downtrend_min_drop_pct)) return std::nullopt;
     const auto volume = volume_ratio(bars[head]);
@@ -764,22 +790,28 @@ std::optional<PatternDecision> evaluate_head_shoulders(
     if (auto exit = common_position_exit(config, state, position)) return exit;
     const auto& signal = std::get<HeadShouldersConfig>(config.signal);
     const auto& bars = state.bars;
-    const auto pivots = confirmed_pivots(bars, signal.pivot_left_bars, signal.pivot_right_bars);
     const int current = static_cast<int>(bars.size()) - 1;
+    if (bars.empty()) return std::nullopt;
+    const auto current_volume = volume_ratio(bars.back());
+    const bool can_break_out = bars.back().close && current_volume && *current_volume >= signal.breakout_volume_ratio_min;
+    if (!can_break_out && !confirmed_pivot(bars, current - signal.pivot_right_bars,
+            signal.pivot_left_bars, signal.pivot_right_bars, false)) return std::nullopt;
+    const auto pivots = confirmed_pivots(bars, signal.pivot_left_bars, signal.pivot_right_bars);
     // Evaluate the complete structure first: a shoulder confirmation and breakout
     // on the same session must yield the highest cumulative target.
     for (int offset = static_cast<int>(pivots.size()) - 3; offset >= 0; --offset) {
         const int left = pivots[offset], head = pivots[offset + 1], shoulder = pivots[offset + 2];
-        const auto platform = head_platform(bars, left, head, signal);
-        if (!platform || shoulder - head < signal.min_segment_bars
-            || shoulder - head > signal.max_segment_bars) continue;
+        if (!can_break_out && current != shoulder + signal.pivot_right_bars) break;
+        if (shoulder - head < signal.min_segment_bars || shoulder - head > signal.max_segment_bars) continue;
         const double left_low = *bars[left].low, head_low = *bars[head].low, shoulder_low = *bars[shoulder].low;
         const double shoulder_distance = std::abs(shoulder_low - left_low) / left_low;
         if (shoulder_distance > signal.shoulder_tolerance_pct
             || head_low > shoulder_low * (1.0 - signal.head_depth_min_pct)) continue;
+        const auto platform = head_platform(bars, left, head, signal);
+        if (!platform) continue;
         bool held = true;
         for (int index = head + 1; index <= current; ++index) {
-            if (!bars[index].low || *bars[index].low < head_low) held = false;
+            if (!bars[index].low || *bars[index].low < head_low) { held = false; break; }
         }
         if (!held) continue;
         const auto shoulder_volume = volume_ratio(bars[shoulder]);
@@ -795,13 +827,19 @@ std::optional<PatternDecision> evaluate_head_shoulders(
             if (bars[index].close && *bars[index].close >= platform->low && *bars[index].close <= platform->high) recovered = true;
         }
         if (!recovered) continue;
-        const double neckline = project_line(*first_high, *bars[*first_high].high,
-            *second_high, *bars[*second_high].high, current);
-        const auto current_volume = volume_ratio(bars.back());
-        const bool breakout = bars.back().close && current_volume
-            && *bars.back().close > neckline * (1.0 + signal.breakout_buffer_pct)
-            && *current_volume >= signal.breakout_volume_ratio_min;
+        const double first_price = *bars[*first_high].high, second_price = *bars[*second_high].high;
+        const double neckline = project_line(*first_high, first_price, *second_high, second_price, current);
+        const bool breakout = can_break_out && *bars.back().close > neckline * (1.0 + signal.breakout_buffer_pct);
         if (!breakout && current != shoulder + signal.pivot_right_bars) continue;
+        if (breakout && (!position || position->quantity <= 0.0)) {
+            // Only test the sign of the projection. Rounding the anchors and rescaling
+            // for a split can leave a tiny positive residual when the terms cancel.
+            const double later = second_price * (current - *first_high);
+            const double earlier = first_price * (current - *second_high);
+            const double roundoff = 2.0 * std::numeric_limits<double>::epsilon()
+                * (std::abs(later) + std::abs(earlier));
+            if (!(neckline > 0.0 && later - earlier > roundoff)) return std::nullopt;
+        }
         const int stage = breakout ? 3 : 2;
         const std::string left_date = iso_date(bars[left].date_ordinal), head_date = iso_date(bars[head].date_ordinal);
         PatternObject anchors{
@@ -825,6 +863,7 @@ std::optional<PatternDecision> evaluate_head_shoulders(
                 / std::max(signal.breakout_buffer_pct * 2.0, 1e-12), 0.0, 1.0) : structure, breakout ? std::min(*current_volume / (signal.breakout_volume_ratio_min * 2.0), 1.0)
                 : std::max(0.0, 1.0 - *shoulder_volume / signal.right_shoulder_volume_ratio_max), stage / 3.0);
     }
+    if (!bars.back().close) return std::nullopt;
     for (int offset = static_cast<int>(pivots.size()) - 2; offset >= 0; --offset) {
         const int left = pivots[offset], head = pivots[offset + 1];
         if (current != head + signal.pivot_right_bars) continue;
@@ -840,9 +879,11 @@ std::optional<PatternDecision> evaluate_head_shoulders(
             {{"head_low", head_low}, {"left_shoulder_low", left_low},
              {"platform_low", platform->low}, {"platform_high", platform->high},
              {"head_volume_ratio", *volume_ratio(bars[head])}});
-        const double quality = std::min((left_low - head_low) / (left_low * signal.head_depth_min_pct), 1.0);
+        const double depth = (left_low - head_low) / left_low;
+        const double structure = (depth - signal.head_depth_min_pct) / signal.head_depth_min_pct;
+        const double recovery = (*bars.back().close - head_low) / (left_low - head_low);
         return buy_decision("confirmed a low-volume head candidate below a left-shoulder platform",
-            std::move(setup), quality, quality, 1.0 - *volume_ratio(bars[head]) / signal.head_volume_ratio_max, 1.0 / 3.0);
+            std::move(setup), structure, recovery, 1.0 - *volume_ratio(bars[head]) / signal.head_volume_ratio_max, 1.0 / 3.0);
     }
     return std::nullopt;
 }
@@ -862,7 +903,7 @@ std::optional<VAnchor> v_anchor(const std::vector<PatternBar>& bars, const VReve
             if (!bars[item].low) { missing = true; break; }
             if (!bars[pivot].low || *bars[item].low < *bars[pivot].low) pivot = item;
         }
-        if (missing || !bars[pivot].low || *bars[pivot].low <= 0.0) continue;
+        if (missing || (result && pivot <= result->pivot) || !bars[pivot].low || *bars[pivot].low <= 0.0) continue;
         const double low = *bars[pivot].low;
         if ((*bar.close - low) / low < config.reversal_min_return_pct
             || (*bar.close - low) / *bar.atr_14 < config.reversal_min_atr) continue;
@@ -873,11 +914,11 @@ std::optional<VAnchor> v_anchor(const std::vector<PatternBar>& bars, const VReve
         }
         if (missing || maximum <= 0.0 || (maximum - low) / maximum < config.downtrend_min_drop_pct) continue;
         for (int item = pivot + 1; item < static_cast<int>(bars.size()); ++item) {
-            if (!bars[item].low || *bars[item].low < low) missing = true;
+            if (!bars[item].low || *bars[item].low < low) { missing = true; break; }
         }
         // Preserve the first qualifying reversal for the same low so later
         // high-volume continuation bars do not restart stage 1.
-        if (!missing && (!result || pivot > result->pivot)) result = VAnchor{pivot, index};
+        if (!missing) result = VAnchor{pivot, index};
     }
     return result;
 }
@@ -885,15 +926,18 @@ std::optional<VAnchor> v_anchor(const std::vector<PatternBar>& bars, const VReve
 struct VBreakout { int index; PricePlatform platform; };
 
 std::optional<VBreakout> v_breakout(
-    const std::vector<PatternBar>& bars, int reversal, const VReversalConfig& signal, int end
+    const std::vector<PatternBar>& bars, int reversal, const VReversalConfig& signal, int end, bool include_expired
 ) {
-    for (int breakout = end; breakout >= reversal + signal.consolidation_min_bars + 1; --breakout) {
+    // An expired breakout can still suppress the special bearish exit.
+    const int first = std::max(reversal + signal.consolidation_min_bars + 1,
+                               include_expired ? 0 : end - signal.retest_window);
+    for (int breakout = end; breakout >= first; --breakout) {
         const auto& bar = bars[breakout];
         const auto ratio = volume_ratio(bar);
         if (!bar.close || !bar.volume || !ratio || *ratio < signal.breakout_volume_ratio_min) continue;
-        for (int length = signal.consolidation_max_bars; length >= signal.consolidation_min_bars; --length) {
+        for (int length = std::min(signal.consolidation_max_bars, breakout - reversal - 1);
+             length >= signal.consolidation_min_bars; --length) {
             const int start = breakout - length;
-            if (start <= reversal) continue;
             const auto platform = price_platform(bars, start, breakout - 1,
                 signal.consolidation_range_atr_max, signal.consolidation_drift_atr_max);
             if (platform && *bar.close > platform->high * (1.0 + signal.breakout_buffer_pct)) {
@@ -929,15 +973,16 @@ std::optional<PatternDecision> evaluate_v_reversal(
     if (!anchor) return std::nullopt;
     const auto& bar = bars.back();
     const double low = *bars[anchor->pivot].low, reversal_close = *bars[anchor->reversal].close;
-    const std::string pivot_date = iso_date(bars[anchor->pivot].date_ordinal);
-    const auto breakout = v_breakout(bars, anchor->reversal, signal, current);
     const auto ratio = volume_ratio(bar);
     const auto body = body_atr(bar);
-    if (position && position->quantity > 0.0 && position->setup && position->setup->stage_index < 3 && !breakout
+    const bool bearish = position && position->quantity > 0.0 && position->setup && position->setup->stage_index < 3
         && body && *body >= signal.bearish_body_atr_min && bar.close && bar.open && *bar.close < *bar.open
         && ratio && *ratio >= signal.bearish_reversal_volume_ratio_min
         && current >= anchor->reversal + 2
-        && v_continuous(bars, current - 2, current - 1, signal.continuation_volume_ratio_min)) {
+        && v_continuous(bars, current - 2, current - 1, signal.continuation_volume_ratio_min);
+    const auto breakout = v_breakout(bars, anchor->reversal, signal, current, bearish);
+    if (bearish && !breakout) {
+        if (position->inputs) position->inputs->failure = *bar.open;
         auto setup = *position->setup;
         setup.exit_stage = "bearish_volume_failure";
         setup.anchors["failure"] = iso_date(bar.date_ordinal);
@@ -946,8 +991,6 @@ std::optional<PatternDecision> evaluate_v_reversal(
         return PatternDecision{false, "high-volume bearish candle before a confirmed V-top breakout", std::move(setup), std::nullopt, {{"price_confirmation", 1.0}, {"stage_confirmation", 1.0},
                 {"structure_quality", 1.0}, {"volume_quality", 1.0}}};
     }
-    PatternObject anchors{{"pivot", pivot_date}, {"reversal", iso_date(bars[anchor->reversal].date_ordinal)}};
-    PatternObject fields{{"pivot_low", low}};
     int stage = 0;
     std::string key, reason;
     double volume_quality = 0.0;
@@ -956,20 +999,13 @@ std::optional<PatternDecision> evaluate_v_reversal(
         const double floor = top * (1.0 - signal.support_tolerance_pct);
         bool held = true;
         for (int index = breakout->index + 1; index < current; ++index) {
-            if (!bars[index].close || *bars[index].close < floor) held = false;
+            if (!bars[index].close || *bars[index].close < floor) { held = false; break; }
         }
         if (held && bar.low && bar.close && bar.volume && *bar.low >= floor
             && *bar.low <= top * (1.0 + signal.support_tolerance_pct) && *bar.close >= top
             && *bar.volume <= *bars[breakout->index].volume * signal.retest_volume_ratio_max) {
             stage = 3; key = "top_breakout_retest";
             reason = "low-volume retest touched and held the V consolidation top";
-            anchors["breakout"] = iso_date(bars[breakout->index].date_ordinal);
-            anchors["consolidation_start"] = iso_date(bars[breakout->platform.start].date_ordinal);
-            anchors["consolidation_end"] = iso_date(bars[breakout->platform.end].date_ordinal);
-            anchors["retest"] = iso_date(bar.date_ordinal);
-            fields["consolidation_top"] = top;
-            fields["consolidation_low"] = breakout->platform.low;
-            fields["retest_low"] = *bar.low;
             volume_quality = std::max(0.0, 1.0 - *bar.volume / (*bars[breakout->index].volume * signal.retest_volume_ratio_max));
         }
     }
@@ -984,6 +1020,18 @@ std::optional<PatternDecision> evaluate_v_reversal(
         volume_quality = std::min(*ratio / (signal.pivot_volume_ratio_min * 2.0), 1.0);
     }
     if (stage == 0) return std::nullopt;
+    const std::string pivot_date = iso_date(bars[anchor->pivot].date_ordinal);
+    PatternObject anchors{{"pivot", pivot_date}, {"reversal", iso_date(bars[anchor->reversal].date_ordinal)}};
+    PatternObject fields{{"pivot_low", low}};
+    if (stage == 3) {
+        anchors["breakout"] = iso_date(bars[breakout->index].date_ordinal);
+        anchors["consolidation_start"] = iso_date(bars[breakout->platform.start].date_ordinal);
+        anchors["consolidation_end"] = iso_date(bars[breakout->platform.end].date_ordinal);
+        anchors["retest"] = iso_date(bar.date_ordinal);
+        fields["consolidation_top"] = breakout->platform.high;
+        fields["consolidation_low"] = breakout->platform.low;
+        fields["retest_low"] = *bar.low;
+    }
     auto setup = build_setup(config, symbol, stage, key, std::move(anchors), low, {pivot_date}, std::move(fields));
     double structure = std::min((reversal_close - low) / low / (signal.reversal_min_return_pct * 2.0), 1.0);
     double price = structure;
@@ -1023,6 +1071,7 @@ std::optional<PatternDecision> rounded_weakness_exit(
                 && *ratio >= signal.breakout_volume_ratio_min) recovered = true;
         }
         if (recovered) continue;
+        if (position->inputs) position->inputs->failure = *bars[*pullback].low * (1.0 - signal.weakening_buffer_pct);
         auto setup = *position->setup;
         setup.exit_stage = "right_side_failure";
         setup.anchors["failure_peak"] = iso_date(bars[first].date_ordinal);
@@ -1052,25 +1101,20 @@ std::optional<PatternDecision> evaluate_rounded_bottom(
     const int count = static_cast<int>(bars.size());
     if (count < signal.min_lookback) return std::nullopt;
     const int window_size = std::min(count, signal.max_lookback);
+    if (window_size < 3) return std::nullopt;
     const int window_start = count - window_size;
-    std::vector<double> closes;
-    closes.reserve(static_cast<std::size_t>(window_size));
-    for (int index = window_start; index < count; ++index) {
-        const auto close = bars[static_cast<std::size_t>(index)].close;
-        if (!close || *close <= 0.0) return std::nullopt;
-        closes.push_back(*close);
-    }
-    std::vector<double> logs;
-    logs.reserve(closes.size());
-    for (double close : closes) logs.push_back(std::log(close));
-    const auto fit = quadratic_fit(logs);
-    if (!fit) return std::nullopt;
-    const auto [curvature, vertex, r_squared] = *fit;
-    if (curvature <= 0.0 || r_squared < signal.min_r_squared
-        || vertex < signal.vertex_position_min || vertex > signal.vertex_position_max) return std::nullopt;
-    const int bottom_local = static_cast<int>(std::min_element(closes.begin(), closes.end()) - closes.begin());
-    const int bottom_index = window_start + bottom_local;
-    const double bottom_close = closes[static_cast<std::size_t>(bottom_local)];
+    const int current = count - 1;
+    const auto close = bars.back().close;
+    const auto current_ratio = volume_ratio(bars.back());
+    const bool breakout_volume = close && current_ratio && *current_ratio >= signal.breakout_volume_ratio_min;
+    const auto confirms_pullback = [&] {
+        const int pivot = current - signal.pivot_right_bars;
+        if (!confirmed_pivot(bars, pivot, signal.pivot_left_bars, signal.pivot_right_bars, false)) return false;
+        const auto ratio = volume_ratio(bars[pivot]);
+        return ratio && *ratio <= signal.pullback_volume_ratio_max;
+    };
+    // Most bars can be rejected before reading the far end of the history.
+    if (!breakout_volume && !confirms_pullback()) return std::nullopt;
     double left_rim = -std::numeric_limits<double>::infinity();
     const int rim_count = std::max(3, window_size / 10);
     for (int index = window_start; index < window_start + rim_count; ++index) {
@@ -1078,14 +1122,32 @@ std::optional<PatternDecision> evaluate_rounded_bottom(
         if (!high) return std::nullopt;
         left_rim = std::max(left_rim, *high);
     }
+    const bool can_break_out = breakout_volume && *close > left_rim * (1.0 + signal.breakout_buffer_pct);
+    if (breakout_volume && !can_break_out && !confirms_pullback()) return std::nullopt;
+    int bottom_index = window_start;
+    std::vector<double> logs;
+    logs.reserve(static_cast<std::size_t>(window_size));
+    for (int index = window_start; index < count; ++index) {
+        const auto value = bars[index].close;
+        if (!value || *value <= 0.0) return std::nullopt;
+        if (*value < *bars[bottom_index].close) bottom_index = index;
+        logs.push_back(bars[index].log_close);
+    }
+    const double bottom_close = *bars[bottom_index].close;
     const double depth = left_rim > 0.0 ? (left_rim - bottom_close) / left_rim : 0.0;
     if (depth < signal.min_depth_pct) return std::nullopt;
+    const auto fit = quadratic_fit(logs, signal);
+    if (!fit) return std::nullopt;
+    const auto [vertex, r_squared] = *fit;
+    if (r_squared < signal.min_r_squared) return std::nullopt;
     const auto pivots = confirmed_pivots(bars, signal.pivot_left_bars, signal.pivot_right_bars);
     std::vector<int> qualified;
     std::vector<int> rebound_peaks;
     for (int pivot : pivots) {
         if (pivot <= bottom_index) continue;
         const auto pivot_volume = volume_ratio(bars[static_cast<std::size_t>(pivot)]);
+        if (!pivot_volume || *pivot_volume > signal.pullback_volume_ratio_max) continue;
+        if (!qualified.empty() && pivot - qualified.back() < signal.min_pullback_spacing) continue;
         double surge = 0.0;
         const int leg_start = qualified.empty() ? bottom_index + 1 : qualified.back() + 1;
         const auto peak = highest_index(bars, leg_start, pivot - 1);
@@ -1095,10 +1157,8 @@ std::optional<PatternDecision> evaluate_rounded_bottom(
                 surge = std::max(surge, volume_ratio(bars[item]).value_or(0.0));
             }
         }
-        if (!pivot_volume || *pivot_volume > signal.pullback_volume_ratio_max
-            || surge < signal.right_volume_ratio_min) continue;
+        if (surge < signal.right_volume_ratio_min) continue;
         if (!qualified.empty()) {
-            if (pivot - qualified.back() < signal.min_pullback_spacing) continue;
             const auto low = bars[static_cast<std::size_t>(pivot)].low;
             const auto previous_low = bars[static_cast<std::size_t>(qualified.back())].low;
             if (!low || !previous_low || *low <= *previous_low
@@ -1107,6 +1167,9 @@ std::optional<PatternDecision> evaluate_rounded_bottom(
         qualified.push_back(pivot);
         rebound_peaks.push_back(*peak);
     }
+    const bool breakout = can_break_out && qualified.size() >= 2U;
+    if (!breakout && (qualified.empty() || current != qualified.back() + signal.pivot_right_bars))
+        return std::nullopt;
     const std::string bottom_date = iso_date(bars[static_cast<std::size_t>(bottom_index)].date_ordinal);
     std::vector<std::string> pullbacks;
     for (int index = 0; index < static_cast<int>(qualified.size()); ++index) {
@@ -1124,29 +1187,19 @@ std::optional<PatternDecision> evaluate_rounded_bottom(
     const double structure = std::min(
         std::max((r_squared - signal.min_r_squared) / std::max(1.0 - signal.min_r_squared, 1e-12), 0.0), 1.0
     );
-    const int current = count - 1;
-    const auto close = bars.back().close;
-    const auto current_ratio = volume_ratio(bars.back());
-    if (qualified.size() < 2U || !close || !current_ratio
-        || *close <= left_rim * (1.0 + signal.breakout_buffer_pct)
-        || *current_ratio < signal.breakout_volume_ratio_min) {
-        for (int index = static_cast<int>(qualified.size()) - 1; index >= 0; --index) {
-            const int pivot = qualified[index];
-            const int stage = index == 0 ? 1 : 2;
-            if (current != pivot + signal.pivot_right_bars) continue;
-            const std::string key = stage == 1 ? "first_right_pullback" : "second_right_pullback";
-            PatternSetup setup = build_setup(
-                config, symbol, stage, key, anchors, bottom_close, {bottom_date}, fields
-            );
-            const double ratio = volume_ratio(bars[static_cast<std::size_t>(pivot)]).value_or(signal.pullback_volume_ratio_max);
-            return buy_decision(
-                "confirmed a higher low-volume pullback on the bowl's right side", std::move(setup), structure,
-                std::min(depth / (signal.min_depth_pct * 2.0), 1.0),
-                std::max(0.0, 1.0 - ratio / signal.pullback_volume_ratio_max),
-                static_cast<double>(stage) / 3.0
-            );
-        }
-        return std::nullopt;
+    if (!breakout) {
+        const int stage = qualified.size() == 1 ? 1 : 2;
+        const std::string key = stage == 1 ? "first_right_pullback" : "second_right_pullback";
+        PatternSetup setup = build_setup(
+            config, symbol, stage, key, std::move(anchors), bottom_close, {bottom_date}, std::move(fields)
+        );
+        const double ratio = *volume_ratio(bars[qualified.back()]);
+        return buy_decision(
+            "confirmed a higher low-volume pullback on the bowl's right side", std::move(setup), structure,
+            std::min(depth / (signal.min_depth_pct * 2.0), 1.0),
+            std::max(0.0, 1.0 - ratio / signal.pullback_volume_ratio_max),
+            static_cast<double>(stage) / 3.0
+        );
     }
     PatternSetup setup = build_setup(
         config, symbol, 3, "rim_breakout", std::move(anchors), bottom_close,
@@ -1200,11 +1253,16 @@ bool island_left_candles(const std::vector<PatternBar>& bars, int index, const I
 
 std::optional<IslandPatternMatch> latest_island(
     const std::vector<PatternBar>& bars,
-    const IslandConfig& config
+    const IslandConfig& config,
+    bool include_expired
 ) {
     const int count = static_cast<int>(bars.size());
     if (count < 4) return std::nullopt;
-    for (int breakout_index = count - 1; breakout_index >= config.min_island_bars + 1; --breakout_index) {
+    // Even an expired island suppresses a new exhaustion gap in the same history.
+    const int first_left = std::max(1, config.downtrend_lookback);
+    const int first_breakout = std::max(first_left + config.min_island_bars,
+                                        include_expired ? 0 : count - 1 - config.retest_window);
+    for (int breakout_index = count - 1; breakout_index >= first_breakout; --breakout_index) {
         const PatternBar& breakout = bars[static_cast<std::size_t>(breakout_index)];
         const auto breakout_ratio = volume_ratio(breakout);
         const auto breakout_body = body_atr(breakout);
@@ -1212,7 +1270,7 @@ std::optional<IslandPatternMatch> latest_island(
             || !breakout_body || *breakout_body < config.breakout_body_atr_min
             || *breakout.close <= *breakout.open || *breakout_ratio < config.right_volume_ratio_min) continue;
         const int latest_left = breakout_index - config.min_island_bars;
-        const int earliest_left = std::max(1, breakout_index - config.max_island_bars);
+        const int earliest_left = std::max(first_left, breakout_index - config.max_island_bars);
         for (int left_index = latest_left; left_index >= earliest_left; --left_index) {
             const PatternBar& left = bars[static_cast<std::size_t>(left_index)];
             const auto left_ratio = volume_ratio(left);
@@ -1231,11 +1289,14 @@ std::optional<IslandPatternMatch> latest_island(
                 const PatternBar& island_bar = bars[static_cast<std::size_t>(item)];
                 if (item > left_index) {
                     const auto body = body_atr(island_bar);
-                    if (!body || *body > config.island_body_atr_max) invalid = true;
+                    if (!body || *body > config.island_body_atr_max) { invalid = true; break; }
                 }
                 island_high = std::max(island_high, island_bar.high.value_or(-std::numeric_limits<double>::infinity()));
                 island_low = std::min(island_low, island_bar.low.value_or(std::numeric_limits<double>::infinity()));
-                if (island_bar.high.value_or(std::numeric_limits<double>::infinity()) >= *previous_low) invalid = true;
+                if (island_bar.high.value_or(std::numeric_limits<double>::infinity()) >= *previous_low) {
+                    invalid = true;
+                    break;
+                }
             }
             if (!std::isfinite(island_high) || !std::isfinite(island_low) || invalid) continue;
             const double breakout_gap = island_high > 0.0 ? (*breakout.low - island_high) / island_high : 0.0;
@@ -1277,12 +1338,16 @@ std::optional<PatternDecision> evaluate_island(
     const auto& signal = std::get<IslandConfig>(config.signal);
     const PatternBar& current = state.bars.back();
     if (position && position->quantity > 0.0 && position->setup) {
-        PatternSetup setup = *position->setup;
         auto atr = current.atr_14;
         if (!atr || *atr == 0.0) atr = recent_atr(state.bars, static_cast<int>(state.bars.size()));
         std::optional<std::string> reason;
         std::optional<std::string> stage;
-        if (setup.invalidation_price && current.low && *current.low < *setup.invalidation_price) {
+        if (position->inputs) {
+            position->inputs->anchor = position->average_entry_price.value_or(SignalInputs::missing);
+            position->inputs->invalidation = position->setup->invalidation_price.value_or(SignalInputs::missing);
+            position->inputs->atr = atr.value_or(SignalInputs::missing);
+        }
+        if (position->setup->invalidation_price && current.low && *current.low < *position->setup->invalidation_price) {
             reason = "price broke the staged pattern invalidation level"; stage = "pattern_invalidation";
         } else if (current.close && position->average_entry_price
             && *current.close <= *position->average_entry_price * (1.0 - config.risk.max_loss_pct)) {
@@ -1295,6 +1360,7 @@ std::optional<PatternDecision> evaluate_island(
             reason = "price reached the ATR take-profit target"; stage = "take_profit";
         }
         if (reason) {
+            PatternSetup setup = *position->setup;
             setup.exit_stage = stage;
             const PatternObject& fields = payload_fields(setup);
             std::optional<double> score;
@@ -1320,8 +1386,8 @@ std::optional<PatternDecision> evaluate_island(
         }
     }
 
-    const auto pattern = latest_island(state.bars, signal);
-    const auto exhaustion = pattern ? std::optional<IslandExhaustion>{} : island_exhaustion(state.bars, signal);
+    const auto exhaustion = island_exhaustion(state.bars, signal);
+    const auto pattern = latest_island(state.bars, signal, exhaustion.has_value());
     std::string stage;
     std::string reason;
     if (pattern) {
@@ -1337,7 +1403,7 @@ std::optional<PatternDecision> evaluate_island(
                 const auto close = state.bars[static_cast<std::size_t>(index)].close;
                 if (!close || *close < floor) prior_held = false;
             }
-            if (current.low && current.close && current.volume && prior_held
+            if (current.low && current.close && current.volume && current.atr_14 && *current.atr_14 > 0.0 && prior_held
                 && *current.low <= pattern->breakout_gap_low * (1.0 + signal.support_tolerance_pct)
                 && *current.low >= floor && *current.close >= pattern->island_high
                 && *current.volume <= pattern->breakout_volume * signal.retest_volume_ratio_max) {
@@ -1415,17 +1481,6 @@ std::optional<PatternDecision> evaluate_island(
     return PatternDecision{true, reason, std::move(setup), score, std::move(strength)};
 }
 
-void append_json_number(std::string& output, double value) {
-    if (!std::isfinite(value)) {
-        output += "null";
-        return;
-    }
-    std::ostringstream formatted;
-    formatted.imbue(std::locale::classic());
-    formatted << std::setprecision(17) << value;
-    output += formatted.str();
-}
-
 void append_json_value(std::string& output, const PatternValue& value) {
     std::visit([&](const auto& item) {
         using T = std::decay_t<decltype(item)>;
@@ -1433,14 +1488,14 @@ void append_json_value(std::string& output, const PatternValue& value) {
         else if constexpr (std::is_same_v<T, bool>) output += item ? "true" : "false";
         else if constexpr (std::is_same_v<T, std::int64_t>) output += std::to_string(item);
         else if constexpr (std::is_same_v<T, double>) append_json_number(output, item);
-        else if constexpr (std::is_same_v<T, std::string>) output += json_string(item);
+        else if constexpr (std::is_same_v<T, std::string>) append_json_string(output, item);
         else {
             output.push_back('[');
             bool first = true;
             for (const std::string& entry : item) {
                 if (!first) output.push_back(',');
                 first = false;
-                output += json_string(entry);
+                append_json_string(output, entry);
             }
             output.push_back(']');
         }
@@ -1453,7 +1508,7 @@ std::string pattern_object_json(const PatternObject& object) {
     for (const auto& [key, value] : object) {
         if (!first) output.push_back(',');
         first = false;
-        output += json_string(key);
+        append_json_string(output, key);
         output.push_back(':');
         append_json_value(output, value);
     }
@@ -1464,7 +1519,7 @@ std::string pattern_object_json(const PatternObject& object) {
 void append_field(std::string& output, bool& first, const std::string& key, const std::string& json) {
     if (!first) output.push_back(',');
     first = false;
-    output += json_string(key);
+    append_json_string(output, key);
     output.push_back(':');
     output += json;
 }
@@ -1475,7 +1530,9 @@ void append_number_field(std::string& output, bool& first, const std::string& ke
     append_field(output, first, key, json);
 }
 
-std::string config_json(const PatternConfig& config) {
+}  // namespace
+
+std::string pattern_config_json(const PatternConfig& config) {
     PatternObject value;
     if (config.kind == PatternKind::IslandReversal) {
         const auto& signal = std::get<IslandConfig>(config.signal);
@@ -1507,10 +1564,8 @@ std::string config_json(const PatternConfig& config) {
             {"take_profit_atr", config.risk.take_profit_atr},
         };
     }
-    return pattern_object_json(value);
+    return value.empty() ? std::string{} : pattern_object_json(value);
 }
-
-}  // namespace
 
 std::optional<double> pattern_number(const PatternObject& object, const std::string& key) {
     const auto found = object.find(key);
@@ -1527,7 +1582,55 @@ std::optional<std::string> pattern_text(const PatternObject& object, const std::
     return std::nullopt;
 }
 
+// Ratio is new shares per old share. Only observations preceding the ex-date
+// change units. Preserve bar indexes, relative measures and setup identity.
+void rescale_pattern_history(PatternState& state, PatternKind kind, double factor) {
+    for (PatternBar& bar : state.bars) {
+        for (auto* price : {&bar.open, &bar.high, &bar.low, &bar.close, &bar.atr_14}) {
+            if (*price) **price /= factor;
+        }
+        if (bar.volume) *bar.volume *= factor;
+        if (bar.volume_sma_20) *bar.volume_sma_20 *= factor;
+        if (kind == PatternKind::RoundedBottom && bar.close && *bar.close > 0.0) {
+            bar.log_close = std::log(*bar.close);
+        }
+    }
+    for (auto& left : state.double_bottom_left) left.left_low /= factor;
+    const auto rescale_bottom = [factor](auto& bottom) {
+        bottom.left_low /= factor;
+        bottom.right_low /= factor;
+        bottom.neckline /= factor;
+    };
+    for (auto& right : state.double_bottom_right) rescale_bottom(right);
+    if (state.double_bottom_best) {
+        auto& best = *state.double_bottom_best;
+        rescale_bottom(best);
+        best.breakout_close /= factor;
+        best.breakout_volume *= factor;
+    }
+}
+
+void rescale_pattern_setup(PatternSetup& setup, double factor) {
+    if (setup.invalidation_price) *setup.invalidation_price /= factor;
+    const auto rescale = [factor](PatternObject& fields) {
+        for (auto& [key, value] : fields) {
+            // Restored JSON may represent a whole-dollar anchor as an integer.
+            if (key == "breakout_volume") {
+                if (const auto n = pattern_number(fields, key)) value = *n * factor;
+            } else if (key.ends_with("_price") || key.ends_with("_low") || key.ends_with("_high")
+                || key == "breakout_close" || key == "breakout_atr" || key == "consolidation_top") {
+                if (const auto n = pattern_number(fields, key)) value = *n / factor;
+            }
+        }
+    };
+    rescale(setup.anchors);
+    rescale(payload_fields(setup));
+}
+
 void append_pattern_bar(PatternState& state, const PatternConfig& config, PatternBar bar) {
+    if (config.kind == PatternKind::RoundedBottom && bar.close && *bar.close > 0.0) {
+        bar.log_close = std::log(*bar.close);
+    }
     if (!state.bars.empty() && state.bars.back().date_ordinal == bar.date_ordinal) {
         state.bars.back() = std::move(bar);
         return;
@@ -1562,8 +1665,13 @@ std::optional<PatternDecision> evaluate_pattern(const PatternConfig& config, con
     return observe_pattern(config, symbol, state, &position);
 }
 
+std::string pattern_strength_model(const std::string& type, const std::string& stage) {
+    return type + ":" + stage + (type == "head_shoulders_bottom" && stage == "head_candidate" ? ":v2" : ":v1");
+}
+
 std::string pattern_setup_json(const PatternSetup& setup) {
     std::string output = "{";
+    output.reserve(768);
     bool first = true;
     append_field(output, first, "pattern_type", json_string(setup.pattern_type));
     append_field(output, first, "setup_id", json_string(setup.setup_id));
@@ -1590,13 +1698,14 @@ std::string pattern_strength_inputs_json(const PatternObject& inputs) {
 }
 
 std::string pattern_metadata_json(
-    const PatternConfig& config,
     const PatternBar& current,
     const PatternPositionView& position,
-    const PatternDecision& decision,
-    const std::string& strength_json
+    const PatternObject& strength_inputs,
+    const std::string& setup_json,
+    const std::string& config_json
 ) {
     std::string output = "{";
+    output.reserve(512 + setup_json.size() + config_json.size());
     bool first = true;
     append_number_field(output, first, "close", current.close);
     append_number_field(output, first, "open", current.open);
@@ -1606,14 +1715,13 @@ std::string pattern_metadata_json(
     append_number_field(output, first, "atr_14", current.atr_14);
     append_number_field(output, first, "position", position.quantity);
     append_number_field(output, first, "avg_entry_price", position.average_entry_price);
-    append_field(output, first, "setup", pattern_setup_json(decision.setup));
-    append_field(output, first, "strength_inputs", pattern_strength_inputs_json(decision.strength_inputs));
-    if (config.kind == PatternKind::IslandReversal || config.kind == PatternKind::DoubleBottom) {
-        append_field(output, first, "config", config_json(config));
+    append_field(output, first, "setup", setup_json);
+    append_field(output, first, "strength_inputs", pattern_strength_inputs_json(strength_inputs));
+    if (!config_json.empty()) {
+        append_field(output, first, "config", config_json);
     } else {
         append_field(output, first, "price_semantics", json_string("forward_adjusted_fallback_unadjusted"));
     }
-    if (!strength_json.empty()) append_field(output, first, "strength", strength_json);
     output.push_back('}');
     return output;
 }

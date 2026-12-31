@@ -41,6 +41,13 @@ class ResearchUIReadTests(TestCase):
             get_research_report_section(step.experiment_id, self.db, 'report', [], 0, 20)
         self.assertEqual(error.exception.status_code, 409)
 
+    def test_paged_trials_cover_the_same_visible_set(self):
+        experiment_id = self.start().experiment_id
+        whole = get_research_trials(experiment_id, self.db)
+        pages = [row for offset in range(0, len(whole), 3)
+                 for row in get_research_trials(experiment_id, self.db, offset, 3)]
+        self.assertEqual([t.id for t in whole], [t.id for t in pages])
+
     def test_trial_read_does_not_load_saved_report(self):
         experiment_id = self.start().experiment_id
         self.db.commit(); self.db.expunge_all()

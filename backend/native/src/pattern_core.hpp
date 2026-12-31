@@ -1,4 +1,5 @@
 #pragma once
+#include "signal_inputs.hpp"
 
 #include <cstdint>
 #include <map>
@@ -22,7 +23,6 @@ using PatternObject = std::map<std::string, PatternValue>;
 
 struct PatternBar {
     std::int64_t date_ordinal = 0;
-    std::int64_t timestamp_us = 0;
     std::optional<double> open;
     std::optional<double> high;
     std::optional<double> low;
@@ -30,10 +30,7 @@ struct PatternBar {
     std::optional<double> volume;
     std::optional<double> atr_14;
     std::optional<double> volume_sma_20;
-    std::optional<double> return_20d;
-    std::optional<double> return_60d;
-    std::optional<double> sma_20;
-    std::optional<double> sma_50;
+    double log_close = 0.0;  // Rounded-bottom fits reuse each valid close across windows.
 };
 
 struct PatternRiskConfig {
@@ -238,8 +235,11 @@ struct PatternPositionView {
     double quantity = 0.0;
     std::optional<double> average_entry_price;
     const PatternSetup* setup = nullptr;
+    SignalInputs* inputs = nullptr;
 };
 
+void rescale_pattern_history(PatternState& state, PatternKind kind, double factor);
+void rescale_pattern_setup(PatternSetup& setup, double factor);
 void append_pattern_bar(PatternState& state, const PatternConfig& config, PatternBar bar);
 std::optional<PatternDecision> evaluate_pattern(
     const PatternConfig& config,
@@ -252,13 +252,15 @@ std::optional<PatternDecision> observe_pattern(const PatternConfig& config, cons
     const PatternState& state, const PatternPositionView* position = nullptr);
 
 std::string pattern_setup_json(const PatternSetup& setup);
+std::string pattern_strength_model(const std::string& type, const std::string& stage);
 std::string pattern_strength_inputs_json(const PatternObject& inputs);
+std::string pattern_config_json(const PatternConfig& config);
 std::string pattern_metadata_json(
-    const PatternConfig& config,
     const PatternBar& current,
     const PatternPositionView& position,
-    const PatternDecision& decision,
-    const std::string& strength_json = {}
+    const PatternObject& strength_inputs,
+    const std::string& setup_json,
+    const std::string& config_json
 );
 
 std::optional<double> pattern_number(const PatternObject& object, const std::string& key);

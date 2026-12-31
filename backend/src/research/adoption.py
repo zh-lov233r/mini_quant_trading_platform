@@ -75,6 +75,8 @@ def verify(db, topic_id, candidate_id, key):
         if existing['status'] not in {'not_verified', 'failed'}:
             return existing
         require_verification_budget(db, plan)
+        from src.research.retention import keep_candidates, protect_run
+        keep_candidates(db, experiment.id, [candidate.id], 'system', 'verification')
         if existing['status'] == 'failed' and not experiment.run_manifest.get('runtimeArtifactId'):
             from src.services.backtest_job_service import retry_failed_backtest_job
             retry_failed_backtest_job(db, UUID(existing['verification_run_id']))
@@ -103,6 +105,7 @@ def verify(db, topic_id, candidate_id, key):
                 initial_cash=experiment.spec['initialCash'], benchmark_symbol=experiment.spec.get('benchmarkSymbol'),
                 config_snapshot={**source.params, 'run_options': {'persist_level': 'full', 'source': 'verification'}})
             db.add(run); db.flush()
+            protect_run(db, run.id, 'verification')
             enqueue_backtest_job(db, run=run, source='verification', priority=20, max_attempts=1, payload={
                 'strategy_id': str(strategy.id), 'candidate_id': str(candidate.id), 'research_plan_id': plan.id,
                 'start_date': str(source.window_start), 'end_date': str(source.window_end),
@@ -118,6 +121,38 @@ def verify(db, topic_id, candidate_id, key):
         db.flush()
         return state(db, topic_id, candidate_id)
     return r.mutation(db, f'verify_candidate:{topic_id}', key, {'candidate_id': str(candidate_id)}, action)
+
+
+def approved_verification(db, topic, plan):
+    """Worker-only. An approval grants one attempt at the frozen selection, never adoption."""
+    from src.services.exploration_screening import eligible_champion, rejections
+    if not plan.approved_at or plan.snapshot.get('auto_verify') is not True or plan.spec['kind'] != 'adaptive_backtest':
+        raise r.ResearchError('verification_not_authorized', 'This plan did not authorize verification')
+    steps = list(db.scalars(select(ResearchStep).where(ResearchStep.plan_id == plan.id).order_by(ResearchStep.sequence)))
+    first = steps[0]
+    experiment = r.get(db, ResearchExperiment, first.experiment_id)
+    holdout = next((s for s in steps if s.step_type == 'holdout'), None)
+    if holdout and holdout.status != 'completed':
+        return 'holdout_not_validated'
+    if plan.spec.get('selection_policy'):
+        from src.research.selection import frozen_candidate
+        if (first.output_manifest or {}).get('selection', {}).get('status') != 'qualified':
+            return 'no_champion'
+        candidate = frozen_candidate(db, plan, first)
+    elif holdout:
+        candidate = r.get(db, ExperimentCandidate, UUID(holdout.output_manifest['source_candidate_id']))
+    else:
+        candidate = eligible_champion(db, experiment)
+    if not candidate or rejections(db, experiment, [candidate]):
+        return 'no_champion'
+    if (candidate.experiment_id != experiment.id or r.canonical_hash(candidate.params) != candidate.params_hash
+            or (holdout and holdout.output_manifest['source_candidate_id'] != str(candidate.id))):
+        raise r.ResearchError('selection_changed', 'Approved candidate identity changed')
+    current = state(db, topic.id, candidate.id)
+    if current['status'] != 'not_verified':
+        return 'already_requested'
+    verify(db, topic.id, candidate.id, f'auto-verify:{plan.id}')
+    return 'requested'
 
 
 def save_version(db, topic, candidate, experiment, name, key, *, verified_algorithm_revision=None):
@@ -139,6 +174,8 @@ def save_version(db, topic, candidate, experiment, name, key, *, verified_algori
             strategy_type=experiment.spec['strategyType'], params=params, description=f'Research {topic.id}',
             status='draft', idempotency_key=key, commit=False)
     candidate.promoted_strategy_id = strategy.id
+    from src.research.retention import keep_candidates
+    keep_candidates(db, experiment.id, [candidate.id], 'system', 'adopted')
     from src.research.project_assets import ensure_link
     ensure_link(db, topic.project_id, strategy.id)
     return strategy

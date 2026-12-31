@@ -1,6 +1,6 @@
 import http from "./client";
 import {researchBrowser} from "./research-browser";
-import type { ResearchTopic, TopicCreate, TopicState, ResearchPanel, ResearchPage, PlanHistory } from "@/types/research-topics";
+import type { BatchSearch, ScreenPage, ResearchTopic, TopicCreate, TopicState, ResearchPanel, ResearchPage, PlanHistory } from "@/types/research-topics";
 import type {BacktestPersistLevel} from '@/types/backtest';
 function post(body?: unknown, key = crypto.randomUUID()): RequestInit {
   return {method: "POST", headers: {"Content-Type": "application/json", "Idempotency-Key": key}, ...(body === undefined ? {} : {body: JSON.stringify(body)})};
@@ -28,11 +28,14 @@ export function createResearchTopic(payload: TopicCreate, key?: string) {
 export function getResearchTopic(id: string) {
   return http<TopicState>(`/api/research/topics/${encodeURIComponent(id)}`, {method: "GET"});
 }
-export function approveResearchPlan(topicId: string, planId: string, key?: string) {
-  return researchBrowser<{plan_id: string; status: string}>(`/api/research/topics/${encodeURIComponent(topicId)}/plans/${encodeURIComponent(planId)}/approve`, post(undefined,key));
+export function approveResearchPlan(topicId: string, planId: string, key?: string, autoVerify=false) {
+  return researchBrowser<{plan_id: string; status: string}>(`/api/research/topics/${encodeURIComponent(topicId)}/plans/${encodeURIComponent(planId)}/approve${autoVerify?'?auto_verify=true':''}`, post(undefined,key));
 }
-export function saveResearchPlanPersistLevel(topicId:string,planId:string,persist_level:BacktestPersistLevel,key:string) {
-  return researchBrowser<{plan_id:string;revision:number;status:string}>(`/api/research/topics/${encodeURIComponent(topicId)}/plans/${encodeURIComponent(planId)}/persist-level`,post({persist_level},key));
+export function saveResearchPlanPersistLevel(topicId:string,planId:string,persist_level:BacktestPersistLevel,key:string,options?:{batch_search:BatchSearch|null;max_trials:number}) {
+  return researchBrowser<{plan_id:string;revision:number;status:string}>(`/api/research/topics/${encodeURIComponent(topicId)}/plans/${encodeURIComponent(planId)}/persist-level`,post({persist_level,...options},key));
+}
+export function getScreenPage(topic:string,step:string,offset:number) {
+  return http<ScreenPage>(`/api/research/topics/${encodeURIComponent(topic)}/steps/${encodeURIComponent(step)}/screen?offset=${offset}&limit=50`,{method:'GET'});
 }
 export function cancelResearch(topicId: string, targetType: "topic" | "step" | "experiment" | "backtest" = "topic", targetId = topicId, key?: string) {
   return researchBrowser<{topic_id: string; status: string}>(`/api/research/topics/${encodeURIComponent(topicId)}/cancel`, post({target_type: targetType, target_id: targetId},key));

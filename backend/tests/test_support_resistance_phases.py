@@ -148,6 +148,23 @@ class FrozenPhaseTests(unittest.TestCase):
             event = next(e for e in state.events if e["event_type"] == "phase_ended")
             self.assertEqual(event["reason"], reason)
 
+    def test_crossing_multiple_bands_keeps_conflict_pairs_in_order(self):
+        state = state_with_zones()
+        middle = deepcopy(state.zones["resistance"])
+        middle.zone_key = "middle"
+        middle.center = middle.anchor_center = 110
+        middle.lower = middle.anchor_lower = 109
+        middle.upper = middle.anchor_upper = 111
+        state.zones[middle.zone_key] = middle
+        support = state.zones["support"]
+        support.anchor_session_index = 24
+        support.slope_per_session = 25
+        # The support jumps from below both bands to above both without overlapping at either close.
+        self.advance(state, bar(25))
+        event = next(e for e in state.events if e["event_type"] == "phase_ended")
+        self.assertEqual(event["reason"], "zone_conflict")
+        self.assertEqual(event["broken_zone_keys"], ["middle", "support", "resistance", "support"])
+
     def test_phase_end_does_not_force_liquidation(self):
         state = state_with_zones()
         value = bar(25, close=98, low=97)

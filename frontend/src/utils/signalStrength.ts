@@ -14,11 +14,12 @@ export function signalStrengthLevelLabel(
 
 export function signalStrengthResultLabel(
   strength: SignalStrengthRecord | null | undefined,
-  filled: boolean,
+  filled: boolean | null,
   locale: string,
 ): string {
   const isZh = locale === "zh-CN";
   if (filled) return isZh ? "已成交" : "Filled";
+  if (filled == null) return isZh ? "待核实" : "Unverified";
   if (strength?.passes_threshold === false) return isZh ? "低于阈值" : "Below threshold";
   return isZh ? "未成交" : "Not filled";
 }
@@ -28,7 +29,7 @@ export function sortBuySignalsByStrength(signals: BacktestSignalOut[]): Backtest
     .filter((signal) => signal.signal === "BUY")
     .slice()
     .sort((left, right) => {
-      const timeOrder = String(right.ts || "").localeCompare(String(left.ts || ""));
+      const timeOrder = (Date.parse(right.ts ?? "") || 0) - (Date.parse(left.ts ?? "") || 0);
       if (timeOrder !== 0) return timeOrder;
       const rankOrder = (left.strength?.rank ?? Number.MAX_SAFE_INTEGER)
         - (right.strength?.rank ?? Number.MAX_SAFE_INTEGER);

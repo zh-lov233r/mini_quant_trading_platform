@@ -1,9 +1,11 @@
 #include "native_utils.hpp"
 
 #include <array>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
-#include <iomanip>
-#include <sstream>
+#include <chrono>
+#include <limits>
 #include <vector>
 
 namespace quant_kernel {
@@ -75,17 +77,55 @@ std::string sha256_hex(std::string_view input) {
         hash[4] += e; hash[5] += f; hash[6] += g; hash[7] += h;
     }
 
-    std::ostringstream output;
-    output << std::hex << std::setfill('0');
-    for (const std::uint32_t value : hash) output << std::setw(8) << value;
-    return output.str();
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string output;
+    output.reserve(hash.size() * 8);
+    for (auto value : hash) {
+        for (int shift = 28; shift >= 0; shift -= 4) output.push_back(digits[(value >> shift) & 15]);
+    }
+    return output;
+}
+
+std::string iso_date(std::int64_t ordinal) {
+    // Python date ordinals have four-digit years. Keep formatting local to
+    // each replay lane, without locale or stream state.
+    using namespace std::chrono;
+    const year_month_day date{sys_days{days{ordinal - 719163}}};
+    const int y = static_cast<int>(date.year());
+    std::string output = "0000-00-00";
+    auto pair = [&](int offset, unsigned value) {
+        output[offset] = static_cast<char>('0' + value / 10);
+        output[offset + 1] = static_cast<char>('0' + value % 10);
+    };
+    pair(0, y / 100);
+    pair(2, y % 100);
+    pair(5, static_cast<unsigned>(date.month()));
+    pair(8, static_cast<unsigned>(date.day()));
+    return output;
+}
+
+void append_json_number(std::string& output, double value) {
+    if (!std::isfinite(value)) {
+        output += "null";
+        return;
+    }
+    // General format at max_digits10 matches the classic-locale stream, including -0.
+    char buffer[64];
+    const auto end = std::to_chars(buffer, buffer + sizeof(buffer), value,
+                                   std::chars_format::general, std::numeric_limits<double>::max_digits10);
+    output.append(buffer, end.ptr);
 }
 
 std::string json_string(std::string_view value) {
-    static constexpr char hex[] = "0123456789abcdef";
     std::string output;
     output.reserve(value.size() + 2U);
+    append_json_string(output, value);
+    return output;
+}
+
+void append_json_string(std::string& output, std::string_view value) {
     output.push_back('"');
+    static constexpr char hex[] = "0123456789abcdef";
     for (const unsigned char character : value) {
         switch (character) {
             case '"': output += "\\\""; break;
@@ -106,7 +146,6 @@ std::string json_string(std::string_view value) {
         }
     }
     output.push_back('"');
-    return output;
 }
 
 }  // namespace quant_kernel

@@ -79,6 +79,14 @@ export type BacktestTaskStage =
   | "cancelled";
 
 export interface BacktestTask {
+  exact_execution?: {
+    requested: 'auto' | 'cpu' | 'verify';
+    actual: 'cpu' | 'hybrid_verified' | 'archive';
+    accounts: number;
+    reason: string | null;
+    orders?: number | null;
+    settlement_ms?: number | null;
+  } | null;
   task_key: string;
   source: BacktestTaskSource;
   stage: BacktestTaskStage;
@@ -137,6 +145,17 @@ export interface BacktestPerformance extends Record<string, unknown> {
   universe_resolution_ms?: number;
 }
 
+export interface ClosedBatchMetrics {
+  closed_batch_count?: number;
+  win_rate?: number | null;
+  profit_factor?: number | null;
+  closed_lifecycle_count?: number;
+  lifecycle_win_rate?: number | null;
+  payoff_ratio?: number | null;
+  capital_utilization?: number | null;
+  metric_unavailable_reasons?: Record<string, string>;
+}
+
 export interface BacktestRunOut {
   market: "US" | "CN";
   id: string;
@@ -156,7 +175,7 @@ export interface BacktestRunOut {
   initial_cash?: number | null;
   final_equity?: number | null;
   benchmark_symbol?: string | null;
-  summary_metrics: Record<string, unknown> & { performance?: BacktestPerformance };
+  summary_metrics: Record<string, unknown> & ClosedBatchMetrics & { performance?: BacktestPerformance };
   persist_level: BacktestPersistLevel;
   available_details: string[];
   progress?: BacktestProgress | null;
@@ -171,6 +190,7 @@ export interface BacktestResearchContext {
   candidate_id: string | null; candidate_ordinal: number | null; sample_kind: string | null; cost_scenario: string | null;
 }
 export interface BacktestSummaryOut extends BacktestRunOut {
+  strategy_params: Record<string, unknown>;
   research_context: BacktestResearchContext | null;
   event_risk: BacktestEventRiskSummary | null;
   latest_snapshot?: BacktestSnapshotPoint | null;
@@ -204,6 +224,8 @@ export interface BacktestPageOut<T> {
 
 export interface BacktestEquityPoint {
   ts: string;
+  /** Original one-based session number, before curve downsampling. */
+  trading_day?: number;
   equity: number;
   drawdown?: number | null;
   benchmark_symbol?: string | null;
@@ -281,6 +303,7 @@ export interface BacktestComparisonCurvesOut {
 }
 
 export interface BacktestDetailOut extends BacktestRunOut {
+  strategy_params: Record<string, unknown>;
   research_context?: BacktestResearchContext | null;
   event_risk?: BacktestEventRiskSummary | null;
   latest_snapshot?: BacktestSnapshotPoint | null;
@@ -307,6 +330,7 @@ export interface SupportResistanceMaterializationOut {
 
 export interface SupportResistanceZoneVersionOut {
   id: string;
+  instrument_id: number | null;
   symbol: string;
   zone_key: string;
   version: number;
@@ -345,6 +369,7 @@ export interface SupportResistanceZoneVersionOut {
 
 export interface SupportResistanceRunEventOut {
   id: string;
+  instrument_id: number | null;
   symbol: string;
   event_date: string;
   event_type: string;
@@ -362,6 +387,7 @@ export type SupportResistanceRegime = "uptrend" | "downtrend" | "range" | "trans
 
 export interface SupportResistanceRegimeIntervalOut {
   version_id: string;
+  instrument_id: number | null;
   symbol: string;
   regime: SupportResistanceRegime;
   start_date: string;
@@ -384,4 +410,52 @@ export interface SupportResistanceBacktestOut {
 export interface BacktestDeleteResult {
   run_id: string;
   deleted: boolean;
+}
+
+export interface CatalogItem {
+  source: BacktestTaskSource;
+  requested_at: string;
+  topic_id: string | null;
+  topic_title: string | null;
+  experiment_id: string | null;
+  experiment_name: string | null;
+  count: number | null;
+  completed: number | null;
+  run_id: string | null;
+  trial_id: string | null;
+  evidence_id: string | null;
+  ordinal: number | null;
+  candidate_number: number | null;
+  strategy_name: string | null;
+  status: string | null;
+  params: Record<string, unknown> | null;
+  sample_kind: string | null;
+  cost_scenario: string | null;
+  window_start: string | null;
+  window_end: string | null;
+  initial_cash: number | null;
+  total_return: number | null;
+  max_drawdown: number | null;
+  sharpe: number | null;
+  annualized_return: number | null;
+  win_rate: number | null;
+  payoff_ratio: number | null;
+  capital_utilization: number | null;
+}
+export type CatalogSort = 'ordinal' | 'total_return' | 'max_drawdown' | 'sharpe' | 'annualized_return'
+  | 'win_rate' | 'payoff_ratio' | 'capital_utilization';
+export interface CatalogGroup {
+  ordinal: number;
+  sample_kind: string;
+  cost_scenario: string;
+  window_start: string;
+  window_end: string;
+  total: number;
+}
+export interface CatalogPage {
+  items: CatalogItem[];
+  total: number;
+  active_count: number;
+  groups: CatalogGroup[];
+  differing_params: string[];
 }

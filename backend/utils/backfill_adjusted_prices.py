@@ -4,6 +4,7 @@ import argparse
 import os
 import math
 import sys
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
@@ -203,17 +204,27 @@ def _event_factor_for_date(cash_amount: float, prev_close: float | None) -> floa
     return dividend_factor
 
 
-def _build_event_factor_map(bars: list[BarRow], actions: list[ActionRow]) -> dict[date, float]:
+def _build_event_factor_map(instrument_id: int, bars: list[BarRow], actions: list[ActionRow]) -> dict[date, float]:
     split_components: dict[date, float] = defaultdict(lambda: 1.0)
     cash_components: dict[date, float] = defaultdict(float)
+    bar_days = [bar.dt_ny for bar in bars]
+    quote_gaps: set[date] = set()
 
     for action in actions:
+        # Apply to the observed price interval containing the ex-date. Keep
+        # the corporate action itself (and therefore position timing) intact.
+        index = bisect_left(bar_days, action.ex_date)
+        if index == 0 or index == len(bar_days):
+            continue
+        day = bar_days[index]
+        if day != action.ex_date:
+            quote_gaps.add(day)
         if action.action_type in {"split", "reverse_split", "stock_dividend"}:
             if action.split_from and action.split_to and action.split_from > 0 and action.split_to > 0:
-                split_components[action.ex_date] *= action.split_from / action.split_to
+                split_components[day] *= action.split_from / action.split_to
         elif action.action_type == "cash_dividend":
             if action.cash_amount and action.cash_amount > 0:
-                cash_components[action.ex_date] += action.cash_amount
+                cash_components[day] += action.cash_amount
 
     event_factor: dict[date, float] = {}
     prev_close: float | None = None
@@ -227,6 +238,10 @@ def _build_event_factor_map(bars: list[BarRow], actions: list[ActionRow]) -> dic
         factor = split_components[bar.dt_ny]
         cash_amount = cash_components[bar.dt_ny]
         if cash_amount > 0:
+            if bar.dt_ny in quote_gaps:
+                raise ValueError(
+                    f"Review cash distribution across quote gap for instrument={instrument_id} through {bar.dt_ny}"
+                )
             factor *= _event_factor_for_date(cash_amount, prev_close)
         if not math.isfinite(factor) or factor <= 0:
             raise ValueError("corporate-action factor must remain finite and positive")
@@ -246,7 +261,7 @@ def _compute_adjusted_rows(
     if not bars:
         return []
 
-    event_factor = _build_event_factor_map(bars, actions)
+    event_factor = _build_event_factor_map(instrument_id, bars, actions)
     fwd_factors = [1.0] * len(bars)
     bwd_factors = [1.0] * len(bars)
 
@@ -295,6 +310,68 @@ def _fetch_bars(conn: psycopg.Connection, instrument_id: int) -> list[BarRow]:
         return [BarRow(*row) for row in cur.fetchall()]
 
 
+# Parent FIGI -> ex-date, parent, child FIGI, child, shares per old parent share,
+# reviewed raw opening price, concurrent reverse split. See docs/architecture.md.
+_SPINOFFS = {
+    "BBG00BN969D0": (date(2026, 10, 1), "CTVA", "BBG024W5VJF0", "VYLR", 1.0, 66.0, False),
+    "BBG001S5X1N1": (date(2026, 6, 29), "HON", "BBG020QYV2Q7", "HONA", 0.5, 230.0, True),
+}
+
+
+def _add_spin_distribution(conn, instrument_id, figi, actions):
+    day, parent, child_figi, child, ratio, reviewed_open, reverse = _SPINOFFS[figi]
+    first, last = conn.execute("SELECT min(dt_ny), max(dt_ny) FROM eod_bars WHERE instrument_id=%s",
+                               (instrument_id,)).fetchone()
+    if first is None or not first < day <= last:
+        return
+    expected = [ActionRow(day, "reverse_split", 2.0, 1.0, None)] if reverse else []
+    if [a for a in actions if a.ex_date == day] != expected:
+        raise ValueError(f"Review changed {parent} actions on {day} before applying the spin-off")
+    quotes = conn.execute("""
+        SELECT i.share_class_figi, h.symbol, b.open_u
+        FROM instruments i JOIN symbol_history h ON h.instrument_id=i.id
+        JOIN eod_bars b ON b.instrument_id=i.id
+        WHERE i.share_class_figi IN (%s,%s) AND i.currency='USD' AND b.dt_ny=%s
+          AND h.is_primary AND h.valid_from<=b.dt_ny AND (h.valid_to IS NULL OR h.valid_to>=b.dt_ny)
+    """, (figi, child_figi, day)).fetchall()
+    opens = {(f, symbol): price for f, symbol, price in quotes}
+    if len(quotes) != 2 or (figi, parent) not in opens or opens.get((child_figi, child)) != reviewed_open:
+        raise ValueError(f"Review missing or changed {parent}/{child} identities and opening quote on {day}")
+    # Price proxy only. Never add a dividend to the ledger or vendor observations.
+    actions.append(ActionRow(day, "cash_dividend", None, None, float(opens[child_figi, child]) * ratio))
+    actions.sort(key=lambda action: action.ex_date)
+
+
+def _reviewed_adjustments(conn: psycopg.Connection, instrument_id: int, rows: list[dict]) -> list[ActionRow]:
+    """Apply narrowly scoped price corrections after the ordinary action review gate."""
+    figi, currency = conn.execute("SELECT share_class_figi,currency FROM instruments WHERE id=%s",
+                                  (instrument_id,)).fetchone()
+    tickers = {}
+    if figi in {"BBG001S5R6Q4", "BBG005ZVDK57"} and currency == "USD":
+        tickers = dict(conn.execute("SELECT id,vendor_payload->>'ticker' FROM corporate_actions "
+                                    "WHERE instrument_id=%s", (instrument_id,)))
+    actions = []
+    for row in rows:
+        day = row["ex_date"]
+        action = ActionRow(day, row["action_type"], _to_float_or_none(row["split_from"]),
+                           _to_float_or_none(row["split_to"]), _to_float_or_none(row["cash_amount"]))
+        if currency == "USD" and figi == "BBG001S5R6Q4" and day == date(2021, 10, 4):
+            if (action == ActionRow(day, "reverse_split", 6.0, 1.0, None)
+                    and {tickers[k] for k in row["source_ids"]} == {"FI"}):
+                continue
+        if currency == "USD" and figi == "BBG005ZVDK57" and date(2019, 1, 2) <= day <= date(2025, 5, 8):
+            sources = {tickers[k] for k in row["source_ids"]}
+            if sources == {"AMRK"} and (action.action_type == "cash_dividend"
+                    or action == ActionRow(date(2022, 6, 7), "stock_dividend", 1.0, 2.0, None)):
+                continue
+            if sources != {"GOLD"} or action.action_type != "cash_dividend" or row["currency"] != "USD":
+                raise ValueError(f"Review unexpected GOLD source or distribution on {day}")
+        actions.append(action)
+    if figi in _SPINOFFS and currency == "USD":
+        _add_spin_distribution(conn, instrument_id, figi, actions)
+    return actions
+
+
 def _fetch_actions(
     conn: psycopg.Connection,
     instrument_id: int,
@@ -307,12 +384,7 @@ def _fetch_actions(
         report = inspect_corporate_actions(conn, instrument_ids=[instrument_id])
     if report['issues']:
         raise CorporateActionResolutionError(report['issues'])
-    actions = report['actions']
-    return [ActionRow(ex_date=row["ex_date"], action_type=row["action_type"],
-                      split_from=_to_float_or_none(row["split_from"]),
-                      split_to=_to_float_or_none(row["split_to"]),
-                      cash_amount=_to_float_or_none(row["cash_amount"]))
-            for row in actions]
+    return _reviewed_adjustments(conn, instrument_id, report["actions"])
 
 
 def _load_action_instruments(conn: psycopg.Connection) -> list[int]:

@@ -2,6 +2,7 @@ import {useCallback,useEffect,useState} from 'react';
 import {listConversations,listProjects} from '@/api/research-projects';
 import {Button} from '@/components/workspace/Button';
 import {WorkspaceDialog} from '@/components/workspace/WorkspaceDialog';
+import {SelectControl} from '@/components/workspace/SelectControl';
 import Link from '@/components/workspace/WorkspaceLink';
 import {useResearchQuery} from '@/hooks/useResearchQuery';
 import {useI18n} from '@/i18n/provider';
@@ -45,13 +46,17 @@ function ProjectMatches({q,archived,onChoose,onOpen}:{q:string;archived:boolean;
   </section>;
 }
 
-export default function ConversationBrowser({projects,onMove}:{projects:ResearchProject[];onMove:(target:MembershipTarget)=>void}) {
+export default function ConversationBrowser({projects,onMove,triggerLabel,initialView='all'}:{
+  projects?:ResearchProject[];onMove?:(target:MembershipTarget)=>void;triggerLabel?:string;initialView?:'all'|'attention';
+}) {
   const {locale}=useI18n(),n=researchNavigationMessages[locale],p=projectMessages[locale];
   const [open,setOpen]=useState(false),[text,setText]=useState(''),[q,setQ]=useState('');
   const [scope,setScope]=useState('all'),[chosen,setChosen]=useState<ResearchProject>();
   const [archived,setArchived]=useState(false),[offset,setOffset]=useState(0);
-  const [view,setView]=useState<keyof typeof n.views>('all');
-  const options=chosen&&!projects.some(item=>item.id===chosen.id)?[chosen,...projects]:projects;
+  const [view,setView]=useState<keyof typeof n.views>(initialView);
+  const available=useResearchQuery(useCallback(()=>listProjects('',archived,0,10),[archived]),()=>true,open&&!projects);
+  const choices=projects??available.data?.items??[];
+  const options=chosen&&!choices.some(item=>item.id===chosen.id)?[chosen,...choices]:choices;
   useEffect(()=>{
     const timer=window.setTimeout(()=>{setQ(text.trim());setOffset(0);},250);
     return ()=>window.clearTimeout(timer);
@@ -70,23 +75,18 @@ export default function ConversationBrowser({projects,onMove}:{projects:Research
     setChosen(project);setScope(project.id);setOffset(0);setText('');setQ('');
   }
   const close=()=>setOpen(false);
-  return <WorkspaceDialog title={n.all} triggerLabel={n.all} open={open} onOpenChange={setOpen} size="form">
+  return <WorkspaceDialog title={n.all} triggerLabel={triggerLabel??n.all} open={open} onOpenChange={setOpen} size="form">
     <div className={styles.browser}>
       <input type="search" aria-label={n.search} placeholder={n.placeholder} maxLength={200}
         value={text} onChange={e=>setText(e.target.value)}/>
       <div className={styles.filters}>
-        <select aria-label={n.scope} value={scope} onChange={e=>changeScope(e.target.value)}>
-          <option value="all">{n.all}</option><option value="independent">{n.independent}</option>
-          {options.filter(item=>archived||!item.archived_at).map(project=>
-            <option value={project.id} key={project.id}>{project.name}</option>)}
-        </select>
-        <select aria-label={n.status} value={view} onChange={e=>{
-          const value=e.target.value;
+        <SelectControl aria-label={n.scope} value={scope} onValueChange={changeScope}
+          options={[{value:'all',label:n.all},{value:'independent',label:n.independent},
+            ...options.filter(item=>archived||!item.archived_at).map(project=>({value:project.id,label:project.name}))]}/>
+        <SelectControl aria-label={n.status} value={view} onValueChange={value=>{
           if(value==='all'||value==='attention'||value==='running'||value==='completed')setView(value);
           setOffset(0);
-        }}>
-          {Object.entries(n.views).map(([value,label])=><option key={value} value={value}>{label}</option>)}
-        </select>
+        }} options={Object.entries(n.views).map(([value,label])=>({value,label}))}/>
         <label><input type="checkbox" checked={archived} onChange={e=>{
           setArchived(e.target.checked);setOffset(0);
           if(!e.target.checked&&chosen?.archived_at)changeScope('all');
@@ -106,7 +106,7 @@ export default function ConversationBrowser({projects,onMove}:{projects:Research
             <small>{item.project_name||n.independent}{item.archived?` · ${p.archived}`:''} · <ResearchStatusDot notice={item.notice}/> {navigationStatus(item.notice,locale)}</small>
             {item.snippet&&<span>{item.snippet}</span>}
           </Link>
-          {!item.current_project_id&&!item.archived&&<Button variant="ghost" onClick={()=>{close();onMove(item);}}>{n.move}</Button>}
+          {onMove&&!item.current_project_id&&!item.archived&&<Button variant="ghost" onClick={()=>{close();onMove(item);}}>{n.move}</Button>}
         </div>)}
       </section>
       {query.data&&<Pagination offset={offset} total={query.data.total} onChange={setOffset}/>}

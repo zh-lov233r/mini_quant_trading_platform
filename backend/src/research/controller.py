@@ -36,15 +36,15 @@ def start_step(db, topic, step):
     require_ready(preflight)
     if not frozen.get('preflight') or preflight['scope_fingerprint'] != frozen['preflight']['scope_fingerprint']:
         raise ResearchError('research_inputs_changed', 'Research inputs changed after approval; save and approve a new snapshot')
+    batch = None
     if step.step_type=="holdout":
         first=db.scalar(select(ResearchStep).where(ResearchStep.plan_id==plan.id,ResearchStep.sequence==1))
         if draft.selection_policy:
             from src.research.selection import frozen_candidate
             champion = frozen_candidate(db, plan, first)
         else:
-            champion=db.scalar(select(ExperimentCandidate).where(ExperimentCandidate.experiment_id==first.experiment_id,
-                ExperimentCandidate.is_baseline.is_(False), ExperimentCandidate.pareto_rank.is_not(None))
-                .order_by(ExperimentCandidate.pareto_rank, ExperimentCandidate.params_hash).limit(1))
+            from src.services.exploration_screening import eligible_champion
+            champion = eligible_champion(db, get(db, ResearchExperiment, first.experiment_id))
         if champion is None: raise ResearchError("no_champion","No valid Pareto champion can be frozen")
         step.output_manifest={**(step.output_manifest or {}), "champion_hash":champion.params_hash,
             "champion_params":champion.params,"pareto_rank":champion.pareto_rank,
@@ -59,12 +59,16 @@ def start_step(db, topic, step):
         policy=AdaptiveSearchPolicy(maxRounds=1,maxTrials=max(4,frozen["holdout_reserved"]),objectives=draft.search_policy.objectives)
     else:
         candidates=draft.initial_candidates;spec_window=draft.out_of_sample
+        if draft.batch_search:
+            from src.research.batch_search import proposals
+            batch = proposals(db, draft, frozen, step.output_manifest.get("screen"))
+            candidates = batch[:1]
         sample_kinds=["in_sample","out_of_sample"]
         policy=draft.search_policy.model_copy(update={"max_trials":frozen["discovery_budget"]})
     strategy_id=frozen["strategy"]["id"]
     if strategy_id is None and not draft.runtime_artifact_id:
         # A concrete draft is required only when the plan started from a catalog category.
-        strategy=Strategy(strategy_key=f"research:{plan.id}",name=draft.name,
+        strategy=Strategy(strategy_key=f"research:{plan.id}",name=draft.name,is_current=False,
             strategy_type=draft.strategy_type,params=frozen["strategy"]["params"],status="draft",version=1,
             algorithm_revision=frozen['strategy']['algorithm_revision'])
         existing=db.scalar(select(Strategy).where(Strategy.strategy_key==strategy.strategy_key))
@@ -82,9 +86,14 @@ def start_step(db, topic, step):
         eventRisk=draft.event_risk,
         searchPolicy=policy,initialCandidates=candidates)
     e=create_category_study(db,research_topic_id=topic.id,spec=spec,
-        idempotency_key=f"research-step:{step.id}",frozen=frozen,commit=False)
+        idempotency_key=f"research-step:{step.id}",frozen=frozen,commit=False,batch_proposals=batch)
     e.run_manifest={**e.run_manifest,"policyStartedAt":plan.snapshot.get('execution_started_at') or plan.approved_at.isoformat(),
-        'dataSnapshotRequired': True, 'approved_input_fingerprint': preflight['scope_fingerprint']}
+        'dataSnapshotRequired': True, 'approved_input_fingerprint': preflight['scope_fingerprint'],
+        'selection_policy': plan.spec.get('selection_policy') if step.step_type != 'holdout' else None}
+    if draft.batch_search and draft.batch_search.mode == "exact":
+        e.run_manifest = {**e.run_manifest, "exact_backend": draft.batch_search.backend,
+                          "exact_binary": frozen["batch_search"]["binary_sha256"],
+                          "exact_cuda": frozen["batch_search"].get("cuda_sha256")}
     if draft.event_risk:
         e.run_manifest = {**e.run_manifest, 'eventRiskContext': preflight['event_risk_context']}
     benchmark = next((item['details'] for item in preflight['checks'] if item['code']=='benchmark'), None)
@@ -95,6 +104,21 @@ def start_step(db, topic, step):
 
 def tick(db):
     # Always lock topic before steps/tasks, matching HTTP/MCP mutation order.
+    from src.research.adoption import approved_verification
+    pending = db.execute(select(ResearchTopic, ResearchPlan, ResearchStep)
+        .join(ResearchPlan, ResearchPlan.id == ResearchTopic.current_plan_id)
+        .join(ResearchStep, ResearchStep.plan_id == ResearchPlan.id)
+        .where(ResearchTopic.status == 'completed',
+               ResearchStep.output_manifest['auto_verification'].as_string() == 'pending')
+        .order_by(ResearchTopic.closed_at, ResearchTopic.id)
+        .with_for_update(of=ResearchTopic, skip_locked=True).limit(20)).all()
+    for topic, plan, step in pending:
+        try:
+            with db.begin_nested():
+                outcome = approved_verification(db, topic, plan)
+        except ValueError as exc:
+            outcome = getattr(exc, 'code', 'verification_blocked')
+        step.output_manifest = {**step.output_manifest, 'auto_verification': outcome}
     topics=list(db.scalars(select(ResearchTopic).where(ResearchTopic.status=="running")
         .order_by(ResearchTopic.created_at).with_for_update(skip_locked=True).limit(20)))
     for topic in topics:
@@ -140,6 +164,9 @@ def tick(db):
             continue
         for step in steps:
             if step.status=="ready":
+                if (step.sequence == 1 and (plan.spec.get("batch_search") or {}).get("mode") == "gpu"
+                        and not (step.output_manifest or {}).get("screen")):
+                    break
                 try:
                     with db.begin_nested(): start_step(db,topic,step)
                 except (ResearchError,ValueError) as exc:
@@ -149,6 +176,10 @@ def tick(db):
             if step.status!="running" or not step.experiment_id: continue
             e=get(db,ResearchExperiment,step.experiment_id)
             if e.status not in TERMINAL|{"waiting_ai"}: break
+            if plan.spec.get("batch_search") and e.status in {"partially_failed", "failed", "cancelled"}:
+                step.status, topic.status = "blocked", "waiting_user"
+                step.error_code, step.error_detail = "batch_incomplete", "Incomplete evaluation. No winner published."
+                break
             if plan.spec.get('selection_policy') and e.status in TERMINAL:
                 try:
                     with db.begin_nested():
@@ -157,6 +188,10 @@ def tick(db):
                             from src.research.selection import select_candidate
                             selected = select_candidate(db, plan, step)
                             step.output_manifest = {**(step.output_manifest or {}), 'selection': selected}
+                            from src.services.exploration_screening import synchronize
+                            candidates = list(db.scalars(select(ExperimentCandidate).where(
+                                ExperimentCandidate.experiment_id == e.id)))
+                            synchronize(db, e, candidates, selection=selected)
                             if selected['status'] != 'qualified':
                                 stop_reason = selected['status']
                         if complete_research_step(db, topic, plan, step, stop_reason=stop_reason):
@@ -172,4 +207,4 @@ def tick(db):
             db.add(task);step.status="waiting_external";topic.status="waiting_ai"
             break
     db.flush()
-    return len(topics)
+    return len(topics) + len(pending)

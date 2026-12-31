@@ -11,6 +11,7 @@ import random
 from statistics import mean
 from typing import Any, Iterable
 from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import bindparam, case, func, select, text
 from sqlalchemy.orm import Session
@@ -40,6 +41,16 @@ ZH_STATIC_TEXT = {
     "No result authorizes portfolio activation, scheduling, or order submission.": "任何结果都不授权激活组合、启用调度或提交订单。",
     "pre-registered all-mode pivot-slope-regime-v3 default; validity must be established independently": "预注册的全模式 pivot-slope-regime-v3 默认策略；必须独立建立有效性证据",
 }
+
+
+_NEW_YORK = ZoneInfo("America/New_York")
+
+
+def _trade_date(ts: datetime) -> date:
+    # Native instants are UTC. SQLite test fixtures can drop the timezone.
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    return ts.astimezone(_NEW_YORK).date()
 
 
 def _localized(value: Any, zh: bool) -> str:
@@ -552,6 +563,7 @@ def _trade_results_by_regime(db: Session, run_id: Any) -> dict[str, Any]:
             if lot["qty"] <= 1e-10:
                 lots[key].pop(0)
         if exit_reason == "confirmed downtrend regime":
+            exit_date = _trade_date(transaction.ts)
             post_exit_return = None
             post_exit_worst_drawdown = None
             if transaction.instrument_id is not None and db.bind is not None and db.bind.dialect.name == "postgresql":
@@ -567,7 +579,7 @@ def _trade_results_by_regime(db: Session, run_id: Any) -> dict[str, Any]:
                         LIMIT 20
                         """
                     ),
-                    {"instrument_id": transaction.instrument_id, "exit_date": transaction.ts.date()},
+                    {"instrument_id": transaction.instrument_id, "exit_date": exit_date},
                 ).mappings().all()
                 if future_rows and price > 0:
                     post_exit_return = float(future_rows[-1]["close"]) / price - 1
@@ -575,7 +587,7 @@ def _trade_results_by_regime(db: Session, run_id: Any) -> dict[str, Any]:
             downtrend_exits.append(
                 {
                     "symbol": transaction.symbol,
-                    "tradeDate": transaction.ts.date().isoformat(),
+                    "tradeDate": exit_date.isoformat(),
                     "realizedReturn": mean(exit_returns) if exit_returns else None,
                     "postExitReturn20": post_exit_return,
                     "postExitWorstDrawdown20": post_exit_worst_drawdown,
@@ -744,8 +756,8 @@ def _event_observations(
     instrument_ids = {int(item.instrument_id) for item in signals if item.instrument_id is not None}
     if benchmark_id is not None:
         instrument_ids.add(int(benchmark_id))
-    earliest = min(item.ts.date() for item in signals) - timedelta(days=500)
-    latest = max(item.ts.date() for item in signals) + timedelta(days=90)
+    earliest = min(_trade_date(item.ts) for item in signals) - timedelta(days=500)
+    latest = max(_trade_date(item.ts) for item in signals) + timedelta(days=90)
     bars = _load_bars(db, instrument_ids, earliest, latest)
     benchmark_rows = bars.get(int(benchmark_id), []) if benchmark_id is not None else []
     benchmark_by_date = {row["dt_ny"]: row for row in benchmark_rows}
@@ -756,7 +768,7 @@ def _event_observations(
         instrument_id = int(signal.instrument_id)
         stock_rows = bars.get(instrument_id, [])
         dates = [row["dt_ny"] for row in stock_rows]
-        origin = signal.ts.date()
+        origin = _trade_date(signal.ts)
         origin_index = next((index for index, value in enumerate(dates) if value >= origin), None)
         if origin_index is None or origin_index + 1 >= len(stock_rows):
             continue
@@ -1020,7 +1032,7 @@ def _equity_drawdown_series(db: Session, run_id: Any) -> list[dict[str, Any]]:
         selected.append(snapshots[-1])
     return [
         {
-            "date": item.ts.date().isoformat(),
+            "date": _trade_date(item.ts).isoformat(),
             "equity": _finite(item.equity),
             "drawdown": _finite(item.drawdown),
             "benchmarkEquity": _finite((item.metrics or {}).get("benchmark_equity")),

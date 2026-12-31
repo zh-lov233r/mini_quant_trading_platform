@@ -134,6 +134,46 @@ class FrozenSRGeometryTests(unittest.TestCase):
                     self.assertEqual(list(cold.support_resistance[name]["payload_json"]),
                                      list(warm.support_resistance[name]["payload_json"]))
 
+    def test_share_units_match_during_warmup_pending_entry_and_open_position(self):
+        from src.services.portfolio_engine import Costs, Policy, Replay
+        from src.services.portfolio_market import Market
+
+        runtime = {"strategy_type": "support_resistance", "params": normalize_strategy_params(
+            "support_resistance", {"signal": {"min_strength_score": 0}, "risk": {"market_filter_enabled": False}})}
+        options = {"start_date": date(2024, 1, 23), "initial_cash": 100000, "slippage_bps": 5}
+        baseline = quant_kernel.run_backtest(self.market(), runtime, options)
+        self.assertEqual(list(baseline.trades["session_index"][:2]), [24, 29])
+        for i, ratio in ((18, 2), (24, 2), (25, .5)):
+            with self.subTest(session=i), tempfile.TemporaryDirectory() as tmp:
+                data = self.market()
+                dt = data.integers[:, PREPARED_INTEGER_FIELDS.index("dt_ordinal")]
+                data.sidecar["corporate_actions"] = [[int(dt[i]), 1, ratio]]
+                for name in ("open", "high", "low", "close", "close_unadjusted", "atr_14"):
+                    data.floats[i:, PREPARED_FLOAT_FIELDS.index(name)] /= ratio
+                for name in ("volume", "volume_sma_20"):
+                    data.floats[i:, PREPARED_FLOAT_FIELDS.index(name)] *= ratio
+                cold = quant_kernel.run_backtest(data, runtime, options)
+                np.testing.assert_equal(cold.equity["equity"], baseline.equity["equity"])
+                self.assertAlmostEqual(cold.trades["price"][0], 101.0505 / (ratio if i <= 24 else 1))
+                market = Market()
+                market.add_period([data], [(date.fromordinal(int(d)), 100.) for d in dt[22:]], [1])
+                market.add_member("support", [runtime], [[data]])
+                replay = Replay(market, Policy(weights=(1.,), costs=Costs(slippage=5))).run()
+                np.testing.assert_allclose([row["equity"] for row in replay.daily], cold.equity["equity"],
+                                           rtol=0, atol=1e-7)
+                with closing(FrozenGeometry(Path(tmp), "3" * 64, cache_metrics())) as writer:
+                    writer.acquire(lambda: None)
+                    writer.stage(NativeSupportState(cold, data), lambda: None)
+                    writer.publish()
+                with closing(FrozenGeometry(Path(tmp), "3" * 64, cache_metrics())) as reader:
+                    reader.acquire(lambda: None)
+                    data.sidecar["frozen_sr_geometry"] = reader.read
+                    warm = quant_kernel.run_backtest(data, runtime, options)
+                np.testing.assert_equal(cold.equity["equity"], warm.equity["equity"])
+                for table in ("zone_versions", "regime_versions", "events"):
+                    self.assertEqual(list(cold.support_resistance[table]["payload_json"]),
+                                     list(warm.support_resistance[table]["payload_json"]))
+
     def test_frozen_cold_warm_full_audits_and_trading_results(self):
         dataset = self.market()
         runtime = {"strategy_type": "support_resistance", "params": normalize_strategy_params(

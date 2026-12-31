@@ -27,6 +27,30 @@ it('shows full persistence as frozen without editing controls for an approved re
   expect(html).not.toContain('role="combobox"');expect(html).not.toContain(m.save);
  }
 });
+it('shows frozen batch counts, limits and ranking caveats in both languages',()=>{
+ const gpu:AdaptiveResearchPlan={...plan,approved_at:plan.created_at,
+  spec:{...plan.spec,batch_search:{mode:'gpu',min_events:2,top_k:3,max_prefix_calls:400}},
+  snapshot:{...plan.snapshot,batch_search:{mode:'gpu',total:7,valid:5,invalid:1,duplicates:1,formal:3,digest:'digest'}}};
+ for(const locale of ['zh-CN','en-US'] as const){
+  language.locale=locale;
+  const m=researchPersistenceMessages[locale];
+  const html=renderToStaticMarkup(createElement(ResearchPlanPersistence,{plan:gpu}));
+  expect(html).toContain(m.gpuNote);
+  expect(html).toContain(m.factor);
+  expect(html).toContain(m.valid+' 5');
+  expect(html).toContain(m.formal+' 3');
+ }
+});
+it('explains the grid size and rolling window rules before approval',()=>{
+ for(const locale of ['zh-CN','en-US'] as const){
+  language.locale=locale;
+  const spec={...plan.spec,strategy_type:'mean_reversion',batch_search:{mode:'gpu' as const,top_k:5,min_events:10,max_prefix_calls:500}};
+  const html=renderToStaticMarkup(createElement(ResearchPlanPersistence,{plan:{...plan,spec}}));
+  expect(html).toContain(researchPersistenceMessages[locale].reversionReview);
+  const trend={...plan,spec:{...spec,strategy_type:'trend'}};
+  expect(renderToStaticMarkup(createElement(ResearchPlanPersistence,{plan:trend}))).toContain(researchPersistenceMessages[locale].windowReview);
+ }
+});
 it('keeps runtime artifact evidence separate from native persistence choices',()=>{
  const artifact={...plan,spec:{...plan.spec,runtime_artifact_id:'artifact'}};
  for(const locale of ['zh-CN','en-US'] as const){language.locale=locale;const m=researchPersistenceMessages[locale];

@@ -1,4 +1,4 @@
-import type {BacktestPersistLevel} from './backtest';
+import type {BacktestPersistLevel, ClosedBatchMetrics} from './backtest';
 
 export interface DateWindow {
   startDate: string;
@@ -34,6 +34,7 @@ export interface FixedMatrixSelection {
     candidate_id: string;
     params_hash: string;
     status: FixedMatrixSelection['status'];
+    archive_reason?: string | null;
     stress_excess_return: number | null;
     checks: {
       metric: 'excess_return' | 'max_drawdown';
@@ -190,7 +191,7 @@ export interface ExperimentTrial {
   backtestRunId: string | null;
   backtestDeletedAt: string | null;
   candidateId: string | null;
-  metrics: Record<string, unknown>;
+  metrics: Record<string, unknown> & ClosedBatchMetrics;
   attempt: number;
   errorCode: string | null;
   errorMessage: string | null;

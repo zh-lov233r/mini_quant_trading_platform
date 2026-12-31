@@ -1,3 +1,5 @@
+import {researchBrowser} from "./research-browser";
+import type { CatalogPage, CatalogSort } from "@/types/backtest";
 import http from "@/api/client";
 import type {
   BacktestCreate,
@@ -30,6 +32,7 @@ export function createBacktest(payload: BacktestCreate): Promise<BacktestRunOut>
 }
 
 export interface SupportResistanceFilters {
+  instrument_id?: number;
   symbol?: string;
   zone_key?: string;
   start_date?: string;
@@ -44,7 +47,7 @@ export function getBacktestSupportResistance(
 ): Promise<SupportResistanceBacktestOut> {
   const query = new URLSearchParams();
   Object.entries(filters).forEach(([key, value]) => {
-    if (value) query.set(key, value);
+    if (value != null && value !== "") query.set(key, String(value));
   });
   query.sort();
   const suffix = query.size ? `?${query.toString()}` : "";
@@ -181,4 +184,26 @@ export function deleteBacktest(runId: string): Promise<BacktestDeleteResult> {
   return http<BacktestDeleteResult>(`/api/backtests/${encodeURIComponent(runId)}`, {
     method: "DELETE",
   });
+}
+
+export interface CatalogFilters {
+  source?: BacktestTaskSource;
+  topic_id?: string;
+  experiment_id?: string;
+  run_id?: string;
+  compare?: boolean;
+  scenario?: number;
+  trial_ids?: string[];
+  sort?: CatalogSort;
+  descending?: boolean;
+  limit?: number;
+  offset?: number;
+}
+export async function getCatalog(filters: CatalogFilters = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (Array.isArray(value)) value.forEach(id => query.append(key, id));
+    else if (value !== undefined) query.set(key, String(value));
+  }
+  return researchBrowser<CatalogPage>(`/api/backtests/catalog?${query}`);
 }

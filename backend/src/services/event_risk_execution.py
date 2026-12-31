@@ -93,11 +93,11 @@ def compile_event_risk(snapshot, sessions, policy):
     return rows
 
 
-def freeze_event_risk_context(db, instrument_ids, start, end, policy):
+def freeze_event_risk_context(db, instrument_ids, start, end, policy, *, market='US'):
     from src.event_risk.service import freeze_snapshot
     snapshot = freeze_snapshot(db, instrument_ids, start, end, require_coverage=True)
     lower, upper = start - timedelta(days=32), end + timedelta(days=32)
-    calendar = list(db.scalars(select(SignalMarketSession).where(SignalMarketSession.market == "US",
+    calendar = list(db.scalars(select(SignalMarketSession).where(SignalMarketSession.market == market,
         SignalMarketSession.session_date.between(lower, upper)).order_by(SignalMarketSession.session_date)))
     if len(calendar) != (upper - lower).days + 1:
         raise ValueError("event_calendar_incomplete")

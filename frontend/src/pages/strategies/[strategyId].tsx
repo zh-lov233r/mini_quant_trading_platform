@@ -1,4 +1,4 @@
-import { useWorkspaceDomId } from "@/components/workspace/WorkspaceTabContext";
+import { useWorkspaceActive, useWorkspaceDomId } from "@/components/workspace/WorkspaceTabContext";
 import surface from "./[strategyId].module.css";
 import { Button } from "@/components/workspace/Button";
 import { useWorkspaceConfirm } from "@/components/workspace/ConfirmProvider";
@@ -18,7 +18,7 @@ import {
   getStrategy,
   getStrategyCatalog,
   getStrategyRuntime,
-  listStrategyVersions,
+  getStrategyHistory,
   updateStrategyStatus,
   isStrategyDeleteCloseRequired,
   renameStrategy,
@@ -35,11 +35,13 @@ import { strategyVersionChanges } from "@/utils/strategyVersions";
 import { strategyLibraryMessages } from "@/i18n/messages/strategy-library";
 import StrategyUsagePanel from "@/components/strategies/StrategyUsagePanel";
 import StrategyCurrentDialog from "@/components/strategies/StrategyCurrentDialog";
+import VersionControl from "@/components/strategies/VersionControl";
 import versionStyles from "@/components/strategies/StrategyVersions.module.css";
 import { getStrategyCategoryPresentation } from "@/utils/strategy";
 import type { BacktestDetailOut, BacktestRunOut } from "@/types/backtest";
 import type {
   StrategyCatalogItem,
+  StrategyHistory,
   StrategyOut,
   StrategyRuntimeOut,
   StrategyStatus,
@@ -146,6 +148,7 @@ export default function StrategyDetailPage() {
   const confirm = useWorkspaceConfirm();
   const router = useRouter();
   const domId=useWorkspaceDomId();
+  const active = useWorkspaceActive();
   const { locale, messages } = useI18n();
   const isZh = locale === "zh-CN";
   const libraryCopy = strategyLibraryMessages[locale];
@@ -159,7 +162,11 @@ export default function StrategyDetailPage() {
   const [strategy, setStrategy] = useState<StrategyOut | null>(null);
   const unavailableAlgorithmMessage = strategy?.execution_unavailable_reason === "algorithm_revision_unknown"
     ? libraryCopy.unknownExplanation : libraryCopy.unavailableExplanation;
-  const [versions, setVersions] = useState<StrategyOut[]>([]);
+  const [history, setHistory] = useState<StrategyHistory | null>(null);
+  const [historyError, setHistoryError] = useState("");
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const refreshHistory = () => setHistoryRevision(value => value + 1);
+  const versions = useMemo(() => history?.versions ?? [], [history]);
   const [versionSaving, setVersionSaving] = useState(false);
   const [versionError, setVersionError] = useState<string | null>(null);
   const [switchTarget, setSwitchTarget] = useState<StrategyOut | null>(null);
@@ -205,8 +212,19 @@ export default function StrategyDetailPage() {
   }, [strategy?.parent_strategy_id, versions, parentRetry]);
 
   const selectedSection = Array.isArray(router.query.section) ? router.query.section[0] : router.query.section;
-  const selectedSectionId = selectedSection === "usage" || selectedSection === "evidence" ? domId(`strategy-${selectedSection}`) : null;
+  const selectedSectionId = selectedSection === "usage" || selectedSection === "evidence" || selectedSection === "history" ? domId(`strategy-${selectedSection}`) : null;
   const loadedStrategyId = strategy?.id;
+  useEffect(() => {
+    if (!active || !strategyId) return;
+    let cancelled = false;
+    setHistoryError("");
+    getStrategyHistory(strategyId).then(data => {
+      if (!cancelled) setHistory(data);
+    }).catch((cause: unknown) => {
+      if (!cancelled) setHistoryError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => { cancelled = true; };
+  }, [strategyId, active, historyRevision, usageRevision]);
   useEffect(() => {
     if (loading || !loadedStrategyId || !selectedSectionId) return;
     const frame = window.requestAnimationFrame(() => document.getElementById(selectedSectionId)?.scrollIntoView({ block: "start" }));
@@ -228,9 +246,8 @@ export default function StrategyDetailPage() {
 
     const load = async () => {
       try {
-        const [strategyData, familyVersions, catalogData, runs] = await Promise.all([
+        const [strategyData, catalogData, runs] = await Promise.all([
           getStrategy(strategyId),
-          listStrategyVersions(strategyId),
           getStrategyCatalog(),
           listBacktests(strategyId),
         ]);
@@ -238,7 +255,6 @@ export default function StrategyDetailPage() {
         if (cancelled) {
           return;
         }
-        setVersions(familyVersions);
         setStrategy(strategyData);
         setRuntime(runtimeData);
         setRenameValue(strategyData.name);
@@ -308,7 +324,7 @@ export default function StrategyDetailPage() {
     setVersionSaving(true); setVersionError(null);
     try {
       const updated = await updateStrategyStatus(targetId, status);
-      setVersions((items) => items.map((item) => item.id === updated.id ? updated : item));
+      refreshHistory();
       setStrategy((item) => item?.id === updated.id ? updated : item);
     } catch (error) {
       setVersionError(error instanceof Error ? error.message : String(error));
@@ -316,7 +332,6 @@ export default function StrategyDetailPage() {
   };
 
   const handleSwitched = (updated: StrategyOut) => {
-    setVersions((items) => items.map((item) => item.id === updated.id ? updated : { ...item, is_current: false }));
     setStrategy((item) => item?.id === updated.id ? updated : item ? { ...item, is_current: false } : item);
     setUsageRevision((value) => value + 1);
   };
@@ -343,7 +358,7 @@ export default function StrategyDetailPage() {
       setRenameSuccess(null);
       const updated = await renameStrategy(strategy.id, { name: nextName });
       setStrategy(updated);
-      setVersions((items) => items.map((item) => ({ ...item, name: updated.name })));
+      refreshHistory();
       setRuntime((prev) =>
         prev
           ? {
@@ -469,7 +484,7 @@ export default function StrategyDetailPage() {
       {strategy && <section className={researchStyles.panel}><strong>{strategy.name} · v{strategy.version}</strong><p>{getStrategyCategoryPresentation(strategy.strategy_type, locale).label} · <Badge>{strategy.status}</Badge> · <Badge tone={strategy.execution_unavailable_reason ? "warning" : "neutral"}>{strategy.execution_unavailable_reason === "algorithm_revision_unknown" ? libraryCopy.unknownAlgorithm : strategy.execution_unavailable_reason ? libraryCopy.unavailable : libraryCopy.available}</Badge></p><p>{getStrategyDescription(strategy)}</p>
         <div className={versionStyles.links}><Link href={`/strategies/${strategy.id}?section=evidence`}>{libraryCopy.viewEvidence}</Link><Link href={`/strategies/${strategy.id}?section=usage`}>{libraryCopy.viewUsage}</Link></div>
       </section>}
-      {strategy && <section className={researchStyles.panel} aria-label={isZh ? "策略版本历史" : "Strategy version history"}>
+      {strategy && <section id={domId("strategy-history")} className={researchStyles.panel} aria-label={isZh ? "策略版本历史" : "Strategy version history"}>
         <h2>{isZh ? "版本历史" : "Version history"}</h2>
         <p>{libraryCopy.versionNote}</p>
         {new Set(versions.map((item) => item.strategy_type)).size > 1 && <p><Badge>{libraryCopy.mixedTypes}</Badge> · {[...new Set(versions.map((item) => item.strategy_type))].map((kind) => getStrategyCategoryPresentation(kind, locale).label).join(" · ")}</p>}
@@ -484,11 +499,11 @@ export default function StrategyDetailPage() {
           onValueChange={(value) => void changeVersion(strategy.id, value as StrategyStatus)}
           options={[{ value: "draft", label: isZh ? "草稿" : "Draft" }, { value: "active", label: isZh ? "启用" : "Active" }, { value: "archived", label: isZh ? "归档" : "Archived" }]}
         /></label>
-        <ul className={versionStyles.versionList}>{versions.map((item) => <li key={item.id}>
-          <Link href={`/strategies/${item.id}`}>v{item.version}</Link> · {getStrategyCategoryPresentation(item.strategy_type, locale).label} · <Badge>{item.status}</Badge> · <Badge tone={item.execution_unavailable_reason ? "warning" : "neutral"}>{item.execution_unavailable_reason === "algorithm_revision_unknown" ? libraryCopy.unknownAlgorithm : item.execution_unavailable_reason ? libraryCopy.unavailable : libraryCopy.available}</Badge> · {isZh ? "算法" : "Algorithm"} {item.algorithm_revision ?? (isZh ? "未知" : "unknown")}
-          {item.parent_strategy_id && <> · <Link href={`/strategies/${item.parent_strategy_id}`}>{isZh ? "来源版本" : "Parent version"}</Link></>}
-          {item.is_current ? <Badge>{isZh ? "当前" : "Current"}</Badge> : <Button variant="secondary" disabled={versionSaving} onClick={() => setSwitchTarget(item)}>{isZh ? "设为当前" : "Set current"}</Button>}
-        </li>)}</ul>
+        {historyError ? <p role="alert" className={researchStyles.error}>{historyError} <Button onClick={refreshHistory}>{libraryCopy.retry}</Button></p>
+          : history && versions.some(v => v.id === strategy.id)
+            ? <VersionControl key={strategy.id} history={history} strategy={strategy} refresh={refreshHistory} publish={setSwitchTarget}
+                revision={catalog.find(item => item.strategy_type === strategy.strategy_type)?.algorithm_revision ?? null} />
+            : <p role="status">{isZh ? "正在加载版本历史…" : "Loading version history…"}</p>}
         {parentVersion && <details>
           <summary>{isZh ? "与来源版本比较" : "Compare with parent"} · v{parentVersion.version} → v{strategy.version}</summary>
           {!versionChanges.length ? <p>{isZh ? "规则与算法版本一致。" : "Rules and algorithm revision are unchanged."}</p> :

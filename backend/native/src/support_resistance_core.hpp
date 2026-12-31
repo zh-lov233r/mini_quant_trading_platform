@@ -1,4 +1,5 @@
 #pragma once
+#include "signal_inputs.hpp"
 
 #include <compare>
 #include <cstddef>
@@ -49,7 +50,6 @@ void set(JsonObject& value, std::string key, JsonValue item);
 const JsonValue* find(const JsonObject& value, const std::string& key);
 std::string json(const JsonValue& value);
 std::string json(const JsonObject& value);
-std::string iso_date(std::int32_t ordinal);
 std::int32_t date_ordinal(const std::string& value);
 
 enum class PivotKind { Low, High };
@@ -201,6 +201,7 @@ struct StrengthComponent {
     double raw_value = 0.0;
     double normalized_score = 0.0;
     double weight = 0.0;
+    double gate = 0.0, ideal = 0.0;
 };
 
 struct Strength {
@@ -264,7 +265,14 @@ struct PositionView {
     std::optional<double> average_entry_price;
     std::optional<int> holding_days;
     std::optional<JsonObject> entry_signal_features;
+    SignalInputs* inputs = nullptr;
 };
+
+struct ExecutionLevels {
+    double stop, target;
+    bool valid;
+};
+ExecutionLevels execution_levels(const JsonObject& frozen);
 
 struct EntrySizing {
     double quantity = 0.0;
@@ -329,6 +337,9 @@ struct SymbolState {
     std::map<std::string, int> stopped_zones;
 };
 
+void rescale_entry(JsonObject& entry, double factor);
+void rescale_channel(EntryChannel& channel, double factor);
+void rescale_history(SymbolState& state, double factor, std::int32_t effective_date);
 double stored_zone_price(double value);
 bool valid_zone_values(double center, double lower, double upper, double atr, double slope);
 Zone project_zone(const Zone& zone, int session_index);

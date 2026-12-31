@@ -1,5 +1,6 @@
 import {useState, type FormEvent} from 'react';
 import {Button} from '@/components/workspace/Button';
+import {SelectControl} from '@/components/workspace/SelectControl';
 import {searchStocks} from '@/api/stock-screening';
 import {useI18n} from '@/i18n/provider';
 import {eventRiskMessages} from '@/i18n/messages/event-risk';
@@ -26,9 +27,11 @@ export function StockChoice({id, label, onSelect, disabled = false}: {id: number
 
 export function SourceFields({initial, prefix = ''}: {initial?: EventSource; prefix?: string}) {
   const {locale} = useI18n(), m = eventRiskMessages[locale];
+  const [authority, setAuthority] = useState<string>(initial?.source_authority ?? 'issuer');
   return <fieldset className={styles.panel}><legend>{m.source}</legend><div className={styles.stack}>
     <label className={styles.label}>{m.sourceUrl}<input className={styles.searchInput} name={`${prefix}source_url`} type="url" required pattern="https://.*" maxLength={2048} defaultValue={initial?.source_url}/></label>
-    <label className={styles.label}>{m.authority}<select className={styles.searchInput} name={`${prefix}source_authority`} defaultValue={initial?.source_authority ?? 'issuer'}><option value="issuer">{m.issuer}</option><option value="regulator">{m.regulator}</option></select></label>
+    <label className={styles.label}>{m.authority}<SelectControl aria-label={m.authority} name={`${prefix}source_authority`} value={authority} onValueChange={setAuthority}
+      options={[{value: 'issuer', label: m.issuer}, {value: 'regulator', label: m.regulator}]}/></label>
     <label className={styles.label}>{m.published}<input className={styles.searchInput} name={`${prefix}source_published_at`} required placeholder="2025-11-06T12:00:00Z" defaultValue={initial?.source_published_at}/></label>
     <p className={styles.muted}>{m.timeNote}</p>
     <label className={styles.label}>{m.excerpt}<textarea className={styles.input} name={`${prefix}source_excerpt`} required maxLength={12000} defaultValue={initial?.source_excerpt}/></label>
@@ -43,6 +46,8 @@ function source(data: FormData, prefix = ''): EventSource {
 export function EventEditor({initial, busy, onSave, onCancel}: {initial?: EventCreate; busy: boolean; onSave: (value: EventCreate) => Promise<void>; onCancel: () => void}) {
   const {locale} = useI18n(), m = eventRiskMessages[locale];
   const [instrument, setInstrument] = useState<number | null>(initial?.instrument_id ?? null);
+  const [eventType, setEventType] = useState<string>(initial?.event_type ?? 'clinical_result');
+  const [datePrecision, setDatePrecision] = useState<string>(initial?.date_precision ?? 'day');
   const [lifecycle, setLifecycle] = useState(initial?.lifecycle ?? 'expected');
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); if (!instrument || busy) return;
@@ -51,11 +56,15 @@ export function EventEditor({initial, busy, onSave, onCancel}: {initial?: EventC
   }
   return <form className={styles.stack} onSubmit={e => void submit(e)}><h3>{initial ? m.edit : m.newEvent}</h3>
     <StockChoice id={instrument} onSelect={setInstrument} disabled={!!initial}/>
-    <label className={styles.label}>{m.eventType}<select className={styles.searchInput} name="event_type" defaultValue={initial?.event_type ?? 'clinical_result'} disabled={!!initial}><option value="clinical_result">{m.clinical_result}</option><option value="regulatory_decision">{m.regulatory_decision}</option></select></label>
+    <label className={styles.label}>{m.eventType}<SelectControl aria-label={m.eventType} name="event_type" value={eventType} onValueChange={setEventType} disabled={!!initial}
+      options={[{value: 'clinical_result', label: m.clinical_result}, {value: 'regulatory_decision', label: m.regulatory_decision}]}/></label>
     <label className={styles.label}>{m.titleField}<input className={styles.searchInput} name="title" required maxLength={200} defaultValue={initial?.title}/></label>
     <div className={styles.previewGrid}><label className={styles.label}>{m.start}<input className={styles.searchInput} name="earliest_date" type="date" required defaultValue={initial?.earliest_date}/></label><label className={styles.label}>{m.end}<input className={styles.searchInput} name="latest_date" type="date" required defaultValue={initial?.latest_date}/></label></div>
-    <label className={styles.label}>{m.precision}<select className={styles.searchInput} name="date_precision" defaultValue={initial?.date_precision ?? 'day'}>{(['day', 'month', 'quarter'] as const).map(value => <option value={value} key={value}>{m[value]}</option>)}</select></label><p className={styles.muted}>{m.intervalNote}</p>
-    <label className={styles.label}>{m.lifecycle}<select className={styles.searchInput} value={lifecycle} onChange={e => {const v = e.target.value; if (v === 'expected' || v === 'resolved' || v === 'cancelled') setLifecycle(v);}}>{(['expected', 'resolved', 'cancelled'] as const).map(value => <option value={value} key={value}>{m[value]}</option>)}</select></label>
+    <label className={styles.label}>{m.precision}<SelectControl aria-label={m.precision} name="date_precision" value={datePrecision} onValueChange={setDatePrecision}
+      options={(['day', 'month', 'quarter'] as const).map(value => ({value, label: m[value]}))}/></label><p className={styles.muted}>{m.intervalNote}</p>
+    <label className={styles.label}>{m.lifecycle}<SelectControl aria-label={m.lifecycle} value={lifecycle}
+      onValueChange={v => {if (v === 'expected' || v === 'resolved' || v === 'cancelled') setLifecycle(v);}}
+      options={(['expected', 'resolved', 'cancelled'] as const).map(value => ({value, label: m[value]}))}/></label>
     {lifecycle === 'resolved' && <label className={styles.label}>{m.actual}<input className={styles.searchInput} type="date" name="actual_date" required defaultValue={initial?.actual_date ?? ''}/></label>}
     <SourceFields initial={initial}/><div className={styles.toolbar}><Button variant="primary" type="submit" disabled={busy || !instrument}>{busy ? m.saving : m.save}</Button><Button disabled={busy} onClick={onCancel}>{m.cancel}</Button></div>
   </form>;

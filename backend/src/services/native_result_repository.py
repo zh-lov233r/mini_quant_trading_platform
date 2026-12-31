@@ -12,7 +12,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from src.models.tables import Instrument, PortfolioSnapshot, Signal, Transaction
-from src.services.merger_settlement_service import CASH_REASON, STOCK_REASON
+from src.services.merger_settlement_service import CORPORATE_EXIT_REASONS
 
 
 PersistLevel = Literal["summary", "trades", "full"]
@@ -179,7 +179,7 @@ def _prepared_rows(
             instrument_references.add(instrument_id)
             entry_features = str(trades["entry_signal_features_json"][index] or "")
             reason = str(trades["reason"][index])
-            merger = reason in {CASH_REASON, STOCK_REASON}
+            merger = reason in CORPORATE_EXIT_REASONS
             meta = {
                 "reason": reason,
                 "source": "corporate_action" if merger else "backtest",
